@@ -231,6 +231,9 @@ impl Kind {
     }
 }
 
+/// Instance parameters and their `WITH` substitutions.
+type InstSubst = (Vec<String>, Vec<(String, Expr)>);
+
 #[derive(Clone, Debug)]
 struct Sym {
     kind: Kind,
@@ -252,7 +255,7 @@ struct Sym {
     /// Maximum level allowed for each name occurring in the body.
     occ_max: Option<Rc<HashMap<String, u8>>>,
     /// For `I(p) == INSTANCE M WITH s <- e`: parameter names and substitutions.
-    inst: Option<Rc<(Vec<String>, Vec<(String, Expr)>)>>,
+    inst: Option<Rc<InstSubst>>,
 }
 
 impl Sym {
@@ -1342,8 +1345,8 @@ impl<'a> Analyzer<'a> {
     }
 
     fn logical(&mut self, sc: &Scope, op: &str, levels: &[u8], span: Span) -> u8 {
-        let has_t = levels.iter().any(|&l| l == TEMPORAL_LEVEL);
-        let has_a = levels.iter().any(|&l| l == ACTION_LEVEL);
+        let has_t = levels.contains(&TEMPORAL_LEVEL);
+        let has_a = levels.contains(&ACTION_LEVEL);
         if has_t && has_a {
             let loc = sc.loc(span);
             self.err(
@@ -2112,10 +2115,10 @@ fn for_children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     use ExprKind::*;
     match &e.kind {
         OpApp { path, args, .. } => {
-            path.iter().for_each(|(_, a)| a.iter().for_each(|x| f(x)));
-            args.iter().for_each(|x| f(x));
+            path.iter().for_each(|(_, a)| a.iter().for_each(&mut *f));
+            args.iter().for_each(&mut *f);
         }
-        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => args.iter().for_each(|x| f(x)),
+        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => args.iter().for_each(&mut *f),
         Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
         | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => f(a),
         Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
@@ -2139,7 +2142,7 @@ fn for_children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         Let(_, b) => f(b),
         Forall(bs, b) | Exists(bs, b) | SetMap(b, bs) | FunDef(bs, b) => {
-            bs.iter().filter_map(|x| x.set.as_ref()).for_each(|x| f(x));
+            bs.iter().filter_map(|x| x.set.as_ref()).for_each(&mut *f);
             f(b)
         }
         Choose(bd, b) | SetFilter(bd, b) => {
@@ -2150,7 +2153,7 @@ fn for_children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         FunApp(g, a) => {
             f(g);
-            a.iter().for_each(|x| f(x))
+            a.iter().for_each(&mut *f)
         }
         Record(fs) | RecordSet(fs) => fs.iter().for_each(|(_, x)| f(x)),
         Except(g, upds) => {
@@ -2159,7 +2162,7 @@ fn for_children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 f(v);
                 for el in p {
                     if let ExceptPathElem::Index(ix) = el {
-                        ix.iter().for_each(|x| f(x));
+                        ix.iter().for_each(&mut *f);
                     }
                 }
             }

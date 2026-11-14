@@ -803,7 +803,7 @@ fn check_post_conditions(spec: &Arc<Spec>) -> i32 {
 fn print_eval_error(e: &EvalError) -> i32 {
     match e.code {
         Some(c) => mp::print_error(c, &e.params),
-        None => mp::print_error(ec::GENERAL, &[e.msg.clone()]),
+        None => mp::print_error(ec::GENERAL, std::slice::from_ref(&e.msg)),
     }
 }
 

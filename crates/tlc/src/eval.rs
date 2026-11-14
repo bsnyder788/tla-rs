@@ -832,7 +832,7 @@ pub mod callstack {
 
     static ON: AtomicBool = AtomicBool::new(false);
     thread_local! {
-        static STACK: RefCell<Vec<IrRef>> = RefCell::new(Vec::new());
+        static STACK: RefCell<Vec<IrRef>> = const { RefCell::new(Vec::new()) };
         /// CallStack.frozen: set by the first error; later pops are ignored.
         /// (Java stops evaluating once the exception propagates; where the
         /// port swallows an error and continues, pushes are ignored too.)
@@ -1330,7 +1330,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             for (n, v) in names.iter().zip(vals.iter()) {
                 fs.push((*n, eval(ctx, v, env)?));
             }
-            fs.sort_by(|a, b| a.0.cmp(&b.0));
+            fs.sort_by_key(|a| a.0);
             let (ns, vs) = fs.into_iter().unzip();
             Ok(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
         }
@@ -1495,7 +1495,7 @@ pub fn kind_string(v: &Value) -> &'static str {
 thread_local! {
     /// Name-keyed next-state bindings of substituted INSTANCE variables while
     /// computing ENABLED (Java's TLCStateFun binds by variable name).
-    static ENABLED_NAMES: std::cell::RefCell<Vec<(String, Value)>> = std::cell::RefCell::new(Vec::new());
+    static ENABLED_NAMES: std::cell::RefCell<Vec<(String, Value)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub fn enabled_binding(name: &str) -> Option<Value> {

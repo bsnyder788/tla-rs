@@ -561,7 +561,7 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
                     return Err(perr(ec::TLC_CONFIG_ID_REQUIRES_NO_ARG, &[pname]));
                 }
                 if p.lv.op_level(id, vec![]) == 1 {
-                    let _ = mp::print_warning(ec::TLC_LIVE_FORMULA_STATE_LEVEL, &[pname.clone()]);
+                    let _ = mp::print_warning(ec::TLC_LIVE_FORMULA_STATE_LEVEL, std::slice::from_ref(pname));
                 }
                 if let Some(b) = spec.ops[id].body.clone() {
                     p.props(pname, pname, &b, &Env::empty())?;

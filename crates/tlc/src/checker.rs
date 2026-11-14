@@ -879,7 +879,7 @@ pub fn report_failure(e: &EvalError) {
             );
         }
         None => {
-            mp::print_error(ec::GENERAL, &[e.msg.clone()]);
+            mp::print_error(ec::GENERAL, std::slice::from_ref(&e.msg));
         }
     }
 }
@@ -1106,7 +1106,7 @@ impl Checker {
                     if e.code.is_some() {
                         mp::print_error(code, &e.params);
                     } else {
-                        mp::print_error(ec::GENERAL, &[e.msg.clone()]);
+                        mp::print_error(ec::GENERAL, std::slice::from_ref(&e.msg));
                     }
                 }
             }
@@ -1115,7 +1115,7 @@ impl Checker {
             }
             // Replay the error with the error stack recorded.
             crate::eval::callstack::start();
-            let saved = std::mem::replace(&mut self.seen, FpSet::default());
+            let saved = std::mem::take(&mut self.seen);
             let mut replay_failed = false;
             {
                 let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
@@ -1243,7 +1243,7 @@ impl Checker {
             self.update_runtime();
         }
         // Always check liveness properties at the end.
-        if self.live.is_some() {
+        if let Some(live) = &mut self.live {
             mp::print_message(
                 ec::TLC_PROGRESS_STATS,
                 &[
@@ -1253,7 +1253,7 @@ impl Checker {
                     mp::format(self.queue.len() as i64),
                 ],
             );
-            match self.live.as_mut().unwrap().final_check() {
+            match live.final_check() {
                 Ok(crate::liveness::LiveResult::Ok) => {}
                 Ok(crate::liveness::LiveResult::Violated) => {
                     return Ok(Outcome::Error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED));
@@ -1341,7 +1341,7 @@ impl Checker {
         for (name, inv, ienv) in &self.m.invariants {
             let ok = self.holds_in(inv, ienv, &s, None).map_err(|e| fail(e, &s))?;
             if !ok {
-                let shown = eval_alias_trace(&spec, &s, &s, 1, &[s.clone()]);
+                let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
                 mp::print_error(ec::TLC_INVARIANT_VIOLATED_INITIAL, &[name.clone(), shown_to_string(&spec, &shown, None)]);
                 if !cont {
                     return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_INITIAL)));
@@ -1351,7 +1351,7 @@ impl Checker {
         for (name, p, penv) in &self.m.implied_inits {
             let ok = self.holds_in(p, penv, &s, None).map_err(|e| fail(e, &s))?;
             if !ok {
-                let shown = eval_alias_trace(&spec, &s, &s, 1, &[s.clone()]);
+                let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
                 mp::print_error(ec::TLC_PROPERTY_VIOLATED_INITIAL, &[name.clone(), shown_to_string(&spec, &shown, None)]);
                 return Ok(Some(Outcome::Error(ec::TLC_PROPERTY_VIOLATED_INITIAL)));
             }
@@ -1429,7 +1429,7 @@ impl Checker {
                             return Ok(Some(Outcome::Error(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT)));
                         }
                     };
-                    let in_model = self.in_model(&s)? && self.in_actions(&cur, &s)?;
+                    let in_model = self.in_model(&s)? && self.in_actions(cur, &s)?;
                     let mut unseen = true;
                     let mut fp = 0;
                     let s = Arc::new(s);
@@ -1462,7 +1462,7 @@ impl Checker {
                                 }
                             };
                             if !ok {
-                                mp::print_error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, &[name.clone()]);
+                                mp::print_error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, std::slice::from_ref(name));
                                 if features().cont {
                                     // -continue: print the trace and go on (Worker.doNextCheckInvariants).
                                     self.print_trace(cur_idx, Some(&s))?;
@@ -1479,7 +1479,7 @@ impl Checker {
                         }
                     }
                     for (name, act, aenv) in &self.m.implied_actions {
-                        let ok = match self.holds_in(act, aenv, &cur, Some(&s)) {
+                        let ok = match self.holds_in(act, aenv, cur, Some(&s)) {
                             Ok(b) => b,
                             Err(e) => {
                                 mp::print_error(
@@ -1491,7 +1491,7 @@ impl Checker {
                             }
                         };
                         if !ok {
-                            mp::print_error(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, &[name.clone()]);
+                            mp::print_error(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, std::slice::from_ref(name));
                             if features().cont {
                                 self.print_trace(cur_idx, Some(&s))?;
                                 break;

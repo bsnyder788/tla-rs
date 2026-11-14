@@ -47,7 +47,7 @@ impl GNode {
         self.succ.push((fp, tidx));
         match acts {
             Some(a) => self.acts.extend_from_slice(&a[..self.alen]),
-            None => self.acts.extend(std::iter::repeat(false).take(self.alen)),
+            None => self.acts.extend(std::iter::repeat_n(false, self.alen)),
         }
     }
     pub fn check_action(&self, i: usize, idx: usize) -> bool {

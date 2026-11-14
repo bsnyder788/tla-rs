@@ -208,9 +208,9 @@ impl<'a> Worker<'a> {
                         cnt -= 1;
                     }
                 }
-                for i in 0..prom.len() {
-                    if !prom[i] && self.tnode_fulfills(cur.1, i) {
-                        prom[i] = true;
+                for (i, p) in prom.iter_mut().enumerate() {
+                    if !*p && self.tnode_fulfills(cur.1, i) {
+                        *p = true;
                         cnt -= 1;
                     }
                 }

@@ -538,17 +538,17 @@ impl<'m> Dfid<'m> {
                             Ok(true) => {}
                             Ok(false) => {
                                 if crate::checker::features().cont {
-                                    self.print_trace(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, &[name.clone()], cur, Some(&succ));
+                                    self.print_trace(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
                                     break;
                                 }
                                 if self.set_err_k(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, false, cur) {
-                                    self.print_trace(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, &[name.clone()], cur, Some(&succ));
+                                    self.print_trace(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
                                 }
                                 return Ok(all_non_leaf);
                             }
                             Err(_) => {
                                 if self.set_err_k(ec::TLC_INVARIANT_EVALUATION_FAILED, true, cur) {
-                                    self.print_trace(ec::TLC_INVARIANT_EVALUATION_FAILED, &[name.clone()], cur, Some(&succ));
+                                    self.print_trace(ec::TLC_INVARIANT_EVALUATION_FAILED, std::slice::from_ref(name), cur, Some(&succ));
                                 }
                                 return Ok(all_non_leaf);
                             }
@@ -562,17 +562,17 @@ impl<'m> Dfid<'m> {
                         Ok(true) => {}
                         Ok(false) => {
                             if crate::checker::features().cont {
-                                self.print_trace(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, &[name.clone()], cur, Some(&succ));
+                                self.print_trace(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
                                 break;
                             }
                             if self.set_err_k(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, false, cur) {
-                                self.print_trace(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, &[name.clone()], cur, Some(&succ));
+                                self.print_trace(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
                             }
                             return Ok(all_non_leaf);
                         }
                         Err(_) => {
                             if self.set_err_k(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED, true, cur) {
-                                self.print_trace(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED, &[name.clone()], cur, Some(&succ));
+                                self.print_trace(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED, std::slice::from_ref(name), cur, Some(&succ));
                             }
                             return Ok(all_non_leaf);
                         }
@@ -593,7 +593,7 @@ impl<'m> Dfid<'m> {
         Ok(all_non_leaf)
     }
 
-    fn get_init(&mut self, rng: &mut RandomGenerator, init_len: &mut usize, inits: &mut Vec<(State, u64)>) -> Option<usize> {
+    fn get_init(&mut self, rng: &mut RandomGenerator, init_len: &mut usize, inits: &mut [(State, u64)]) -> Option<usize> {
         while *init_len > 0 {
             let index = (rng.next_double() * *init_len as f64).floor() as usize;
             let st = self.fpset.get_status(inits[index].1);
@@ -630,7 +630,9 @@ impl<'m> Dfid<'m> {
         rng.set_seed(t as i64);
         let s = rng.next_long();
         rng.set_seed(s);
-        self.state_stack = vec![Arc::new(vec![]); max.max(1)];
+        // Every slot starts out sharing one empty placeholder; slots are replaced, never mutated.
+        let empty = Arc::new(vec![]);
+        self.state_stack = vec![empty; max.max(1)];
         self.fp_stack = vec![0; max.max(1)];
         self.succ_states = vec![vec![]; max.max(1)];
         self.succ_fps = vec![vec![]; max.max(1)];

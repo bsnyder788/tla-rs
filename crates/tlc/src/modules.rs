@@ -422,10 +422,10 @@ fn random_subset_product(k: i32, s: &Value) -> VResult<Option<Value>> {
         return Ok(Some(Value::empty_set()));
     }
     // (constituents, element builder)
-    let (consts, build): (Vec<Arc<Vec<Value>>>, Box<dyn Fn(Vec<Value>) -> Value>) = match &**l {
+    let (consts, build): (Vec<Arc<Vec<Value>>>, ElemBuilder) = match &**l {
         LazySet::SetOfTuples(sets) => {
             let c = sets.iter().map(|x| x.to_set_vec()).collect::<VResult<Vec<_>>>()?;
-            (c, Box::new(|v| Value::tuple(v)))
+            (c, Box::new(Value::tuple))
         }
         LazySet::SetOfRcds(names, sets) => {
             let c = sets.iter().map(|x| x.to_set_vec()).collect::<VResult<Vec<_>>>()?;
@@ -1009,7 +1009,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             let g = to_fcn(&a[1])?.ok_or_else(|| arg_err("second", "@@", "function", &a[1]))?;
             let (mut d, mut v) = f;
             let len1 = d.len();
-            for (k, x) in g.0.into_iter().zip(g.1.into_iter()) {
+            for (k, x) in g.0.into_iter().zip(g.1) {
                 let mut present = false;
                 for e in d[..len1].iter() {
                     if k.equals(e)? {
@@ -1410,7 +1410,7 @@ fn random_element(v: &Value) -> VResult<Value> {
             }
             LazySet::SetOfRcds(names, sets) => {
                 let mut pairs: Vec<(IStr, &Value)> = names.iter().cloned().zip(sets.iter()).collect();
-                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                pairs.sort_by_key(|a| a.0);
                 let mut fields = vec![];
                 for (n, s) in pairs {
                     fields.push((n, random_element(s)?));
@@ -1494,6 +1494,8 @@ fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
 /// `TLCGetSet.TLCGetEval` (the parts that do not need the checker).
 /// Mode-specific `TLCGet(string)` values (simulation / DFID install a hook
 /// for "stats", "config", "diameter", ...); `None` falls through.
+type ElemBuilder = Box<dyn Fn(Vec<Value>) -> Value>;
+
 pub type TlcGetHook = fn(&str) -> Option<VResult<Value>>;
 pub static TLCGET_HOOK: std::sync::RwLock<Option<TlcGetHook>> = std::sync::RwLock::new(None);
 

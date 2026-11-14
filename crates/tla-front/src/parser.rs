@@ -31,6 +31,8 @@ pub struct ParseError {
 }
 
 type PResult<T> = Result<T, ParseError>;
+/// A `!`-path component: name plus optional (argument, shape) list.
+type BangComp = (String, Option<Vec<(Expr, Shape)>>);
 
 // ------------------------------------------------------------- operators
 
@@ -592,7 +594,7 @@ impl Parser {
             c += 1;
         }
         let prev = |i: isize| -> Option<isize> {
-            if i - 1 >= lo && i - 1 >= 0 {
+            if i > lo && i > 0 {
                 Some(i - 1)
             } else {
                 None
@@ -2473,7 +2475,7 @@ impl Parser {
             _ => return self.unexpected(),
         };
         let args0 = if self.has_op_args() { Some(self.op_args()?) } else { None };
-        let mut comps: Vec<(String, Option<Vec<(Expr, Shape)>>)> = vec![(name0, args0)];
+        let mut comps: Vec<BangComp> = vec![(name0, args0)];
         while is_sym(self.tok(0), "!") {
             comps.push(self.bang_ext()?);
         }
@@ -2507,7 +2509,7 @@ impl Parser {
         Ok((e, shape))
     }
 
-    fn bang_ext(&mut self) -> PResult<(String, Option<Vec<(Expr, Shape)>>)> {
+    fn bang_ext(&mut self) -> PResult<BangComp> {
         self.bpa();
         self.expect_sym("!")?;
         let t = self.tok(0).clone();

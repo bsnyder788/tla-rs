@@ -116,7 +116,7 @@ impl Record {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut f: Vec<(IStr, Value)> = self.names.iter().cloned().zip(self.values.iter().cloned()).collect();
-        f.sort_by(|a, b| a.0.cmp(&b.0));
+        f.sort_by_key(|a| a.0);
         let (names, values) = f.into_iter().unzip();
         std::borrow::Cow::Owned(Record { names, values, order: None })
     }
@@ -1865,8 +1865,8 @@ fn set_equals(a: &Value, b: &Value) -> VResult<bool> {
                     }
                     let mut p1: Vec<(IStr, &Value)> = n1.iter().cloned().zip(v1.iter()).collect();
                     let mut p2: Vec<(IStr, &Value)> = n2.iter().cloned().zip(v2.iter()).collect();
-                    p1.sort_by(|x, y| x.0.cmp(&y.0));
-                    p2.sort_by(|x, y| x.0.cmp(&y.0));
+                    p1.sort_by_key(|x| x.0);
+                    p2.sort_by_key(|x| x.0);
                     for (x, y) in p1.iter().zip(p2.iter()) {
                         if x.0 != y.0 || !x.1.equals(y.1)? {
                             return Ok(false);
@@ -2369,7 +2369,7 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             }
             // Field names are kept sorted (RecordValue order).
             let mut pairs: Vec<(IStr, &Value)> = names.iter().cloned().zip(sets.iter()).collect();
-            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            pairs.sort_by_key(|a| a.0);
             let mut ss = Vec::with_capacity(pairs.len());
             for (_, s) in pairs.iter() {
                 if !s.is_enumerable() {

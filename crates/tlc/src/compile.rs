@@ -21,6 +21,8 @@ pub struct CompileError {
 }
 
 type CResult<T> = Result<T, CompileError>;
+/// Name -> (entry, is_local).
+type Namespace = HashMap<String, (Entry, bool)>;
 
 #[derive(Debug)]
 pub struct OpInfo {
@@ -103,7 +105,7 @@ struct InstDefInfo {
 #[derive(Clone)]
 enum SK {
     Val,
-    Op(usize),
+    Op,
     LetDef(usize),
     Hidden,
     /// LET-level `B == INSTANCE M`: occupies a (dummy) slot; used via `B!Op`.
@@ -168,7 +170,7 @@ pub struct Compiler<'a> {
     inline_depth: usize,
     /// Nested module name -> (enclosing ctx inst_key -> enclosing namespace
     /// at the point where the nested module appears).
-    nested_outer: HashMap<String, HashMap<usize, HashMap<String, (Entry, bool)>>>,
+    nested_outer: HashMap<String, HashMap<usize, Namespace>>,
     /// Name of the operator whose body is being compiled (for cyclic
     /// redefinitions `Init <- ReDefInit` where ReDefInit refers to Init).
     current_op: Option<String>,
@@ -307,7 +309,7 @@ impl<'a> Compiler<'a> {
                     ns.insert(d.name.clone(), (entry, d.local));
                 }
                 Unit::Instance(i) => {
-                    let c = self.make_instance(id, &ns_snapshot(&ns), i, vec![], inst.as_ref().map(|x| x.total).unwrap_or(0), None, None, i.span)?;
+                    let c = self.make_instance(id, i, vec![], inst.as_ref().map(|x| x.total).unwrap_or(0), None, None, i.span)?;
                     let entries: Vec<(String, Entry)> = self.ctxs[c]
                         .ns
                         .iter()
@@ -433,10 +435,10 @@ impl<'a> Compiler<'a> {
         r
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_instance(
         &mut self,
         parent: usize,
-        _parent_ns: &HashMap<String, ()>,
         i: &ast::Instance,
         own_params: Vec<String>,
         parent_total: usize,
@@ -567,7 +569,7 @@ impl<'a> Compiler<'a> {
                     for p in params {
                         scope.push(ScopeEnt {
                             name: p.name().to_string(),
-                            kind: if p.arity() > 0 { SK::Op(p.arity()) } else { SK::Val },
+                            kind: if p.arity() > 0 { SK::Op } else { SK::Val },
                         });
                     }
                     let ir = self.expr(ctx, &mut scope, body)?;
@@ -702,7 +704,7 @@ impl<'a> Compiler<'a> {
                             for p in params {
                                 scope.push(ScopeEnt {
                                     name: p.name().to_string(),
-                                    kind: if p.arity() > 0 { SK::Op(p.arity()) } else { SK::Val },
+                                    kind: if p.arity() > 0 { SK::Op } else { SK::Val },
                                 });
                             }
                             let ir = self.expr(ctx, scope, body)?;
@@ -970,7 +972,7 @@ impl<'a> Compiler<'a> {
         // Operator arguments (bare operator names) become operator values.
         if let ExprKind::OpApp { path, name, args } = &a.kind {
             if args.is_empty() && path.is_empty() {
-                if let Some((k, SK::Op(_))) = Self::lookup_scope(scope, name) {
+                if let Some((k, SK::Op)) = Self::lookup_scope(scope, name) {
                     return Ok(self.mk(ctx, IrKind::LocalOpRef(k), a.span));
                 }
                 if let Some((k, SK::LetDef(n))) = Self::lookup_scope(scope, name) {
@@ -1039,7 +1041,7 @@ impl<'a> Compiler<'a> {
                         }
                         IrKind::Local(k)
                     }
-                    SK::Op(_) => IrKind::CallLocal(k, self.args_ir(ctx, scope, args)?),
+                    SK::Op => IrKind::CallLocal(k, self.args_ir(ctx, scope, args)?),
                     SK::LetDef(n) => {
                         if n == 0 {
                             IrKind::Local(k)
@@ -1260,11 +1262,10 @@ impl<'a> Compiler<'a> {
         let parent_prefix = self.ctxs[parent].prefix();
         // Build the substitution scope: parent prefix (hidden), instance params
         // (visible), everything else hidden.
-        let depth = scope.len();
-        let mut sscope: Vec<ScopeEnt> = Vec::with_capacity(depth);
-        for i in 0..depth {
+        let mut sscope: Vec<ScopeEnt> = Vec::with_capacity(scope.len());
+        for (i, ent) in scope.iter().enumerate() {
             if let Some(ls) = info.let_scope {
-                sscope.push(if i < ls { scope[i].clone() } else { ScopeEnt { name: String::new(), kind: SK::Hidden } });
+                sscope.push(if i < ls { ent.clone() } else { ScopeEnt { name: String::new(), kind: SK::Hidden } });
                 continue;
             }
             if i >= parent_prefix && i < parent_prefix + info.own_params.len() {
@@ -1323,7 +1324,7 @@ impl<'a> Compiler<'a> {
         let let_scope = self.inst_defs[i].let_scope;
         let label = Some(self.inst_defs[i].name.clone());
         let def_span = self.inst_defs[i].def_span;
-        let c = self.make_instance(parent, &HashMap::new(), &inst, params, total, let_scope, label, def_span)?;
+        let c = self.make_instance(parent, &inst, params, total, let_scope, label, def_span)?;
         self.inst_defs[i].created = Some(c);
         Ok(c)
     }
@@ -1350,10 +1351,6 @@ fn apply_op_value(f: IrRef, args: Vec<IrRef>) -> IrKind {
         IrKind::LocalOpRef(k) => IrKind::CallLocal(*k, args),
         _ => IrKind::ApplyOp(f, args),
     }
-}
-
-fn ns_snapshot(ns: &HashMap<String, (Entry, bool)>) -> HashMap<String, ()> {
-    ns.keys().map(|k| (k.clone(), ())).collect()
 }
 
 // ---------------------------------------------------------------- levels
@@ -1414,8 +1411,8 @@ fn mark_primed_all(spec: &mut Spec) {
             break;
         }
     }
-    for i in 0..n {
-        spec.ops[i].constant = !st[i] && spec.ops[i].nargs == 0 && spec.ops[i].fcn.is_none();
+    for (op, &is_state) in spec.ops.iter_mut().zip(&st) {
+        op.constant = !is_state && op.nargs == 0 && op.fcn.is_none();
     }
     // Store per-node state flags.
     for i in 0..n {
@@ -1467,10 +1464,10 @@ pub fn for_children(ir: &IrRef, f: &mut dyn FnMut(&IrRef)) {
     use IrKind::*;
     match &ir.kind {
         Builtin(_, a) | And(a) | Or(a) | SetEnum(a) | Tuple(a) | Times(a) | Record(_, a) | RecordSet(_, a)
-        | Call(_, a) | CallLocal(_, a) => a.iter().for_each(|x| f(x)),
+        | Call(_, a) | CallLocal(_, a) => a.iter().for_each(&mut *f),
         ApplyOp(g, a) => {
             f(g);
-            a.iter().for_each(|x| f(x));
+            a.iter().for_each(&mut *f);
         }
         Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a)
         | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) | SubstPrime(_, a) | SubstRef(_, a) => f(a),

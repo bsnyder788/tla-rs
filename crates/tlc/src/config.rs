@@ -260,7 +260,7 @@ fn java_split(s: &str, delim: &str) -> Vec<String> {
         return vec![s.to_string()];
     }
     let mut parts: Vec<String> = s.split(delim).map(str::to_string).collect();
-    while parts.last().map_or(false, |p| p.is_empty()) {
+    while parts.last().is_some_and(|p| p.is_empty()) {
         parts.pop();
     }
     parts
@@ -744,7 +744,7 @@ impl Lexer {
             }
             if c == ch(b'\\') {
                 match self.at(i + 1) {
-                    Some(e) if [b'n', b't', b'r', b'f', b'\\', b'"'].iter().any(|&x| ch(x) == e) => i += 2,
+                    Some(e) if b"ntrf\\\"".iter().any(|&x| ch(x) == e) => i += 2,
                     _ => return Err(i + 1),
                 }
                 continue;
@@ -925,7 +925,7 @@ fn add_escapes(s: &[u16]) -> String {
             0x22 => r.push_str("\\\""),
             0x27 => r.push_str("\\'"),
             0x5c => r.push_str("\\\\"),
-            c if c < 0x20 || c > 0x7e => r.push_str(&format!("\\u{:04x}", c)),
+            c if !(0x20..=0x7e).contains(&c) => r.push_str(&format!("\\u{:04x}", c)),
             c => r.push(c as u8 as char),
         }
     }
@@ -1628,7 +1628,7 @@ CHECK_DEADLOCK TRUE
                     let path = e.path();
                     if path.is_dir() {
                         walk(&path, out);
-                    } else if path.extension().map_or(false, |x| x == "cfg") {
+                    } else if path.extension().is_some_and(|x| x == "cfg") {
                         out.push(path);
                     }
                 }

@@ -33,11 +33,10 @@ impl Operator {
         self.low < o.low && self.high < o.high
     }
     fn conflicts_with(&self, o: &Operator) -> bool {
-        if self.fix == o.fix && (self.fix == Prefix || self.fix == Postfix) {
-            false
-        } else if self.fix == Infix && o.fix == Prefix {
-            false
-        } else if self.fix == Postfix && o.fix == Infix {
+        if (self.fix == o.fix && (self.fix == Prefix || self.fix == Postfix))
+            || (self.fix == Infix && o.fix == Prefix)
+            || (self.fix == Postfix && o.fix == Infix)
+        {
             false
         } else if self == o {
             !self.associative

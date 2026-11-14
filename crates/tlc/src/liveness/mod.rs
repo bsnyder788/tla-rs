@@ -479,7 +479,7 @@ impl LiveCheck {
                         mp::print_error(code, &e.params);
                     }
                     None => {
-                        mp::print_error(ec::GENERAL, &[e.msg.clone()]);
+                        mp::print_error(ec::GENERAL, std::slice::from_ref(&e.msg));
                     }
                 },
             }

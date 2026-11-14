@@ -438,9 +438,9 @@ impl<'a> LiveCheck1<'a> {
                     stack.push(n1);
                 }
             }
-            for i in 0..os.promises.len() {
+            for (i, p) in prom.iter_mut().enumerate().take(os.promises.len()) {
                 if self.fulfills(cur, i) {
-                    prom[i] = true;
+                    *p = true;
                 }
             }
         }
@@ -516,9 +516,9 @@ impl<'a> LiveCheck1<'a> {
                         cnt -= 1;
                     }
                 }
-                for i in 0..os.promises.len() {
-                    if !prom[i] && self.fulfills(cur, i) {
-                        prom[i] = true;
+                for (i, p) in prom.iter_mut().enumerate().take(os.promises.len()) {
+                    if !*p && self.fulfills(cur, i) {
+                        *p = true;
                         cnt -= 1;
                     }
                 }

@@ -174,7 +174,7 @@ impl<'a> Leveler<'a> {
             }
             Lambda(n, b) => {
                 let base = st.len();
-                st.extend(std::iter::repeat(0).take(*n));
+                st.extend(std::iter::repeat_n(0, *n));
                 let l = self.lvl(b, env, st);
                 st.truncate(base);
                 l
@@ -182,13 +182,13 @@ impl<'a> Leveler<'a> {
             Let(defs, body) => {
                 let base = st.len();
                 let n = defs.len();
-                st.extend(std::iter::repeat(0).take(n));
+                st.extend(std::iter::repeat_n(0, n));
                 for (j, d) in defs.iter().enumerate() {
                     let l = if let Some((bs, b)) = &d.fcn {
                         self.bounds_body(bs, b, env, st)
                     } else {
                         let b2 = st.len();
-                        st.extend(std::iter::repeat(0).take(d.arity));
+                        st.extend(std::iter::repeat_n(0, d.arity));
                         let l = self.lvl(&d.body, env, st);
                         st.truncate(b2);
                         l

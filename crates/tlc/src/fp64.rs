@@ -324,11 +324,11 @@ impl Fp64 {
     pub fn extend_str(&self, mut fp: u64, s: &str) -> u64 {
         if s.is_ascii() {
             let b = s.as_bytes();
-            let mut chunks = b.chunks_exact(8);
-            for c in &mut chunks {
-                fp = self.extend8(fp, u64::from_le_bytes(c.try_into().unwrap()));
+            let (chunks, rest) = b.as_chunks::<8>();
+            for c in chunks {
+                fp = self.extend8(fp, u64::from_le_bytes(*c));
             }
-            for &x in chunks.remainder() {
+            for &x in rest {
                 fp = self.extend_byte(fp, x);
             }
             return fp;

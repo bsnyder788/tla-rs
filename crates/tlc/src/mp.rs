@@ -136,7 +136,7 @@ static TLC_SUPPRESSED: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 static TLC_MESSAGES_AS_ERRORS: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 
 pub fn is_suppressed(message_code: i32) -> bool {
-    lock(&TLC_SUPPRESSED).as_ref().map_or(false, |s| s.contains(&message_code))
+    lock(&TLC_SUPPRESSED).as_ref().is_some_and(|s| s.contains(&message_code))
 }
 
 /// Adds all codes to the suppressed set. TLC messages whose code is
@@ -158,7 +158,7 @@ pub fn add_tlc_messages_as_errors(codes: &[i32]) {
 }
 
 pub fn is_tlc_message_as_error(message_code: i32) -> bool {
-    lock(&TLC_MESSAGES_AS_ERRORS).as_ref().map_or(false, |s| s.contains(&message_code))
+    lock(&TLC_MESSAGES_AS_ERRORS).as_ref().is_some_and(|s| s.contains(&message_code))
 }
 
 pub fn get_tlc_messages_as_error_codes() -> HashSet<i32> {
@@ -175,7 +175,7 @@ pub fn reset_message_control() {
 static WARNING_HISTORY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 fn warning_history_is_empty() -> bool {
-    lock(&WARNING_HISTORY).as_ref().map_or(true, |s| s.is_empty())
+    lock(&WARNING_HISTORY).as_ref().is_none_or(|s| s.is_empty())
 }
 
 /// Clears the warning history (a fresh `MP` instance in Java). Intended for
@@ -326,7 +326,7 @@ pub fn format(l: i64) -> String {
     }
     let n = digits.len();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (n - i) % 3 == 0 {
+        if i > 0 && (n - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -472,7 +472,7 @@ impl Recorder {
     /// `code` is inspected (best effort, as in Java).
     pub fn recorded_with_string_value_at(&self, code: i32, s: &str, idx: usize) -> bool {
         match self.first(code) {
-            Some(p) => p.get(idx).map_or(false, |v| v == s),
+            Some(p) => p.get(idx).is_some_and(|v| v == s),
             None => false,
         }
     }
@@ -594,11 +594,10 @@ pub fn get_message_tool(message_class: i32, message_code: i32, params: &[String]
                     b.push_str("\n(Use the -nowarning option to disable this warning.)");
                 }
             }
-            ERROR => {
-                if tlc_tool {
+            ERROR
+                if tlc_tool => {
                     b.push_str("\n--End Error.");
                 }
-            }
             _ => {}
         }
     }
