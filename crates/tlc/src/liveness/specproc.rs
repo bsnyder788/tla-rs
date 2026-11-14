@@ -339,7 +339,7 @@ impl<'a> Proc<'a> {
             }
             IrKind::Local(k) => {
                 if env.0.is_some() {
-                    match &env.node(*k).slot {
+                    match env.node(*k).resolved() {
                         Slot::Thunk(t) => self.collect_vars(&t.ir, &t.env, out, ok, depth + 1),
                         // A component bound to a value (e.g. an instance
                         // parameter): Java's SubscriptCollector gives up.
@@ -492,11 +492,11 @@ fn bind_lazy(args: &[IrRef], env: &Env) -> Env {
     for a in args {
         out = match &a.kind {
             IrKind::Lit(v) => out.push(v.clone()),
-            _ => out.push_slot(Slot::Thunk(Arc::new(crate::eval::Thunk {
+            _ => out.push_slot(Slot::Thunk(crate::eval::Thunk {
                 ir: a.clone(),
                 env: env.clone(),
                 cache: Default::default(),
-            }))),
+            })),
         };
     }
     out
@@ -510,7 +510,7 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
     for _ in 0..k {
         cur = cur?.next.0.as_ref();
     }
-    match &cur?.slot {
+    match cur?.resolved() {
         Slot::Let(defs, j, _) => {
             let d = &defs[*j];
             if d.fcn.is_some() || d.arity != args.len() {
@@ -519,11 +519,11 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
             let n = defs.len();
             let mut e = env.drop_n(k - (n - 1 - j));
             for a in args {
-                e = e.push_slot(Slot::Thunk(Arc::new(crate::eval::Thunk {
+                e = e.push_slot(Slot::Thunk(crate::eval::Thunk {
                     ir: a.clone(),
                     env: env.clone(),
                     cache: Default::default(),
-                })));
+                }));
             }
             Some((d.body.clone(), e))
         }
@@ -547,11 +547,11 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
                 IrKind::Lambda(n, body) if *n == args.len() => {
                     let mut e = t.env.clone();
                     for a in args {
-                        e = e.push_slot(Slot::Thunk(Arc::new(crate::eval::Thunk {
+                        e = e.push_slot(Slot::Thunk(crate::eval::Thunk {
                             ir: a.clone(),
                             env: env.clone(),
                             cache: Default::default(),
-                        })));
+                        }));
                     }
                     Some((body.clone(), e))
                 }

@@ -77,12 +77,25 @@ are unchanged):
 Tried and reverted: the same hot/cold split for the state enumerator
 (`Gen::gen_inner`, frame 816 B → 208 B) measured neutral.
 
+**Inline lazy arguments** (follow-up): a lazy operator argument (TLC's
+`LazyValue`) used to cost two allocations, an `Arc<Thunk>` plus the env node
+holding it. The thunk now lives inline in the node (`Slot::Thunk(Thunk)`); an
+argument passed straight through to another operator becomes
+`Slot::Fwd(node)`, which shares the original's cache exactly as a shared
+`LazyValue` does. Result: −4% on a call-heavy spec whose arguments are
+expressions (`ArgExpr`: `G(x + i, y + i)` etc., 40M states, 28.4 s → 27.3 s),
+neutral on the benchmark specs and VoteProof, whose arguments are almost all
+already-bound locals (no thunk was ever allocated for those).
+
 ### Where the time goes now
 
-* Allocation of environments: each operator argument is an `Arc` env node
-  plus an `Arc<Thunk>` (lazy arguments, as in TLC); quantifier bindings push
-  one node each. Storing thunks inline in the env slot would halve the
-  allocations for calls (touches ~24 call sites).
+* Allocation of environments: each operator argument still gets its own
+  `Arc` env node, and each quantifier binding pushes one node. Profiles of
+  VoteProof attribute most remaining `malloc` time to `bind_args` (one node
+  per argument) and `bind_names`. Pushing all of a call's arguments as one
+  multi-slot node would turn N allocations into 1, but changes the env
+  representation (`Env` would need a slot offset, and the ~25 places that walk
+  nodes one slot at a time would change).
 * Function application on small domains, value drops of duplicate
   successors, and the remaining fingerprinting of new values.
 * Only single-worker runs are compared; the Rust port does not yet implement

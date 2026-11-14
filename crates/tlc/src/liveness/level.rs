@@ -26,7 +26,7 @@ fn env_slot(env: &Env, k: usize) -> Option<&Slot> {
     for _ in 0..k {
         cur = cur.next.0.as_ref()?;
     }
-    Some(&cur.slot)
+    Some(cur.resolved())
 }
 
 impl<'a> Leveler<'a> {
@@ -82,7 +82,7 @@ impl<'a> Leveler<'a> {
             None => return 0,
         };
         match slot {
-            Slot::Val(_) => 0,
+            Slot::Val(_) | Slot::Fwd(_) => 0,
             Slot::Thunk(t) => {
                 let (ir, tenv) = (t.ir.clone(), t.env.clone());
                 self.level(&ir, &tenv)

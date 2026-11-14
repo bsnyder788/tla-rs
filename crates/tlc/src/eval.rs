@@ -22,9 +22,37 @@ pub struct EnvNode {
 #[derive(Debug)]
 pub enum Slot {
     Val(Value),
-    Thunk(Arc<Thunk>),
+    /// A lazily evaluated operator argument (TLC's `LazyValue`), stored inline
+    /// in its environment node (one allocation per argument).
+    Thunk(Thunk),
     /// j-th definition of a LET group (`defs`).
     Let(Arc<Vec<LetDef>>, usize, OnceLock<Value>),
+    /// The same argument as the `Thunk` node it points to (an argument passed
+    /// straight through to another operator), sharing its cache like a shared
+    /// `LazyValue`. Always points at a `Thunk` node (never at a `Fwd`).
+    Fwd(Arc<EnvNode>),
+}
+
+impl EnvNode {
+    /// The slot, following a `Fwd` to the argument it shares.
+    #[inline]
+    pub fn resolved(&self) -> &Slot {
+        match &self.slot {
+            Slot::Fwd(n) => &n.slot,
+            s => s,
+        }
+    }
+}
+
+/// A slot for re-pushing the argument held by `nd` elsewhere (sharing a lazy
+/// argument's cache instead of copying it).
+pub fn share_slot(nd: &Arc<EnvNode>) -> Slot {
+    match &nd.slot {
+        Slot::Val(v) => Slot::Val(v.clone()),
+        Slot::Thunk(_) => Slot::Fwd(nd.clone()),
+        Slot::Fwd(t) => Slot::Fwd(t.clone()),
+        Slot::Let(..) => unreachable!("LET slots are not re-pushed"),
+    }
 }
 
 #[derive(Debug)]
@@ -542,7 +570,7 @@ fn not_bool_err(v: Value, what: &str) -> EvalError {
 /// Look up a local slot, forcing thunks / LET definitions.
 pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
     let node = env.node(k);
-    match &node.slot {
+    match node.resolved() {
         Slot::Val(v) => Ok(v.clone()),
         Slot::Thunk(t) => {
             // Inside a prime the argument must be re-evaluated in the next state.
@@ -559,6 +587,7 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
             }
             Ok(v)
         }
+        Slot::Fwd(_) => unreachable!("resolved() never yields Fwd"),
         Slot::Let(defs, j, cache) => {
             if !ctx.primed {
                 if let Some(v) = cache.get() {
@@ -888,16 +917,17 @@ pub fn bind_args(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
     for a in args {
         out = match &a.kind {
             IrKind::Lit(v) => out.push(v.clone()),
-            IrKind::Local(k) => match &env.node(*k).slot {
+            IrKind::Local(k) => match env.node(*k).resolved() {
                 Slot::Val(v) => out.push(v.clone()),
                 // Keep thunks and LET definitions lazy (they may denote
-                // not-yet-assigned or primed variables).
-                Slot::Thunk(t) => out.push_slot(Slot::Thunk(t.clone())),
-                Slot::Let(..) => out.push_slot(Slot::Thunk(Arc::new(Thunk {
+                // not-yet-assigned or primed variables); a passed-through
+                // argument shares the original's cache.
+                Slot::Thunk(_) | Slot::Fwd(_) => out.push_slot(share_slot(env.node(*k))),
+                Slot::Let(..) => out.push_slot(Slot::Thunk(Thunk {
                     ir: a.clone(),
                     env: env.clone(),
                     cache: OnceLock::new(),
-                }))),
+                })),
             },
             // A state variable argument stays an expression (it may be primed
             // in the body, e.g. `Foo(a) == a' = ...`); its current value is
@@ -909,21 +939,21 @@ pub fn bind_args(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
                 if let Some(v) = ctx.s0.get(*i) {
                     let _ = cache.set(v.clone());
                 }
-                out.push_slot(Slot::Thunk(Arc::new(Thunk {
+                out.push_slot(Slot::Thunk(Thunk {
                     ir: a.clone(),
                     env: env.clone(),
                     cache,
-                })))
+                }))
             }
             IrKind::OpRef(_)
             | IrKind::BuiltinRef(_)
             | IrKind::LocalOpRef(_)
             | IrKind::Lambda(..) => out.push(eval(ctx, a, env)?),
-            _ => out.push_slot(Slot::Thunk(Arc::new(Thunk {
+            _ => out.push_slot(Slot::Thunk(Thunk {
                 ir: a.clone(),
                 env: env.clone(),
                 cache: OnceLock::new(),
-            }))),
+            })),
         };
     }
     Ok(out)
@@ -1554,18 +1584,18 @@ pub fn bind_args_nocache(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
     }
     let mut out = Env::empty();
     for nd in nodes.into_iter().rev() {
-        out = match &nd.slot {
+        out = match nd.resolved() {
             Slot::Thunk(t) => {
                 let c = OnceLock::new();
                 let _ = c.set(nocache_marker().clone());
-                out.push_slot(Slot::Thunk(Arc::new(Thunk {
+                out.push_slot(Slot::Thunk(Thunk {
                     ir: t.ir.clone(),
                     env: t.env.clone(),
                     cache: c,
-                })))
+                }))
             }
             Slot::Val(v) => out.push(v.clone()),
-            Slot::Let(..) => unreachable!(),
+            Slot::Let(..) | Slot::Fwd(_) => unreachable!(),
         };
     }
     Ok(out)
@@ -1646,8 +1676,8 @@ pub fn pop_enabled_binding() {
 fn env_needs_state(env: &Env) -> bool {
     let mut cur = env.0.as_ref();
     while let Some(n) = cur {
-        match &n.slot {
-            Slot::Val(_) => {}
+        match n.resolved() {
+            Slot::Val(_) | Slot::Fwd(_) => {}
             Slot::Thunk(t) => {
                 let cached = matches!(t.cache.get(), Some(v) if !is_nocache(v));
                 if !cached && (t.ir.uses_state() || t.ir.is_primed()) {
@@ -1691,11 +1721,7 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
                 cur = vals.last().unwrap().next.clone();
             }
             for nd in vals.into_iter().rev() {
-                e = match &nd.slot {
-                    Slot::Val(v) => e.push(v.clone()),
-                    Slot::Thunk(t) => e.push_slot(Slot::Thunk(t.clone())),
-                    Slot::Let(..) => unreachable!(),
-                };
+                e = e.push_slot(share_slot(&nd));
             }
             eval(ctx, &defs[*j].body, &e)
         }

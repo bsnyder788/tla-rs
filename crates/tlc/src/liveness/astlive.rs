@@ -134,7 +134,7 @@ impl<'a> AstToLive<'a> {
                     None => Err(cannot_handle(self.spec, ir)),
                 }
             }
-            Local(k) => match &env.node(*k).slot {
+            Local(k) => match env.node(*k).resolved() {
                 Slot::Thunk(t) => {
                     let (tir, tenv) = (t.ir.clone(), t.env.clone());
                     self.convert(&tir, &tenv)
@@ -145,18 +145,18 @@ impl<'a> AstToLive<'a> {
                     let body = defs[*j].body.clone();
                     self.convert(&body, &def_env)
                 }
-                Slot::Val(_) => self.leaf_checked(ir, env),
+                Slot::Val(_) | Slot::Fwd(_) => self.leaf_checked(ir, env),
             },
-            CallLocal(k, args) => match &env.node(*k).slot {
+            CallLocal(k, args) => match env.node(*k).resolved() {
                 Slot::Let(defs, j, _) => {
                     let n = defs.len();
                     let mut e = env.drop_n(k - (n - 1 - j));
                     for a in args {
-                        e = e.push_slot(Slot::Thunk(Arc::new(crate::eval::Thunk {
+                        e = e.push_slot(Slot::Thunk(crate::eval::Thunk {
                             ir: a.clone(),
                             env: env.clone(),
                             cache: Default::default(),
-                        })));
+                        }));
                     }
                     let body = defs[*j].body.clone();
                     self.convert(&body, &e)
