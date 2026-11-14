@@ -1,0 +1,88 @@
+//! Global string interning, a port of `util.UniqueString`.
+//!
+//! TLC orders strings (and model values, record fields) by the order in which
+//! they were first interned, *not* lexicographically. SANY interns every
+//! identifier and string literal as it parses, so the lexer calls [`intern`]
+//! for each such token in source order to reproduce that ordering.
+
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+
+#[derive(Debug)]
+pub struct IStrData {
+    pub tok: u32,
+    pub s: &'static str,
+}
+
+/// An interned string. Equality and ordering use the intern token.
+#[derive(Clone, Copy)]
+pub struct IStr(pub &'static IStrData);
+
+impl IStr {
+    #[inline]
+    pub fn tok(self) -> u32 {
+        self.0.tok
+    }
+    #[inline]
+    pub fn as_str(self) -> &'static str {
+        self.0.s
+    }
+}
+
+impl PartialEq for IStr {
+    #[inline]
+    fn eq(&self, o: &Self) -> bool {
+        self.0.tok == o.0.tok
+    }
+}
+impl Eq for IStr {}
+impl PartialOrd for IStr {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for IStr {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.tok.cmp(&o.0.tok)
+    }
+}
+impl std::hash::Hash for IStr {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.0.tok.hash(h)
+    }
+}
+impl std::fmt::Debug for IStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}#{}", self.0.s, self.0.tok)
+    }
+}
+impl std::fmt::Display for IStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.s)
+    }
+}
+
+struct Table {
+    map: HashMap<&'static str, &'static IStrData>,
+    next: u32,
+}
+
+fn table() -> &'static RwLock<Table> {
+    static T: OnceLock<RwLock<Table>> = OnceLock::new();
+    T.get_or_init(|| RwLock::new(Table { map: HashMap::new(), next: 0 }))
+}
+
+pub fn intern(s: &str) -> IStr {
+    if let Some(d) = table().read().unwrap().map.get(s) {
+        return IStr(d);
+    }
+    let mut t = table().write().unwrap();
+    if let Some(d) = t.map.get(s) {
+        return IStr(d);
+    }
+    let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
+    let d: &'static IStrData = Box::leak(Box::new(IStrData { tok: t.next, s: leaked }));
+    t.next += 1;
+    t.map.insert(leaked, d);
+    IStr(d)
+}

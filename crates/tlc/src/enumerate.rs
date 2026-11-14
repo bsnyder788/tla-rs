@@ -1,0 +1,585 @@
+//! Initial- and next-state enumeration (port of `Tool.getInitStates` /
+//! `Tool.getNextStates`).
+//!
+//! The action is processed left to right; conjuncts not yet processed are kept
+//! in a stack-allocated continuation list (TLC's `ActionItemList`). An
+//! assignment `x' = e` / `x' \in S` binds an unassigned variable; disjunctions
+//! and existential quantifiers branch. Assignments are undone via a trail when
+//! a branch returns.
+
+use crate::compile::Spec;
+use crate::eval::*;
+use crate::ir::*;
+use crate::value::*;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Init,
+    Next,
+}
+
+pub enum ContKind<'c> {
+    Items(&'c [IrRef], &'c Env),
+    /// `<<A>>_v`: after A, require v' # v.
+    Changed(&'c IrRef, &'c Env),
+    /// Remaining instances of a `\A` body (TLC OPCODE_bf).
+    Forall(&'c IrRef, &'c [Env]),
+}
+
+pub struct Cont<'c> {
+    kind: ContKind<'c>,
+    next: Option<&'c Cont<'c>>,
+}
+
+/// Callback receiving each generated (possibly partial) state. Return
+/// Ok(false) to stop enumeration.
+pub type Sink<'s> = dyn FnMut(&[Option<Value>]) -> VResult<bool> + 's;
+
+pub struct Gen<'a, 's> {
+    pub spec: &'a Arc<Spec>,
+    pub mode: Mode,
+    pub s0: &'a [Value],
+    /// The state under construction (s1 for Next, s0 for Init).
+    pub st: Vec<Option<Value>>,
+    pub sink: &'a mut Sink<'s>,
+    pub stopped: bool,
+    /// States generated internally that count towards "states generated"
+    /// (intermediate states of `\cdot`).
+    pub extra_generated: u64,
+}
+
+impl<'a, 's> Gen<'a, 's> {
+    pub fn new(spec: &'a Arc<Spec>, mode: Mode, s0: &'a [Value], sink: &'a mut Sink<'s>) -> Self {
+        let n = spec.vars.len();
+        Gen { spec, mode, s0, st: vec![None; n], sink, stopped: false, extra_generated: 0 }
+    }
+
+    fn eval_v(&self, ir: &IrRef, env: &Env) -> VResult<Value> {
+        let ctx = match self.mode {
+            Mode::Init => Ctx { spec: self.spec, s0: StateView::Partial(&self.st), s1: StateView::None, primed: true },
+            Mode::Next => Ctx::new(self.spec, StateView::Full(self.s0), StateView::Partial(&self.st)),
+        };
+        eval(&ctx, ir, env)
+    }
+
+    fn eval_b(&self, ir: &IrRef, env: &Env) -> VResult<bool> {
+        match self.eval_v(ir, env)? {
+            Value::Bool(b) => Ok(b),
+            v => Err(EvalError::new(match self.mode {
+                Mode::Init => format!(
+                    "In evaluation, the initial-state predicate evaluated to the non-boolean value:\n{}",
+                    ppr(&v)
+                ),
+                Mode::Next => format!(
+                    "In computing next states, TLC expected a boolean expression,\nbut instead found {}.",
+                    ppr(&v)
+                ),
+            })),
+        }
+    }
+
+    fn ctx(&self) -> Ctx<'_> {
+        match self.mode {
+            // The partial state changes during Init enumeration: never cache lazy values.
+            Mode::Init => Ctx { spec: self.spec, s0: StateView::Partial(&self.st), s1: StateView::None, primed: true },
+            Mode::Next => Ctx::new(self.spec, StateView::Full(self.s0), StateView::Partial(&self.st)),
+        }
+    }
+
+    /// If `ir` denotes an assignable variable in this mode, return its index.
+    /// Looks through operator parameters bound to (lazy) variable references.
+    fn target(&self, ir: &IrRef, env: &Env) -> Option<usize> {
+        match (&ir.kind, self.mode) {
+            (IrKind::Var(i), Mode::Init) => Some(*i),
+            (IrKind::PrimedVar(i), Mode::Next) => Some(*i),
+            (IrKind::Prime(inner), Mode::Next) => match &inner.kind {
+                IrKind::Local(k) => match &env.node(*k).slot {
+                    Slot::Thunk(t) => match &t.ir.kind {
+                        IrKind::Var(i) => Some(*i),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            },
+            // Tool.getPrimedVar looks through zero-arity definitions.
+            (IrKind::Call(id, args), _) if args.is_empty() => {
+                let b = self.spec.ops[*id].body.as_ref()?;
+                self.target(b, &Env::empty())
+            }
+            (IrKind::Local(k), _) => match &env.node(*k).slot {
+                Slot::Thunk(t) => self.target(&t.ir, &t.env),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn resume(&mut self, cont: Option<&Cont>) -> VResult<()> {
+        if self.stopped {
+            return Ok(());
+        }
+        match cont {
+            None => {
+                if !(self.sink)(&self.st)? {
+                    self.stopped = true;
+                }
+                Ok(())
+            }
+            Some(c) if self.st.iter().all(|v| v.is_some())
+                && (self.mode == Mode::Init || crate::mp::is_warn()) =>
+            {
+                // Tool.getInitStates / getNextStatesAllAssigned: once every
+                // variable is assigned, the pending conjuncts are evaluated as
+                // booleans instead of being enumerated (no duplicate states).
+                let mut cur = Some(c);
+                while let Some(node) = cur {
+                    let ok = match &node.kind {
+                        ContKind::Items(items, env) => {
+                            let mut all = true;
+                            for it in items.iter() {
+                                if !self.eval_b(it, env)? {
+                                    all = false;
+                                    break;
+                                }
+                            }
+                            all
+                        }
+                        ContKind::Forall(body, envs) => {
+                            let mut all = true;
+                            for e in envs.iter() {
+                                if !self.eval_b(body, e)? {
+                                    all = false;
+                                    break;
+                                }
+                            }
+                            all
+                        }
+                        ContKind::Changed(v, env) => {
+                            let ctx = self.ctx();
+                            let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
+                            let after = eval(&c2, v, env)?;
+                            let before = eval(&ctx, v, env)?;
+                            !after.equals(&before)?
+                        }
+                    };
+                    if !ok {
+                        return Ok(());
+                    }
+                    cur = node.next;
+                }
+                if !(self.sink)(&self.st)? {
+                    self.stopped = true;
+                }
+                Ok(())
+            }
+            Some(c) => match &c.kind {
+                ContKind::Items(items, env) => self.items(items, env, c.next),
+                ContKind::Forall(body, envs) => self.forall(body, envs, c.next),
+                ContKind::Changed(v, env) => {
+                    let ctx = self.ctx();
+                    let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
+                    let after = eval(&c2, v, env)?;
+                    let before = eval(&ctx, v, env)?;
+                    if !after.equals(&before)? {
+                        self.resume(c.next)
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+        }
+    }
+
+    fn items(&mut self, items: &[IrRef], env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        if items.is_empty() {
+            return self.resume(cont);
+        }
+        if items.len() == 1 {
+            return self.gen(&items[0], env, cont);
+        }
+        let c = Cont { kind: ContKind::Items(&items[1..], env), next: cont };
+        self.gen(&items[0], env, Some(&c))
+    }
+
+    fn forall(&mut self, body: &IrRef, envs: &[Env], cont: Option<&Cont>) -> VResult<()> {
+        if envs.is_empty() {
+            return self.resume(cont);
+        }
+        if envs.len() == 1 {
+            return self.gen(body, &envs[0], cont);
+        }
+        let c = Cont { kind: ContKind::Forall(body, &envs[1..]), next: cont };
+        self.gen(body, &envs[0], Some(&c))
+    }
+
+    fn assign(&mut self, i: usize, v: Value, cont: Option<&Cont>) -> VResult<()> {
+        self.st[i] = Some(state_value(v)?);
+        let r = self.resume(cont);
+        self.st[i] = None;
+        r
+    }
+
+    pub fn gen(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        if crate::eval::callstack::enabled() {
+            crate::eval::callstack::push(ir);
+            let r = self.gen_inner(ir, env, cont);
+            if r.is_ok() {
+                crate::eval::callstack::pop();
+            }
+            return r;
+        }
+        self.gen_inner(ir, env, cont)
+    }
+
+    fn gen_inner(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        if self.stopped {
+            return Ok(());
+        }
+        use IrKind::*;
+        match &ir.kind {
+            And(items) => self.items(items, env, cont),
+            Or(items) => {
+                for it in items {
+                    self.gen(it, env, cont)?;
+                    if self.stopped {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            Exists(bounds, body) => {
+                let ctx_spec = self.spec.clone();
+                let _ = ctx_spec;
+                // Enumerate bindings, then recurse.
+                let mut envs = vec![];
+                {
+                    let ctx = self.ctx();
+                    for_each_binding(&ctx, bounds, env, &mut |e| {
+                        envs.push(e.clone());
+                        Ok(true)
+                    })?;
+                }
+                for e in envs {
+                    self.gen(body, &e, cont)?;
+                    if self.stopped {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            If(c, a, b) => {
+                if self.eval_b(c, env)? {
+                    self.gen(a, env, cont)
+                } else {
+                    self.gen(b, env, cont)
+                }
+            }
+            Case(arms, other) => {
+                for (c, r) in arms {
+                    if self.eval_b(c, env)? {
+                        return self.gen(r, env, cont);
+                    }
+                }
+                match other {
+                    Some(o) => self.gen(o, env, cont),
+                    None => Err(EvalError::new("Attempted to evaluate a CASE with no conditions true.")),
+                }
+            }
+            Let(defs, body) => {
+                let e2 = push_let(env, defs);
+                self.gen(body, &e2, cont)
+            }
+            Call(id, args) => {
+                let spec = self.spec.clone();
+                let op = &spec.ops[*id];
+                // Like Tool.getNextStatesApplImpl: a user-defined operator is
+                // always expanded (its disjunctions branch) unless TLC has
+                // precomputed it as a constant definition, whose value is then
+                // used as a boolean.
+                if op.constant {
+                    return if self.eval_b(ir, env)? { self.resume(cont) } else { Ok(()) };
+                }
+                let e2 = {
+                    let ctx = self.ctx();
+                    bind_args(&ctx, args, env)?
+                };
+                match &op.body {
+                    Some(b) => self.gen(b, &e2, cont),
+                    None => Ok(()),
+                }
+            }
+            CallLocal(k, args) => {
+                if let Slot::Let(defs, j, _) = &env.node(*k).slot {
+                    let n = defs.len();
+                    let mut e = env.drop_n(*k - (n - 1 - j));
+                    let bound = {
+                        let ctx = self.ctx();
+                        bind_args(&ctx, args, env)?
+                    };
+                    let mut nodes = vec![];
+                    let mut cur = bound;
+                    for _ in 0..args.len() {
+                        let nd = cur.0.clone().unwrap();
+                        cur = nd.next.clone();
+                        nodes.push(nd);
+                    }
+                    for nd in nodes.into_iter().rev() {
+                        e = match &nd.slot {
+                            Slot::Val(v) => e.push(v.clone()),
+                            Slot::Thunk(t) => e.push_slot(Slot::Thunk(t.clone())),
+                            Slot::Let(..) => unreachable!(),
+                        };
+                    }
+                    let body = defs[*j].body.clone();
+                    return self.gen(&body, &e, cont);
+                }
+                if self.eval_b(ir, env)? {
+                    self.resume(cont)
+                } else {
+                    Ok(())
+                }
+            }
+            Local(k) => {
+                // An action passed as an operator argument: enumerate through the thunk.
+                if let Slot::Thunk(t) = &env.node(*k).slot {
+                    let (tir, tenv) = (t.ir.clone(), t.env.clone());
+                    return self.gen(&tir, &tenv, cont);
+                }
+                // Zero-arity LET definition used as an action.
+                if let Slot::Let(defs, j, _) = &env.node(*k).slot {
+                    if defs[*j].fcn.is_none() {
+                        let n = defs.len();
+                        let e = env.drop_n(*k - (n - 1 - j));
+                        let body = defs[*j].body.clone();
+                        return self.gen(&body, &e, cont);
+                    }
+                }
+                if self.eval_b(ir, env)? {
+                    self.resume(cont)
+                } else {
+                    Ok(())
+                }
+            }
+            Eq(lhs, rhs) => {
+                if let Some(i) = self.target(lhs, env) {
+                    if self.st[i].is_none() {
+                        let v = self.eval_v(rhs, env)?;
+                        return self.assign(i, v, cont);
+                    }
+                }
+                if self.eval_b(ir, env)? {
+                    self.resume(cont)
+                } else {
+                    Ok(())
+                }
+            }
+            In(lhs, rhs) => {
+                if let Some(i) = self.target(lhs, env) {
+                    if self.st[i].is_none() {
+                        let s = self.eval_v(rhs, env)?;
+                        if !s.is_set() {
+                            return Err(EvalError::new(format!(
+                                "In computing {} states, the right side of \\IN is not a set:\n{}",
+                                if self.mode == Mode::Init { "initial" } else { "next" },
+                                ppr(&s)
+                            )));
+                        }
+                        // TLC iterates the set in its enumeration order (Value.elements()).
+                        let elems = s.elements()?;
+                        for v in elems.iter() {
+                            self.assign(i, v.clone(), cont)?;
+                            if self.stopped {
+                                break;
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+                if self.eval_b(ir, env)? {
+                    self.resume(cont)
+                } else {
+                    Ok(())
+                }
+            }
+            Forall(bounds, body) => {
+                let mut envs = vec![];
+                {
+                    let ctx = self.ctx();
+                    for_each_binding(&ctx, bounds, env, &mut |e| {
+                        envs.push(e.clone());
+                        Ok(true)
+                    })?;
+                }
+                self.forall(body, &envs, cont)
+            }
+            Unchanged(e) if self.mode == Mode::Next => self.unchanged(e, env, cont),
+            BoxAction(a, v) if self.mode == Mode::Next => {
+                self.gen(a, env, cont)?;
+                if self.stopped {
+                    return Ok(());
+                }
+                self.unchanged(v, env, cont)
+            }
+            AngleAction(a, v) if self.mode == Mode::Next => {
+                let c = Cont { kind: ContKind::Changed(v, env), next: cont };
+                self.gen(a, env, Some(&c))
+            }
+            Cdot(a, b) if self.mode == Mode::Next => {
+                // Port of Tool.getNextStates OPCODE_cdot: s -A-> t -B-> u. Both
+                // sub-actions run with the pending conjuncts (`acts`); the
+                // intermediate states count as generated.
+                let spec = self.spec.clone();
+                let mut mids: Vec<Vec<Value>> = vec![];
+                let extra = 0;
+                {
+                    let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                        if let Some(u) = st.iter().cloned().collect::<Option<Vec<_>>>() {
+                            mids.push(u);
+                        }
+                        Ok(true)
+                    };
+                    let mut g = Gen::new(&spec, Mode::Next, self.s0, &mut sink);
+                    g.st = self.st.clone();
+                    g.gen(a, env, cont)?;
+                    // Nested compositions report to a StateVec in Java, whose
+                    // incrementStatesGenerated is a no-op: their counts are dropped.
+                    let _ = g.extra_generated;
+                }
+                self.extra_generated += extra + mids.len() as u64;
+                for t in &mids {
+                    let mut g = Gen::new(&spec, Mode::Next, t, &mut *self.sink);
+                    g.st = self.st.clone();
+                    g.gen(b, env, cont)?;
+                    let stopped = g.stopped;
+                    if stopped {
+                        self.stopped = true;
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            Closed(e, cenv) => {
+                let (e, cenv) = (e.clone(), cenv.clone());
+                self.gen(&e, &cenv, cont)
+            }
+            Lit(Value::Bool(true)) => self.resume(cont),
+            Lit(Value::Bool(false)) => Ok(()),
+            _ => {
+                if self.eval_b(ir, env)? {
+                    self.resume(cont)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    fn unchanged(&mut self, e: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        // Decompose tuples and zero-arity operator definitions into variables.
+        let mut vars = vec![];
+        let mut other = vec![];
+        self.collect_unchanged(e, env, &mut vars, &mut other)?;
+        let mut assigned = vec![];
+        for i in vars {
+            match &self.st[i] {
+                None => {
+                    self.st[i] = Some(self.s0[i].clone());
+                    assigned.push(i);
+                }
+                Some(v) => {
+                    if !v.equals(&self.s0[i])? {
+                        for a in assigned {
+                            self.st[a] = None;
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let mut ok = true;
+        for (x, xenv) in other {
+            let u = Ir::new(IrKind::Unchanged(x.clone()), x.span, x.module);
+            if !self.eval_b(&u, &xenv)? {
+                ok = false;
+                break;
+            }
+        }
+        let r = if ok { self.resume(cont) } else { Ok(()) };
+        for a in assigned {
+            self.st[a] = None;
+        }
+        r
+    }
+
+    fn collect_unchanged(
+        &self,
+        e: &IrRef,
+        env: &Env,
+        vars: &mut Vec<usize>,
+        other: &mut Vec<(IrRef, Env)>,
+    ) -> VResult<()> {
+        match &e.kind {
+            IrKind::Var(i) => vars.push(*i),
+            IrKind::Tuple(items) => {
+                for it in items {
+                    self.collect_unchanged(it, env, vars, other)?;
+                }
+            }
+            IrKind::Call(id, args) if args.is_empty() => {
+                if let Some(b) = &self.spec.ops[*id].body {
+                    self.collect_unchanged(b, &Env::empty(), vars, other)?;
+                }
+            }
+            IrKind::Local(k) => match &env.node(*k).slot {
+                Slot::Thunk(t) => self.collect_unchanged(&t.ir.clone(), &t.env.clone(), vars, other)?,
+                _ => other.push((e.clone(), env.clone())),
+            },
+            _ => other.push((e.clone(), env.clone())),
+        }
+        Ok(())
+    }
+}
+
+/// Generate all initial states.
+pub fn init_states(
+    spec: &Arc<Spec>,
+    init: &IrRef,
+    sink: &mut Sink,
+) -> VResult<()> {
+    let empty: Vec<Value> = vec![];
+    let mut g = Gen::new(spec, Mode::Init, &empty, sink);
+    g.gen(init, &Env::empty(), None)
+}
+
+/// Generate all successor states of `s0` under `action`.
+pub fn next_states(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value], sink: &mut Sink) -> VResult<()> {
+    next_states_counted(spec, action, env, s0, sink).map(|_| ())
+}
+
+/// Like [`next_states`], returning the number of additional states that TLC
+/// counts as generated (intermediate states of action composition).
+pub fn next_states_counted(
+    spec: &Arc<Spec>,
+    action: &IrRef,
+    env: &Env,
+    s0: &[Value],
+    sink: &mut Sink,
+) -> VResult<u64> {
+    let mut g = Gen::new(spec, Mode::Next, s0, sink);
+    g.gen(action, env, None)?;
+    Ok(g.extra_generated)
+}
+
+/// ENABLED: does `action` have any successor from `s0`?
+pub fn enabled(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VResult<bool> {
+    let mut found = false;
+    let mut sink = |_: &[Option<Value>]| -> VResult<bool> {
+        found = true;
+        Ok(false)
+    };
+    let mut g = Gen::new(spec, Mode::Next, s0, &mut sink);
+    g.gen(action, env, None)?;
+    Ok(found)
+}

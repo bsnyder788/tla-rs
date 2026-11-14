@@ -1,0 +1,8 @@
+[package]
+name = "tla-front"
+description = "TLA+ front end (port of SANY): lexer, parser, module loading"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

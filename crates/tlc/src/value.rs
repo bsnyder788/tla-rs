@@ -1,0 +1,2723 @@
+//! TLC values (port of `tlc2.value.impl.*`).
+//!
+//! Semantics mirrored from Java TLC:
+//! * ordering (`compareTo`) used to normalize sets, records and function domains,
+//! * equality with TLC's cross-representation rules (tuples are functions on 1..n,
+//!   records are functions on strings, intervals are sets),
+//! * FP64 fingerprints identical to the Java implementation,
+//! * `toString` formatting.
+
+use crate::fp64::{java_len, Fp64};
+use std::cmp::Ordering;
+use std::fmt::Write as _;
+use std::sync::Arc;
+pub use tla_front::intern::{intern, IStr};
+
+// ValueConstants.java
+pub const BOOLVALUE: u8 = 0;
+pub const INTVALUE: u8 = 1;
+pub const REALVALUE: u8 = 2;
+pub const STRINGVALUE: u8 = 3;
+pub const RECORDVALUE: u8 = 4;
+pub const SETENUMVALUE: u8 = 5;
+pub const SETPREDVALUE: u8 = 6;
+pub const TUPLEVALUE: u8 = 7;
+pub const FCNLAMBDAVALUE: u8 = 8;
+pub const FCNRCDVALUE: u8 = 9;
+pub const OPLAMBDAVALUE: u8 = 10;
+pub const MODELVALUE: u8 = 21;
+
+/// An evaluation error; `msg` is the exact text TLC would report.
+#[derive(Debug, Clone)]
+pub struct EvalError {
+    pub msg: String,
+    /// Optional EC code (default: EC.GENERAL).
+    pub code: Option<i32>,
+    pub params: Vec<String>,
+    /// True iff Java would throw a `tlc2.tool.EvalException` here (as opposed to a
+    /// `TLCRuntimeException` raised by `util.Assert.fail`). Java's `MethodValue`
+    /// (module overrides) passes EvalExceptions through unchanged but wraps every
+    /// other exception into `EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE`.
+    pub eval_exception: bool,
+}
+
+impl EvalError {
+    /// `Assert.fail(msg)`.
+    pub fn new(msg: impl Into<String>) -> Self {
+        EvalError { msg: msg.into(), code: None, params: vec![], eval_exception: false }
+    }
+    /// `new EvalException(code, params)`.
+    pub fn code(code: i32, params: Vec<String>) -> Self {
+        EvalError { msg: String::new(), code: Some(code), params, eval_exception: true }
+    }
+    /// `Assert.fail(code, params)` (a `TLCRuntimeException` carrying an EC code).
+    pub fn assert_code(code: i32, params: Vec<String>) -> Self {
+        EvalError { msg: String::new(), code: Some(code), params, eval_exception: false }
+    }
+}
+
+pub type VResult<T> = Result<T, EvalError>;
+
+#[derive(Debug)]
+pub struct ModelValue {
+    pub name: IStr,
+    /// Typed model values `A_x` have type 'A'; untyped have 0.
+    pub typ: u8,
+}
+
+#[derive(Debug)]
+pub struct Record {
+    /// Field names in construction order (Java `RecordValue` keeps the order
+    /// in which the spec writes them and only sorts by intern order when it
+    /// normalizes, e.g. to compare or fingerprint). Printing uses this order.
+    pub names: Vec<IStr>,
+    pub values: Vec<Value>,
+    /// Permutation into intern order (`None` if `names` is already sorted);
+    /// computed once so normalizing views don't allocate.
+    pub order: Option<Arc<[u32]>>,
+}
+
+impl Record {
+    pub fn new(names: Vec<IStr>, values: Vec<Value>) -> Record {
+        let order = if names.windows(2).all(|w| w[0] < w[1]) {
+            None
+        } else {
+            let mut idx: Vec<u32> = (0..names.len() as u32).collect();
+            idx.sort_by(|&a, &b| names[a as usize].cmp(&names[b as usize]));
+            Some(Arc::from(idx))
+        };
+        Record { names, values, order }
+    }
+    /// Index of the i-th field in intern order.
+    #[inline]
+    pub fn at(&self, i: usize) -> usize {
+        match &self.order {
+            None => i,
+            Some(o) => o[i] as usize,
+        }
+    }
+    /// (name, value) pairs in intern order, without allocating.
+    pub fn iter_sorted(&self) -> impl Iterator<Item = (&IStr, &Value)> {
+        (0..self.names.len()).map(move |i| {
+            let j = self.at(i);
+            (&self.names[j], &self.values[j])
+        })
+    }
+    pub fn is_normalized(&self) -> bool {
+        self.order.is_none()
+    }
+    /// Normalized view (fields sorted by intern order).
+    pub fn sorted(&self) -> std::borrow::Cow<'_, Record> {
+        if self.is_normalized() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut f: Vec<(IStr, Value)> = self.names.iter().cloned().zip(self.values.iter().cloned()).collect();
+        f.sort_by(|a, b| a.0.cmp(&b.0));
+        let (names, values) = f.into_iter().unzip();
+        std::borrow::Cow::Owned(Record { names, values, order: None })
+    }
+}
+
+impl Clone for Record {
+    fn clone(&self) -> Self {
+        Record { names: self.names.clone(), values: self.values.clone(), order: self.order.clone() }
+    }
+}
+
+#[derive(Debug)]
+pub enum FcnDomain {
+    /// Integer interval lo..hi (non-empty).
+    Interval(i32, i32),
+    /// Normalized (sorted, unique) domain elements.
+    Values(Vec<Value>),
+}
+
+#[derive(Debug)]
+pub struct Fcn {
+    pub domain: FcnDomain,
+    pub values: Vec<Value>,
+}
+
+/// Lazily represented (possibly infinite) sets.
+#[derive(Debug)]
+pub enum LazySet {
+    Nat,
+    Int,
+    Real,
+    StringSet,
+    /// [D -> R]
+    SetOfFcns(Value, Value),
+    /// [a : A, b : B]
+    SetOfRcds(Vec<IStr>, Vec<Value>),
+    /// A \X B \X ...
+    SetOfTuples(Vec<Value>),
+    Subset(Value),
+    Union(Value),
+    Cup(Value, Value),
+    Cap(Value, Value),
+    Diff(Value, Value),
+    /// Seq(S)
+    Seq(Value),
+    /// {x \in S : P(x)} with a membership predicate closure.
+    Pred(Value, Arc<dyn PredFn>),
+    /// TLC!Any (`tlc2.module.AnySet`): contains every value.
+    Any,
+    /// An enumerated set (`SetEnumValue`) whose elements could not be
+    /// normalized (incomparable elements), in construction order.
+    Unnorm(Vec<Value>),
+}
+
+pub trait PredFn: Send + Sync + std::fmt::Debug {
+    fn test(&self, v: &Value) -> VResult<bool>;
+    /// Source text-ish description used when printing a non-enumerable set.
+    fn describe(&self) -> String;
+}
+
+/// A function value defined by a lambda over a (possibly infinite) domain:
+/// `[x \in S |-> e]` or a recursive function definition.
+pub trait FcnFn: Send + Sync + std::fmt::Debug {
+    fn domain(&self) -> &Value;
+    fn apply(&self, arg: &Value) -> VResult<Value>;
+    /// Downcasting hook (used for EXCEPT on lazy functions).
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// Operator values (LAMBDA, operators passed as arguments).
+pub trait OpFn: Send + Sync + std::fmt::Debug {
+    fn arity(&self) -> usize;
+    fn call(&self, args: &[Value]) -> VResult<Value>;
+    fn name(&self) -> String;
+}
+
+#[derive(Clone, Debug)]
+pub enum Value {
+    Bool(bool),
+    Int(i32),
+    Str(IStr),
+    Model(Arc<ModelValue>),
+    /// Normalized finite enumerated set.
+    Set(Arc<Vec<Value>>),
+    /// lo..hi; empty if hi < lo.
+    Interval(i32, i32),
+    Tuple(Arc<Vec<Value>>),
+    Record(Arc<Record>),
+    Fcn(Arc<Fcn>),
+    Lazy(Arc<LazySet>),
+    FcnLambda(Arc<dyn FcnFn>),
+    Op(Arc<dyn OpFn>),
+}
+
+pub const TRUE: Value = Value::Bool(true);
+pub const FALSE: Value = Value::Bool(false);
+
+/// `Values.ppr(value.toString())` (80-column pretty printing).
+pub fn ppr(v: &Value) -> String {
+    crate::pretty::ppr(v)
+}
+
+impl Value {
+    pub fn str(s: &str) -> Value {
+        Value::Str(intern(s))
+    }
+
+    pub fn model(name: &str) -> Value {
+        let b = name.as_bytes();
+        let typ = if b.len() > 2 && b[1] == b'_' { b[0] } else { 0 };
+        Value::Model(Arc::new(ModelValue { name: intern(name), typ }))
+    }
+
+    pub fn empty_set() -> Value {
+        Value::Set(Arc::new(Vec::new()))
+    }
+
+    /// Build a set from arbitrary elements (sorts and dedups by TLC order).
+    ///
+    /// Like Java's `SetEnumValue`, a set whose elements TLC cannot compare is
+    /// kept unnormalized (and only fails when it has to be normalized, e.g. to
+    /// be enumerated, compared or fingerprinted); membership in it is decided
+    /// by a linear `equals` scan.
+    pub fn set_from(v: Vec<Value>) -> VResult<Value> {
+        let mut w = v.clone();
+        match normalize(&mut w) {
+            Ok(()) => Ok(Value::Set(Arc::new(w))),
+            Err(_) => Ok(Value::Lazy(Arc::new(LazySet::Unnorm(v)))),
+        }
+    }
+
+    /// Build a set from elements already sorted and unique.
+    pub fn set_sorted(v: Vec<Value>) -> Value {
+        Value::Set(Arc::new(v))
+    }
+
+    pub fn tuple(v: Vec<Value>) -> Value {
+        Value::Tuple(Arc::new(v))
+    }
+
+    /// Record in the given field order (duplicate names keep the first).
+    pub fn record(fields: Vec<(IStr, Value)>) -> Value {
+        let mut seen: Vec<IStr> = Vec::with_capacity(fields.len());
+        let mut values = Vec::with_capacity(fields.len());
+        for (n, v) in fields {
+            if !seen.contains(&n) {
+                seen.push(n);
+                values.push(v);
+            }
+        }
+        let names = seen;
+        Value::Record(Arc::new(Record::new(names, values)))
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::Bool(_) => "boolean",
+            Value::Int(_) => "integer",
+            Value::Str(_) => "string",
+            Value::Model(_) => "model value",
+            Value::Set(_) | Value::Interval(..) | Value::Lazy(_) => "set",
+            Value::Tuple(_) => "tuple",
+            Value::Record(_) => "record",
+            Value::Fcn(_) | Value::FcnLambda(_) => "function",
+            Value::Op(_) => "operator",
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        if let Value::Bool(b) = self {
+            Some(*b)
+        } else {
+            None
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i32> {
+        if let Value::Int(i) = self {
+            Some(*i)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        matches!(self, Value::Set(_) | Value::Interval(..) | Value::Lazy(_))
+    }
+
+    pub fn is_fcn_like(&self) -> bool {
+        matches!(self, Value::Tuple(_) | Value::Record(_) | Value::Fcn(_) | Value::FcnLambda(_))
+    }
+
+    // ------------------------------------------------------------ sets
+
+    /// Enumerate a finite set in TLC normalized order.
+    pub fn to_set_vec(&self) -> VResult<Arc<Vec<Value>>> {
+        match self {
+            Value::Set(v) => Ok(v.clone()),
+            Value::Interval(lo, hi) => {
+                let mut v = Vec::with_capacity(interval_size(*lo, *hi)?);
+                let mut i = *lo as i64;
+                while i <= *hi as i64 {
+                    v.push(Value::Int(i as i32));
+                    i += 1;
+                }
+                Ok(Arc::new(v))
+            }
+            Value::Lazy(l) => {
+                if let Some(v) = lazy_cache_get(l) {
+                    return Ok(v);
+                }
+                let v = Arc::new(enumerate_lazy(l, self)?);
+                lazy_cache_put(l, &v);
+                Ok(v)
+            }
+            Value::Model(_) | Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Tuple(_)
+            | Value::Record(_) | Value::Fcn(_) | Value::FcnLambda(_) | Value::Op(_) => {
+                Err(EvalError::new(format!("Attempted to enumerate a non-set value:\n{}", ppr(self))))
+            }
+        }
+    }
+
+    /// Cardinality of a finite set (Java `size()`).
+    pub fn set_size(&self) -> VResult<usize> {
+        match self {
+            Value::Set(v) => Ok(v.len()),
+            Value::Interval(lo, hi) => interval_size(*lo, *hi),
+            Value::Lazy(l) => match &**l {
+                LazySet::SetOfFcns(d, r) => {
+                    if d.is_empty_set()? {
+                        return Ok(1);
+                    }
+                    if r.is_empty_set()? {
+                        return Ok(0);
+                    }
+                    let rs = r.set_size()?;
+                    if rs == 1 {
+                        return Ok(1);
+                    }
+                    let ds = d.set_size()?;
+                    pow_checked(rs, ds, self)
+                }
+                LazySet::Subset(s) => {
+                    let n = s.set_size()?;
+                    if n >= 31 {
+                        return Err(EvalError::assert_code(
+                            crate::ec::TLC_MODULE_OVERFLOW,
+                            vec![format!("the number of elements in:\n{}", ppr(self))],
+                        ));
+                    }
+                    Ok(1usize << n)
+                }
+                LazySet::SetOfTuples(ss) => {
+                    if self.is_empty_set()? {
+                        return Ok(0);
+                    }
+                    let mut n: i64 = 1;
+                    for s in ss {
+                        n *= s.set_size()? as i64;
+                        if n > i32::MAX as i64 {
+                            return Err(EvalError::new(format!(
+                                "Overflow when computing the number of elements in {}",
+                                ppr(self)
+                            )));
+                        }
+                    }
+                    Ok(n as usize)
+                }
+                LazySet::SetOfRcds(_, ss) => {
+                    if self.is_empty_set()? {
+                        return Ok(0);
+                    }
+                    let mut n: i64 = 1;
+                    for s in ss {
+                        n *= s.set_size()? as i64;
+                        if n > i32::MAX as i64 {
+                            return Err(EvalError::assert_code(
+                                crate::ec::TLC_MODULE_OVERFLOW,
+                                vec![format!("the number of elements in:\n{}", ppr(self))],
+                            ));
+                        }
+                    }
+                    Ok(n as usize)
+                }
+                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_) => {
+                    Err(EvalError::new(format!(
+                        "Attempted to compute the number of elements in the overridden value {}.",
+                        ppr(self)
+                    )))
+                }
+                _ => Ok(self.to_set_vec()?.len()),
+            },
+            Value::Bool(_) => Err(EvalError::new(format!(
+                "Attempted to compute the number of elements in the boolean {}.",
+                ppr(self)
+            ))),
+            Value::Int(_) => Err(EvalError::new(format!(
+                "Attempted to compute the number of elements in the integer {}.",
+                ppr(self)
+            ))),
+            Value::Str(_) => Err(EvalError::new(format!(
+                "Attempted to compute the number of elements in the string {}.",
+                ppr(self)
+            ))),
+            Value::Model(_) => Err(EvalError::new(format!(
+                "Attempted to compute the number of elements in the model value {}.",
+                ppr(self)
+            ))),
+            Value::Op(_) => Err(EvalError::new(format!(
+                "Attempted to compute the number of elements in the operator {}.",
+                ppr(self)
+            ))),
+            Value::Tuple(t) => Ok(t.len()),
+            Value::Record(r) => Ok(r.names.len()),
+            Value::Fcn(f) => Ok(f.values.len()),
+            Value::FcnLambda(_) => Ok(self.to_fcn_parts()?.map(|p| p.0.len()).unwrap_or(0)),
+        }
+    }
+
+    /// Java `isEmpty()` for sets.
+    pub fn is_empty_set(&self) -> VResult<bool> {
+        match self {
+            Value::Set(v) => Ok(v.is_empty()),
+            Value::Interval(lo, hi) => Ok(hi < lo),
+            Value::Lazy(l) => match &**l {
+                LazySet::Any => Err(EvalError::new(format!("Shouldn't call isEmpty() on value {}", ppr(self)))),
+                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Seq(_) => Ok(false),
+                LazySet::SetOfFcns(d, r) => Ok(!d.is_empty_set()? && r.is_empty_set()?),
+                LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
+                    for s in ss {
+                        if s.is_empty_set()? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                LazySet::Subset(_) => Ok(false),
+                LazySet::Unnorm(v) => Ok(v.is_empty()),
+                // `elements().nextElement() == null`
+                LazySet::Cup(a, b) => {
+                    if !a.is_enumerable() || !b.is_enumerable() {
+                        return Ok(elements_lazy(l, self)?.is_empty());
+                    }
+                    Ok(a.is_empty_set()? && b.is_empty_set()?)
+                }
+                LazySet::Union(s) => {
+                    if !s.is_enumerable() {
+                        return Ok(elements_lazy(l, self)?.is_empty());
+                    }
+                    for x in s.elements()? {
+                        if !x.is_enumerable() {
+                            return Ok(elements_lazy(l, self)?.is_empty());
+                        }
+                        if !x.is_empty_set()? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                _ => Ok(elements_lazy(l, self)?.is_empty()),
+            },
+            _ => Err(EvalError::new(format!("Shouldn't call isEmpty() on value {}", ppr(self)))),
+        }
+    }
+
+    /// Java `isFinite()`.
+    pub fn is_finite_set(&self) -> VResult<bool> {
+        match self {
+            Value::Set(_) | Value::Interval(..) => Ok(true),
+            Value::Lazy(l) => Ok(match &**l {
+                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any => false,
+                LazySet::Seq(r) => r.is_finite_set()? && r.is_empty_set()?,
+                LazySet::SetOfFcns(d, r) => {
+                    let fd = d.is_finite_set()?;
+                    if fd && d.is_empty_set()? {
+                        return Ok(true);
+                    }
+                    let fr = r.is_finite_set()?;
+                    if fr && r.is_empty_set()? {
+                        return Ok(true);
+                    }
+                    if fd && fr {
+                        return Ok(true);
+                    }
+                    fr && r.set_size()? == 1
+                }
+                LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
+                    let mut all = true;
+                    for s in ss {
+                        if s.is_finite_set()? {
+                            if s.is_empty_set()? {
+                                return Ok(true);
+                            }
+                        } else {
+                            all = false;
+                        }
+                    }
+                    all
+                }
+                LazySet::Subset(s) => s.is_finite_set()?,
+                LazySet::Union(s) => {
+                    if !s.is_enumerable() {
+                        return Err(EvalError::new(format!(
+                            "Attempted to check if the nonenumerable set:\n{}\nis a finite set.",
+                            ppr(self)
+                        )));
+                    }
+                    for x in s.elements()? {
+                        if !x.is_finite_set()? {
+                            return Ok(false);
+                        }
+                    }
+                    true
+                }
+                LazySet::Cup(a, b) => a.is_finite_set()? && b.is_finite_set()?,
+                LazySet::Cap(a, b) => {
+                    if !a.is_finite_set()? && !b.is_finite_set()? {
+                        return Err(EvalError::new(format!(
+                            "Attempted to check if the set {}is finite.",
+                            ppr(self)
+                        )));
+                    }
+                    true
+                }
+                LazySet::Diff(a, b) => {
+                    if a.is_finite_set()? {
+                        true
+                    } else if !b.is_finite_set()? {
+                        return Err(EvalError::new(format!(
+                            "Attempted to check if the set {}is finite.",
+                            ppr(self)
+                        )));
+                    } else {
+                        false
+                    }
+                }
+                LazySet::Pred(s, _) => {
+                    if !s.is_finite_set()? {
+                        return Err(EvalError::new(format!(
+                            "Attempted to check if expression of form {{x \\in S : p(x)}} is a finite set, but cannot check if S:\n{}\nis finite.",
+                            ppr(s)
+                        )));
+                    }
+                    true
+                }
+                LazySet::Unnorm(_) => true,
+            }),
+            Value::Fcn(_) | Value::Tuple(_) | Value::Record(_) | Value::FcnLambda(_) => Ok(true),
+            Value::Bool(_) => Err(EvalError::new(format!("Attempted to check if the boolean {} is a finite set.", ppr(self)))),
+            Value::Int(_) => Err(EvalError::new(format!("Attempted to check if the integer {} is a finite set.", ppr(self)))),
+            Value::Str(_) => Err(EvalError::new(format!("Attempted to check if the string {} is a finite set.", ppr(self)))),
+            Value::Model(_) => Err(EvalError::new(format!("Attempted to check if the model value {} is a finite set.", ppr(self)))),
+            Value::Op(_) => Err(EvalError::new(format!("Attempted to check if the operator {} is a finite set.", ppr(self)))),
+        }
+    }
+
+    /// `elem \in self`
+    pub fn member(&self, elem: &Value) -> VResult<bool> {
+        match self {
+            Value::Set(v) => {
+                // Binary search on normalized set when comparable, else linear.
+                if v.len() > 8 {
+                    if let Ok(r) = v.binary_search_by(|x| x.cmp_tlc(elem).unwrap_or(Ordering::Less)) {
+                        let _ = r;
+                        return Ok(true);
+                    }
+                }
+                for x in v.iter() {
+                    if x.equals(elem)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            // IntervalValue.member
+            Value::Interval(lo, hi) => match elem {
+                Value::Int(i) => Ok(i >= lo && i <= hi),
+                Value::Model(m) if m.typ == 0 => Ok(false),
+                _ if lo > hi => Ok(false),
+                _ => Err(EvalError::new(format!(
+                    "Attempted to check if the value:\n{}\nis in the integer interval {}",
+                    ppr(elem),
+                    ppr(self)
+                ))),
+            },
+            Value::Lazy(l) => member_lazy(l, elem, self),
+            Value::Bool(_) => Err(EvalError::new(format!(
+                "Attempted to check if the value:\n{}\nis an element of the boolean {}",
+                ppr(elem),
+                ppr(self)
+            ))),
+            Value::Int(_) => Err(EvalError::new(format!(
+                "Attempted to check if the value:\n{}\nis an element of the integer {}",
+                ppr(elem),
+                ppr(self)
+            ))),
+            Value::Str(_) => Err(EvalError::new(format!(
+                "Attempted to check if the value:\n{}\nis an element of the string {}",
+                ppr(elem),
+                ppr(self)
+            ))),
+            Value::Model(_) => Err(EvalError::new(format!(
+                "Attempted to check if the value:\n{}\nis an element of the model value {}",
+                ppr(elem),
+                ppr(self)
+            ))),
+            Value::Tuple(_) => Err(EvalError::new("Attempted to check set membership in a tuple value.")),
+            Value::Record(_) => Err(EvalError::new(format!(
+                "Attempted to check if element:\n{}\nis in the record:\n{}",
+                ppr(elem),
+                ppr(self)
+            ))),
+            Value::Fcn(_) | Value::FcnLambda(_) => Err(EvalError::new(format!(
+                "Attempted to check if the value:\n{}\nis an element of the function {}",
+                ppr(elem),
+                ppr(self)
+            ))),
+            Value::Op(_) => Err(EvalError::new(format!(
+                "Attempted to check if the value:\n{}\nis an element of operator {}",
+                ppr(elem),
+                ppr(self)
+            ))),
+        }
+    }
+
+    /// True iff Java's value class implements `Enumerable` (i.e. TLC can
+    /// enumerate it, possibly lazily). `Nat`, `Int`, `STRING`, `Seq(S)` are
+    /// `UserValue`s and not enumerable.
+    pub fn is_enumerable(&self) -> bool {
+        match self {
+            Value::Set(_) | Value::Interval(..) => true,
+            Value::Lazy(l) => !matches!(&**l, LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_)),
+            _ => false,
+        }
+    }
+
+    /// Elements in the order of Java's `Enumerable#elements()` (the *unnormalized*
+    /// enumeration order; may contain duplicates, e.g. for `S \cup T`). TLC uses
+    /// this order for `x \in S` / `x' \in S` in the initial predicate and the
+    /// next-state relation and for `{x \in S : P}`, whereas bounded quantifiers
+    /// and CHOOSE use the normalized order of [`Value::to_set_vec`].
+    pub fn elements(&self) -> VResult<Vec<Value>> {
+        match self {
+            Value::Lazy(l) => elements_lazy(l, self),
+            _ => Ok((*self.to_set_vec()?).clone()),
+        }
+    }
+
+    /// Name of the Java class representing this value (used in error messages
+    /// that Java produces from a `ClassCastException`).
+    pub fn java_class_name(&self) -> &'static str {
+        match self {
+            Value::Bool(_) => "tlc2.value.impl.BoolValue",
+            Value::Int(_) => "tlc2.value.impl.IntValue",
+            Value::Str(_) => "tlc2.value.impl.StringValue",
+            Value::Model(_) => "tlc2.value.impl.ModelValue",
+            Value::Set(_) => "tlc2.value.impl.SetEnumValue",
+            Value::Interval(..) => "tlc2.value.impl.IntervalValue",
+            Value::Tuple(_) => "tlc2.value.impl.TupleValue",
+            Value::Record(_) => "tlc2.value.impl.RecordValue",
+            Value::Fcn(_) => "tlc2.value.impl.FcnRcdValue",
+            Value::FcnLambda(_) => "tlc2.value.impl.FcnLambdaValue",
+            Value::Op(_) => "tlc2.value.impl.OpLambdaValue",
+            Value::Lazy(l) => match &**l {
+                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_) => {
+                    "tlc2.value.impl.UserValue"
+                }
+                LazySet::SetOfFcns(..) => "tlc2.value.impl.SetOfFcnsValue",
+                LazySet::SetOfRcds(..) => "tlc2.value.impl.SetOfRcdsValue",
+                LazySet::SetOfTuples(..) => "tlc2.value.impl.SetOfTuplesValue",
+                LazySet::Subset(_) => "tlc2.value.impl.SubsetValue",
+                LazySet::Union(_) => "tlc2.value.impl.UnionValue",
+                LazySet::Cup(..) => "tlc2.value.impl.SetCupValue",
+                LazySet::Cap(..) => "tlc2.value.impl.SetCapValue",
+                LazySet::Diff(..) => "tlc2.value.impl.SetDiffValue",
+                LazySet::Pred(..) => "tlc2.value.impl.SetPredValue",
+                LazySet::Unnorm(_) => "tlc2.value.impl.SetEnumValue",
+            },
+        }
+    }
+
+    // ------------------------------------------------------- functions
+
+    /// Domain of a function-like value as a set.
+    pub fn domain(&self) -> VResult<Value> {
+        match self {
+            Value::Tuple(t) => Ok(Value::Interval(1, t.len() as i32)),
+            Value::Record(r) => {
+                let mut v: Vec<Value> = r.names.iter().map(|n| Value::Str(*n)).collect();
+                normalize(&mut v)?;
+                Ok(Value::set_sorted(v))
+            }
+            Value::Fcn(f) => Ok(match &f.domain {
+                FcnDomain::Interval(lo, hi) => Value::Interval(*lo, *hi),
+                FcnDomain::Values(v) => Value::Set(Arc::new(v.clone())),
+            }),
+            // DOMAIN normalizes a lazy function with a finite domain (toFcnRcd).
+            // DOMAIN of a lazy function normalizes its domain set (which errors
+            // for incomparable elements such as {1, "a"}); the function itself is
+            // not materialized.
+            Value::FcnLambda(f) => match f.domain() {
+                d @ Value::Lazy(l) if matches!(&**l, LazySet::Unnorm(_)) => Ok(Value::Set(d.to_set_vec()?)),
+                d => Ok(d.clone()),
+            },
+            _ => Err(EvalError::new(format!(
+                "Attempted to apply the operator DOMAIN to the following value,\nwhich is not a function:\n{}",
+                ppr(self)
+            ))),
+        }
+    }
+
+    /// Function application `f[arg]`.
+    pub fn apply(&self, arg: &Value) -> VResult<Value> {
+        match self {
+            Value::Tuple(t) => {
+                if let Value::Int(i) = arg {
+                    if *i >= 1 && (*i as usize) <= t.len() {
+                        return Ok(t[*i as usize - 1].clone());
+                    }
+                    return Err(EvalError::new(format!(
+                        "Attempted to access index {} of tuple\n{}\nwhich is out of bounds.",
+                        i,
+                        ppr(self)
+                    )));
+                }
+                Err(EvalError::new(format!(
+                    "Attempted to access tuple at a non integral index: {}",
+                    ppr(arg)
+                )))
+            }
+            Value::Record(r) => {
+                if let Value::Str(s) = arg {
+                    if let Some(i) = r.names.iter().position(|n| n == s) {
+                        return Ok(r.values[i].clone());
+                    }
+                    return Err(EvalError::new(format!(
+                        "Attempted to access nonexistent field '{}' of record\n{}",
+                        s,
+                        ppr(self)
+                    )));
+                }
+                Err(EvalError::new(format!(
+                    "Attempted to access record by a non-string argument: {}",
+                    ppr(arg)
+                )))
+            }
+            Value::Fcn(f) => {
+                match &f.domain {
+                    FcnDomain::Interval(lo, hi) => match arg {
+                        Value::Int(i) => {
+                            if i >= lo && i <= hi {
+                                let off = (*i as i64 - *lo as i64) as usize;
+                                if let Some(v) = f.values.get(off) {
+                                    return Ok(v.clone());
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(EvalError::new(format!(
+                                "Attempted to apply function with integer domain to the non-integer argument {}",
+                                ppr(arg)
+                            )))
+                        }
+                    },
+                    FcnDomain::Values(d) => {
+                        if let Some(i) = find_in_sorted(d, arg)? {
+                            return Ok(f.values[i].clone());
+                        }
+                    }
+                }
+                Err(EvalError::new(format!(
+                    "Attempted to apply function:\n{}\nto argument {}, which is not in the domain of the function.",
+                    ppr(self),
+                    ppr(arg)
+                )))
+            }
+            Value::FcnLambda(f) => f.apply(arg),
+            _ => Err(EvalError::new(format!(
+                "Attempted to apply a non-function value:\n{}\nto argument {}.",
+                ppr(self),
+                ppr(arg)
+            ))),
+        }
+    }
+
+    /// Convert a function-like value to explicit (domain, values) form.
+    pub fn to_fcn_parts(&self) -> VResult<Option<(Vec<Value>, Vec<Value>)>> {
+        Ok(match self {
+            Value::Tuple(t) => Some(((1..=t.len() as i32).map(Value::Int).collect(), (**t).clone())),
+            Value::Record(r) => Some((r.names.iter().map(|n| Value::Str(*n)).collect(), r.values.clone())),
+            Value::Fcn(f) => Some(match &f.domain {
+                FcnDomain::Interval(lo, _) => {
+                    ((0..f.values.len()).map(|i| Value::Int((*lo as i64 + i as i64) as i32)).collect(), f.values.clone())
+                }
+                FcnDomain::Values(d) => (d.clone(), f.values.clone()),
+            }),
+            Value::FcnLambda(f) => {
+                // FcnLambdaValue.toFcnRcd sizes the domain first.
+                f.domain().set_size()?;
+                let d = f.domain().to_set_vec()?;
+                let mut vals = Vec::with_capacity(d.len());
+                for x in d.iter() {
+                    vals.push(f.apply(x)?);
+                }
+                Some(((*d).clone(), vals))
+            }
+            _ => None,
+        })
+    }
+
+    /// Normalize a function-like value to an explicit `Fcn`/`Tuple`/`Record`.
+    pub fn to_explicit_fcn(&self) -> VResult<Value> {
+        match self {
+            Value::FcnLambda(_) => {
+                let (d, v) = self.to_fcn_parts()?.unwrap();
+                make_fcn(d, v)
+            }
+            _ => Ok(self.clone()),
+        }
+    }
+
+    /// Sequence view (tuple or function with domain 1..n).
+    pub fn as_seq(&self) -> VResult<Option<Arc<Vec<Value>>>> {
+        Ok(match self {
+            Value::Tuple(t) => Some(t.clone()),
+            Value::Fcn(f) => match &f.domain {
+                FcnDomain::Interval(1, _) => Some(Arc::new(f.values.clone())),
+                FcnDomain::Interval(lo, hi) if hi < lo => Some(Arc::new(vec![])),
+                FcnDomain::Values(d) if d.is_empty() => Some(Arc::new(vec![])),
+                _ => None,
+            },
+            Value::Record(r) if r.names.is_empty() => Some(Arc::new(vec![])),
+            Value::FcnLambda(_) => self.to_explicit_fcn()?.as_seq()?,
+            _ => None,
+        })
+    }
+
+    // -------------------------------------------------- equality / order
+
+    /// TLC `equals`.
+    pub fn equals(&self, other: &Value) -> VResult<bool> {
+        use Value::*;
+        match (self, other) {
+            (Bool(a), Bool(b)) => Ok(a == b),
+            (Int(a), Int(b)) => Ok(a == b),
+            (Str(a), Str(b)) => Ok(a == b),
+            (Model(a), Model(b)) => {
+                if a.typ == 0 || b.typ == 0 || a.typ == b.typ {
+                    Ok(a.name == b.name)
+                } else {
+                    Err(EvalError::new(format!(
+                        "Attempted to check equality of the differently-typed model values {} and {}",
+                        a.name, b.name
+                    )))
+                }
+            }
+            (Model(m), x) | (x, Model(m)) => {
+                if m.typ != 0 {
+                    // ModelValue.equals vs. ModelValue.modelValueEquals
+                    let the = if matches!(self, Model(_)) { "" } else { "the " };
+                    let non = if matches!(self, Model(_)) { "" } else { "the " };
+                    Err(EvalError::new(format!(
+                        "Attempted to check equality of {}typed model value {} and {}non-model value\n{}",
+                        the,
+                        m.name,
+                        non,
+                        ppr(x)
+                    )))
+                } else {
+                    Ok(false)
+                }
+            }
+            (Interval(a, b), Interval(c, d)) => Ok((a == c && b == d) || (b < a && d < c)),
+            (Tuple(a), Tuple(b)) => {
+                if a.len() != b.len() {
+                    return Ok(false);
+                }
+                for (x, y) in a.iter().zip(b.iter()) {
+                    if !x.equals(y)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Record(a), Record(b)) => {
+                if a.names.len() != b.names.len() || !a.iter_sorted().zip(b.iter_sorted()).all(|((x, _), (y, _))| x == y) {
+                    return Ok(false);
+                }
+                for ((_, x), (_, y)) in a.iter_sorted().zip(b.iter_sorted()) {
+                    if !x.equals(y)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (a, b) if a.is_set() => set_equals(a, b),
+            (a, b) if b.is_set() && !matches!(a, Op(_)) => {
+                // `a` is not a set: Java dispatches on `a`'s class.
+                Err(non_eq_err(a, b))
+            }
+            (a, b) if a.is_fcn_like() && b.is_fcn_like() => {
+                if let Some(r) = fcn_dom_mismatch(a, b)? {
+                    return Ok(r);
+                }
+                if let (Some(x), Some(y)) = (a.as_seq_quick(), b.as_seq_quick()) {
+                    if x.len() != y.len() {
+                        return Ok(false);
+                    }
+                    for (p, q) in x.iter().zip(y.iter()) {
+                        if !p.equals(q)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                let (d1, v1) = a.to_fcn_parts()?.unwrap();
+                let (d2, v2) = b.to_fcn_parts()?.unwrap();
+                let (d1, v1) = sort_fcn(d1, v1)?;
+                let (d2, v2) = sort_fcn(d2, v2)?;
+                if d1.len() != d2.len() {
+                    return Ok(false);
+                }
+                for (x, y) in d1.iter().zip(d2.iter()) {
+                    if !x.equals(y)? {
+                        return Ok(false);
+                    }
+                }
+                for (x, y) in v1.iter().zip(v2.iter()) {
+                    if !x.equals(y)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (a, b) => Err(non_eq_err(a, b)),
+        }
+    }
+
+    fn as_seq_quick(&self) -> Option<&Arc<Vec<Value>>> {
+        match self {
+            Value::Tuple(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// TLC `compareTo`.
+    pub fn cmp_tlc(&self, other: &Value) -> VResult<Ordering> {
+        use Value::*;
+        match (self, other) {
+            (Bool(a), Bool(b)) => Ok(a.cmp(b)),
+            (Int(a), Int(b)) => Ok(a.cmp(b)),
+            (Str(a), Str(b)) => Ok(a.cmp(b)),
+            (Model(a), Model(b)) => {
+                if a.typ == 0 || b.typ == 0 || a.typ == b.typ {
+                    Ok(a.name.cmp(&b.name))
+                } else {
+                    Err(EvalError::new(format!(
+                        "Attempted to compare the differently-typed model values {} and {}",
+                        a.name, b.name
+                    )))
+                }
+            }
+            (Model(m), x) => {
+                if m.typ != 0 {
+                    Err(EvalError::new(format!(
+                        "Attempted to compare the typed model value {} and non-model value\n{}",
+                        m.name,
+                        ppr(x)
+                    )))
+                } else {
+                    Ok(Ordering::Less)
+                }
+            }
+            (x, Model(m)) => {
+                if m.typ != 0 {
+                    Err(EvalError::new(format!(
+                        "Attempted to compare the typed model value {} and the non-model value\n{}",
+                        m.name,
+                        ppr(x)
+                    )))
+                } else {
+                    Ok(Ordering::Greater)
+                }
+            }
+            (Tuple(a), Tuple(b)) => {
+                if a.len() != b.len() {
+                    return Ok(a.len().cmp(&b.len()));
+                }
+                for (x, y) in a.iter().zip(b.iter()) {
+                    let c = x.cmp_tlc(y)?;
+                    if c != Ordering::Equal {
+                        return Ok(c);
+                    }
+                }
+                Ok(Ordering::Equal)
+            }
+            (Record(a), Record(b)) => {
+                if a.names.len() != b.names.len() {
+                    return Ok(a.names.len().cmp(&b.names.len()));
+                }
+                for ((x, _), (y, _)) in a.iter_sorted().zip(b.iter_sorted()) {
+                    let c = x.cmp(y);
+                    if c != Ordering::Equal {
+                        return Ok(c);
+                    }
+                }
+                for ((_, x), (_, y)) in a.iter_sorted().zip(b.iter_sorted()) {
+                    let c = x.cmp_tlc(y)?;
+                    if c != Ordering::Equal {
+                        return Ok(c);
+                    }
+                }
+                Ok(Ordering::Equal)
+            }
+            (a, b) if a.is_set() => set_compare(a, b),
+            (a, b) if a.is_fcn_like() && b.is_fcn_like() => {
+                let (d1, v1) = sort_fcn_parts(a)?;
+                let (d2, v2) = sort_fcn_parts(b)?;
+                if v1.len() != v2.len() {
+                    return Ok(v1.len().cmp(&v2.len()));
+                }
+                for (x, y) in d1.iter().zip(d2.iter()) {
+                    let c = x.cmp_tlc(y)?;
+                    if c != Ordering::Equal {
+                        return Ok(c);
+                    }
+                }
+                for (x, y) in v1.iter().zip(v2.iter()) {
+                    let c = x.cmp_tlc(y)?;
+                    if c != Ordering::Equal {
+                        return Ok(c);
+                    }
+                }
+                Ok(Ordering::Equal)
+            }
+            (a, b) => Err(non_cmp_err(a, b)),
+        }
+    }
+
+    // ---------------------------------------------------- fingerprints
+
+    pub fn fingerprint(&self, fp64: &Fp64, fp: u64) -> VResult<u64> {
+        Ok(match self {
+            Value::Bool(b) => {
+                let fp = fp64.extend_byte(fp, BOOLVALUE);
+                fp64.extend_char(fp, if *b { b't' as u16 } else { b'f' as u16 })
+            }
+            Value::Int(i) => fp64.extend_int(fp64.extend_byte(fp, INTVALUE), *i),
+            Value::Str(s) => {
+                let fp = fp64.extend_byte(fp, STRINGVALUE);
+                let fp = fp64.extend_int(fp, java_len(s.as_str()));
+                fp64.extend_str(fp, s.as_str())
+            }
+            Value::Model(m) => fp64.extend_int(fp64.extend_byte(fp, MODELVALUE), m.name.tok() as i32),
+            Value::Interval(lo, hi) => {
+                let sz = if hi >= lo { hi - lo + 1 } else { 0 };
+                let mut fp = fp64.extend_byte(fp, SETENUMVALUE);
+                fp = fp64.extend_int(fp, sz);
+                for i in 0..sz {
+                    fp = fp64.extend_byte(fp, INTVALUE);
+                    fp = fp64.extend_int(fp, lo + i);
+                }
+                fp
+            }
+            Value::Set(_) | Value::Lazy(_) => {
+                let v = self.to_set_vec()?;
+                let mut fp = fp64.extend_byte(fp, SETENUMVALUE);
+                fp = fp64.extend_int(fp, v.len() as i32);
+                for e in v.iter() {
+                    fp = e.fingerprint(fp64, fp)?;
+                }
+                fp
+            }
+            Value::Tuple(t) => {
+                let mut fp = fp64.extend_byte(fp, FCNRCDVALUE);
+                fp = fp64.extend_int(fp, t.len() as i32);
+                for (i, e) in t.iter().enumerate() {
+                    fp = fp64.extend_byte(fp, INTVALUE);
+                    fp = fp64.extend_int(fp, i as i32 + 1);
+                    fp = e.fingerprint(fp64, fp)?;
+                }
+                fp
+            }
+            Value::Record(r) => {
+                let mut fp = fp64.extend_byte(fp, FCNRCDVALUE);
+                fp = fp64.extend_int(fp, r.names.len() as i32);
+                for (n, v) in r.iter_sorted() {
+                    fp = fp64.extend_byte(fp, STRINGVALUE);
+                    fp = fp64.extend_int(fp, java_len(n.as_str()));
+                    fp = fp64.extend_str(fp, n.as_str());
+                    fp = v.fingerprint(fp64, fp)?;
+                }
+                fp
+            }
+            Value::Fcn(f) => {
+                let mut fp = fp64.extend_byte(fp, FCNRCDVALUE);
+                fp = fp64.extend_int(fp, f.values.len() as i32);
+                match &f.domain {
+                    FcnDomain::Interval(lo, _) => {
+                        for (i, v) in f.values.iter().enumerate() {
+                            fp = fp64.extend_byte(fp, INTVALUE);
+                            fp = fp64.extend_int(fp, lo.wrapping_add(i as i32));
+                            fp = v.fingerprint(fp64, fp)?;
+                        }
+                    }
+                    FcnDomain::Values(d) => {
+                        for (k, v) in d.iter().zip(f.values.iter()) {
+                            fp = k.fingerprint(fp64, fp)?;
+                            fp = v.fingerprint(fp64, fp)?;
+                        }
+                    }
+                }
+                fp
+            }
+            Value::FcnLambda(_) => self.to_explicit_fcn()?.fingerprint(fp64, fp)?,
+            Value::Op(o) => {
+                return Err(EvalError::new(format!("Attempted to fingerprint the operator {}", o.name())))
+            }
+        })
+    }
+
+    // --------------------------------------------------------- printing
+
+    pub fn write_tlc(&self, out: &mut String) {
+        match self {
+            Value::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+            Value::Int(i) => {
+                let _ = write!(out, "{}", i);
+            }
+            Value::Str(s) => {
+                out.push('"');
+                print_version(s.as_str(), out);
+                out.push('"');
+            }
+            Value::Model(m) => out.push_str(m.name.as_str()),
+            Value::Interval(lo, hi) => {
+                if hi < lo {
+                    out.push_str("{}");
+                } else {
+                    let _ = write!(out, "{}..{}", lo, hi);
+                }
+            }
+            Value::Set(v) => write_seq(out, "{", "}", v),
+            Value::Tuple(t) => write_seq(out, "<<", ">>", t),
+            Value::Record(r) => {
+                out.push('[');
+                for (i, (n, v)) in r.names.iter().zip(r.values.iter()).enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(n.as_str());
+                    out.push_str(" |-> ");
+                    v.write_tlc(out);
+                }
+                out.push(']');
+            }
+            Value::Fcn(f) => write_fcn(out, f),
+            Value::FcnLambda(_) => match self.to_explicit_fcn() {
+                Ok(v) => v.write_tlc(out),
+                Err(_) => out.push_str("<function>"),
+            },
+            Value::Lazy(l) => write_lazy(out, l, self),
+            Value::Op(o) => out.push_str(&o.name()),
+        }
+    }
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = String::new();
+        self.write_tlc(&mut s);
+        f.write_str(&s)
+    }
+}
+
+/// `StringValue.PrintVersion`: escape quotes, backslashes and control chars.
+fn print_version(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\x0c' => out.push_str("\\f"),
+            c => out.push(c),
+        }
+    }
+}
+
+fn write_seq(out: &mut String, open: &str, close: &str, v: &[Value]) {
+    out.push_str(open);
+    for (i, e) in v.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        e.write_tlc(out);
+    }
+    out.push_str(close);
+}
+
+fn write_fcn(out: &mut String, f: &Fcn) {
+    if f.values.is_empty() {
+        out.push_str("<<>>");
+        return;
+    }
+    match &f.domain {
+        FcnDomain::Interval(1, _) => write_seq(out, "<<", ">>", &f.values),
+        FcnDomain::Values(d) if d.iter().all(|x| matches!(x, Value::Str(s) if is_rcd_name(s.as_str()))) => {
+            out.push('[');
+            for (i, (k, v)) in d.iter().zip(f.values.iter()).enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if let Value::Str(s) = k {
+                    out.push_str(s.as_str());
+                }
+                out.push_str(" |-> ");
+                v.write_tlc(out);
+            }
+            out.push(']');
+        }
+        dom => {
+            out.push('(');
+            let keys: Vec<Value> = match dom {
+                // Only as many keys as there are values (guards malformed intervals).
+                FcnDomain::Interval(lo, _) => (0..f.values.len() as i64).map(|i| Value::Int((*lo as i64 + i) as i32)).collect(),
+                FcnDomain::Values(d) => d.clone(),
+            };
+            for (i, (k, v)) in keys.iter().zip(f.values.iter()).enumerate() {
+                if i > 0 {
+                    out.push_str(" @@ ");
+                }
+                k.write_tlc(out);
+                out.push_str(" :> ");
+                v.write_tlc(out);
+            }
+            out.push(')');
+        }
+    }
+}
+
+/// `FcnRcdValue.isName`: functions whose domain consists of such strings are
+/// printed in record syntax.
+fn is_rcd_name(name: &str) -> bool {
+    let mut has_letter = false;
+    let mut len = 0;
+    for ch in name.chars() {
+        len += ch.len_utf16();
+        if ch == '_' {
+            continue;
+        }
+        if !ch.is_alphanumeric() {
+            return false;
+        }
+        has_letter = has_letter || ch.is_alphabetic();
+    }
+    has_letter && (len < 4 || (!name.starts_with("WF_") && !name.starts_with("SF_")))
+}
+
+/// Whether Java's `toString` of a lazy set expands it (`TLCGlobals.expand`,
+/// `enumBound` = 2000, SUBSET only for |S| < 7).
+fn expand_lazy(l: &LazySet) -> bool {
+    let sz = |v: &Value| -> Option<i64> { v.set_size().ok().map(|n| n as i64) };
+    match l {
+        LazySet::SetOfFcns(d, r) => {
+            let total = if d.is_empty_set().unwrap_or(false) {
+                Some(1)
+            } else {
+                match (sz(d), sz(r)) {
+                    (Some(ds), Some(rs)) => {
+                        let mut t: i64 = 1;
+                        for _ in 0..ds {
+                            if t > 2147483647 {
+                                break;
+                            }
+                            t = t.saturating_mul(rs);
+                        }
+                        Some(t)
+                    }
+                    _ => None,
+                }
+            };
+            matches!(total, Some(t) if t < 2000)
+        }
+        LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
+            let mut t: i64 = 1;
+            for s in ss {
+                match sz(s) {
+                    Some(0) => {
+                        t = 0;
+                        break;
+                    }
+                    Some(n) => {
+                        if t <= 2147483647 {
+                            t = t.saturating_mul(n);
+                        }
+                    }
+                    None => return false,
+                }
+            }
+            t < 2000
+        }
+        LazySet::Subset(s) => matches!(sz(s), Some(n) if n < 7),
+        _ => true,
+    }
+}
+
+fn write_lazy(out: &mut String, l: &LazySet, whole: &Value) {
+    if !expand_lazy(l) {
+        match l {
+            LazySet::SetOfFcns(d, r) => {
+                out.push('[');
+                d.write_tlc(out);
+                out.push_str(" -> ");
+                r.write_tlc(out);
+                out.push(']');
+                return;
+            }
+            LazySet::Subset(s) => {
+                out.push_str("SUBSET ");
+                let paren = matches!(s, Value::Interval(..))
+                    || matches!(s, Value::Lazy(x) if matches!(&**x, LazySet::Cup(..) | LazySet::Cap(..) | LazySet::Diff(..)));
+                if paren {
+                    out.push('(');
+                }
+                s.write_tlc(out);
+                if paren {
+                    out.push(')');
+                }
+                return;
+            }
+            LazySet::SetOfRcds(names, sets) => {
+                out.push('[');
+                for (i, (n, v)) in names.iter().zip(sets.iter()).enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(n.as_str());
+                    out.push_str(": ");
+                    v.write_tlc(out);
+                }
+                out.push(']');
+                return;
+            }
+            LazySet::SetOfTuples(sets) => {
+                if !sets.is_empty() {
+                    out.push('(');
+                }
+                for (i, v) in sets.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" \\X ");
+                    }
+                    v.write_tlc(out);
+                }
+                if !sets.is_empty() {
+                    out.push(')');
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    match l {
+        LazySet::Nat => out.push_str("Nat"),
+        LazySet::Int => out.push_str("Int"),
+        LazySet::Real => out.push_str("Real"),
+        LazySet::StringSet => out.push_str("STRING"),
+        LazySet::Any => out.push_str("ANY"),
+        LazySet::Seq(s) => {
+            out.push_str("Seq(");
+            s.write_tlc(out);
+            out.push(')');
+        }
+        _ => {
+            thread_local! { static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+            let enumerated = if DEPTH.with(|d| d.get()) == 0 {
+                DEPTH.with(|d| d.set(d.get() + 1));
+                let r = whole.to_set_vec();
+                DEPTH.with(|d| d.set(d.get() - 1));
+                r.ok()
+            } else {
+                None
+            };
+            match enumerated {
+                Some(v) => write_seq(out, "{", "}", &v),
+                None => write_lazy_symbolic(out, l),
+            }
+        }
+    }
+}
+
+/// `toStringForCupCapDiff`: enumerable operands are parenthesized.
+fn write_cup_operand(out: &mut String, v: &Value) {
+    if v.is_enumerable() && !matches!(v, Value::Interval(..)) {
+        out.push('(');
+        v.write_tlc(out);
+        out.push(')');
+    } else {
+        v.write_tlc(out);
+    }
+}
+
+/// The non-expanded `toString` of lazy sets.
+fn write_lazy_symbolic(out: &mut String, l: &LazySet) {
+    match l {
+        LazySet::SetOfFcns(d, r) => {
+            out.push('[');
+            d.write_tlc(out);
+            out.push_str(" -> ");
+            r.write_tlc(out);
+            out.push(']');
+        }
+        LazySet::Subset(s) => {
+            out.push_str("SUBSET ");
+            s.write_tlc(out);
+        }
+        LazySet::Union(s) => {
+            out.push_str("UNION(");
+            s.write_tlc(out);
+            out.push(')');
+        }
+        LazySet::Cup(a, b) | LazySet::Cap(a, b) | LazySet::Diff(a, b) => {
+            write_cup_operand(out, a);
+            out.push_str(match l {
+                LazySet::Cup(..) => " \\cup ",
+                LazySet::Cap(..) => " \\cap ",
+                _ => " \\ ",
+            });
+            write_cup_operand(out, b);
+        }
+        LazySet::Pred(s, p) => {
+            let _ = write!(out, "{{x \\in {} : {}}}", s, p.describe());
+        }
+        LazySet::Unnorm(v) => write_seq(out, "{", "}", v),
+        _ => out.push_str("<set>"),
+    }
+}
+
+impl Value {
+    /// Java's `toString()` normalizes (and, with `TLCGlobals.expand`,
+    /// enumerates) lazy and unnormalized sets, so building an error message or
+    /// printing such a value can itself fail. This returns that failure (if
+    /// any) without producing the string.
+    pub fn check_to_string(&self) -> VResult<()> {
+        match self {
+            Value::Set(v) | Value::Tuple(v) => {
+                for x in v.iter() {
+                    x.check_to_string()?;
+                }
+                Ok(())
+            }
+            Value::Record(r) => {
+                for x in r.values.iter() {
+                    x.check_to_string()?;
+                }
+                Ok(())
+            }
+            Value::Fcn(f) => {
+                if let FcnDomain::Values(d) = &f.domain {
+                    for x in d.iter() {
+                        x.check_to_string()?;
+                    }
+                }
+                for x in f.values.iter() {
+                    x.check_to_string()?;
+                }
+                Ok(())
+            }
+            Value::FcnLambda(_) => {
+                if let Some((d, v)) = self.to_fcn_parts()? {
+                    let _ = sort_fcn(d.clone(), v.clone())?;
+                    for x in d.iter().chain(v.iter()) {
+                        x.check_to_string()?;
+                    }
+                }
+                Ok(())
+            }
+            Value::Lazy(l) => {
+                match &**l {
+                    LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any => return Ok(()),
+                    LazySet::Seq(s) => return s.check_to_string(),
+                    LazySet::Subset(s) => {
+                        if s.set_size()? >= 7 {
+                            return s.check_to_string();
+                        }
+                    }
+                    LazySet::SetOfFcns(d, r) => {
+                        if !d.is_empty_set()? {
+                            d.set_size()?;
+                            r.set_size()?;
+                        }
+                        if !expand_lazy(l) {
+                            d.check_to_string()?;
+                            return r.check_to_string();
+                        }
+                    }
+                    LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
+                        for x in ss {
+                            if x.set_size()? == 0 {
+                                break;
+                            }
+                        }
+                        if !expand_lazy(l) {
+                            for x in ss {
+                                x.check_to_string()?;
+                            }
+                            return Ok(());
+                        }
+                    }
+                    _ => {}
+                }
+                for x in self.to_set_vec()?.iter() {
+                    x.check_to_string()?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+// ------------------------------------------------- equality helpers
+
+fn model_member(m: &ModelValue, set: &Value) -> VResult<bool> {
+    // ModelValue.modelValueMember
+    if m.typ != 0 {
+        return Err(EvalError::new(format!(
+            "Attempted to check if the typed model value {} is an element of\n{}",
+            m.name,
+            ppr(set)
+        )));
+    }
+    Ok(false)
+}
+
+fn user_name(l: &LazySet) -> Option<&'static str> {
+    match l {
+        LazySet::Nat => Some("Nat"),
+        LazySet::Int => Some("Int"),
+        LazySet::Real => Some("Real"),
+        LazySet::StringSet => Some("STRING"),
+        LazySet::Any => Some("ANY"),
+        _ => None,
+    }
+}
+
+/// Error raised by `a.equals(b)` when `b` has an incompatible kind.
+fn non_eq_err(a: &Value, b: &Value) -> EvalError {
+    use Value::*;
+    if let Err(e) = a.check_to_string().and_then(|_| b.check_to_string()) {
+        return e;
+    }
+    let msg = match a {
+        Bool(_) => format!("Attempted to compare equality of boolean {} with non-boolean:\n{}", ppr(a), ppr(b)),
+        Int(_) => format!("Attempted to check equality of integer {} with non-integer:\n{}", ppr(a), ppr(b)),
+        Str(_) => format!("Attempted to check equality of string {} with non-string:\n{}", ppr(a), ppr(b)),
+        Record(_) => format!("Attempted to check equality of record:\n{}\nwith non-record\n{}", ppr(a), ppr(b)),
+        Tuple(_) | Fcn(_) | FcnLambda(_) => {
+            format!("Attempted to check equality of the function {} with the value:\n{}", ppr(a), ppr(b))
+        }
+        Op(_) => format!("Attempted to check equality of operator {} with value:\n{}", ppr(a), ppr(b)),
+        Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
+        _ => format!("Attempted to check equality of the set {} with the value:\n{}", ppr(a), ppr(b)),
+    };
+    EvalError::new(msg)
+}
+
+/// Error raised by `a.compareTo(b)` when `b` has an incompatible kind.
+fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
+    use Value::*;
+    if let Err(e) = a.check_to_string().and_then(|_| b.check_to_string()) {
+        return e;
+    }
+    let msg = match a {
+        Bool(_) => format!("Attempted to compare boolean {} with non-boolean:\n{}", ppr(a), ppr(b)),
+        Int(_) => format!("Attempted to compare integer {} with non-integer:\n{}", ppr(a), ppr(b)),
+        Str(_) => format!("Attempted to compare string {} with non-string:\n{}", ppr(a), ppr(b)),
+        Record(_) => format!("Attempted to compare record:\n{}\nwith non-record\n{}", ppr(a), ppr(b)),
+        Tuple(_) | Fcn(_) | FcnLambda(_) => {
+            format!("Attempted to compare the function {} with the value:\n{}", ppr(a), ppr(b))
+        }
+        Op(_) => format!("Attempted to compare operator {} with value:\n{}", ppr(a), ppr(b)),
+        Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
+        _ => format!("Attempted to compare the set {} with the value:\n{}", ppr(a), ppr(b)),
+    };
+    EvalError::new(msg)
+}
+
+fn has_interval_domain(v: &Value) -> bool {
+    match v {
+        Value::Tuple(_) => true,
+        Value::Fcn(f) => matches!(f.domain, FcnDomain::Interval(..)),
+        Value::FcnLambda(f) => matches!(f.domain(), Value::Interval(..)),
+        _ => false,
+    }
+}
+
+/// The parts of `FcnRcdValue.equals` / `RecordValue.equals` that decide (or
+/// fail) on the representation of the domains before comparing elements.
+fn fcn_dom_mismatch(a: &Value, b: &Value) -> VResult<Option<bool>> {
+    if let Value::Record(_) = a {
+        // RecordValue.equals: obj.toRcd() must succeed.
+        let (d, _) = b.to_fcn_parts()?.unwrap();
+        if !d.iter().all(|k| matches!(k, Value::Str(_))) {
+            return Err(non_eq_err(a, b));
+        }
+        return Ok(None);
+    }
+    let (ai, bi) = (has_interval_domain(a), has_interval_domain(b));
+    if ai == bi {
+        return Ok(None);
+    }
+    let (iv, other) = if ai { (a, b) } else { (b, a) };
+    let lo = match iv {
+        Value::Fcn(f) => match f.domain {
+            FcnDomain::Interval(lo, _) => lo,
+            _ => 1,
+        },
+        Value::FcnLambda(f) => match f.domain() {
+            Value::Interval(lo, _) => *lo,
+            _ => 1,
+        },
+        _ => 1,
+    };
+    let (d1, _) = iv.to_fcn_parts()?.unwrap();
+    let (d2, v2) = other.to_fcn_parts()?.unwrap();
+    if d1.len() != d2.len() {
+        return Ok(Some(false));
+    }
+    let (d2, _) = sort_fcn(d2, v2)?;
+    for (i, k) in d2.iter().enumerate() {
+        match k {
+            Value::Int(x) => {
+                if *x as i64 != lo as i64 + i as i64 {
+                    return Ok(Some(false));
+                }
+            }
+            _ => {
+                return Err(EvalError::new(format!(
+                    "Attempted to compare an integer with non-integer:\n{}.",
+                    ppr(k)
+                )))
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn is_user_set(l: &LazySet) -> bool {
+    matches!(l, LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_))
+}
+
+/// `UserValue.compareTo` failure: against another `UserValue` the module's
+/// `compareTo` raises `TLC_MODULE_COMPARE_VALUE`, otherwise `UserValue` itself fails.
+fn user_cmp_err(a: &Value, l: &LazySet, b: &Value) -> EvalError {
+    if matches!(b, Value::Lazy(m) if is_user_set(m)) {
+        return match l {
+            LazySet::Seq(_) => EvalError::code(crate::ec::TLC_MODULE_COMPARE_VALUE, vec![ppr(a), ppr(b)]),
+            _ => EvalError::code(crate::ec::TLC_MODULE_COMPARE_VALUE, vec![user_name(l).unwrap_or("").into(), ppr(b)]),
+        };
+    }
+    EvalError::new(format!(
+        "Attempted to compare overridden value {} with non-overridden value:\n{}",
+        ppr(a),
+        ppr(b)
+    ))
+}
+
+/// True for sets Java can convert with `toSetEnum` (finite, enumerable).
+fn to_set_enum_ok(v: &Value) -> VResult<bool> {
+    Ok(v.is_enumerable())
+}
+
+/// `a.equals(b)` where `a` is a set (SetEnumValue, IntervalValue, lazy sets,
+/// or one of the `UserValue` sets Nat/Int/STRING/Seq(S)).
+fn set_equals(a: &Value, b: &Value) -> VResult<bool> {
+    use Value::*;
+    if let Model(m) = b {
+        if m.typ != 0 {
+            return Err(EvalError::new(format!(
+                "Attempted to check equality of the typed model value {} and the non-model value\n{}",
+                m.name,
+                ppr(a)
+            )));
+        }
+        return Ok(false);
+    }
+    if let Lazy(l) = a {
+        // UserValue: userObj.compareTo(b) == 0
+        if let Some(name) = user_name(l) {
+            if let Lazy(m) = b {
+                if let Some(n2) = user_name(m) {
+                    return Ok(name == n2);
+                }
+            }
+            return Err(non_eq_err(a, b));
+        }
+        if let LazySet::Seq(r1) = &**l {
+            if let Lazy(m) = b {
+                if let LazySet::Seq(r2) = &**m {
+                    return Ok(r1.cmp_tlc(r2)? == Ordering::Equal);
+                }
+            }
+            return Err(non_eq_err(a, b));
+        }
+        if let Lazy(m) = b {
+            match (&**l, &**m) {
+                // SetOfFcnsValue.equals(SetOfFcnsValue)
+                (LazySet::SetOfFcns(d1, r1), LazySet::SetOfFcns(d2, r2)) => {
+                    let u1 = d1.is_empty_set()?;
+                    let u2 = d2.is_empty_set()?;
+                    if u1 || u2 {
+                        return Ok(u1 == u2);
+                    }
+                    let e1 = r1.is_empty_set()?;
+                    let e2 = r2.is_empty_set()?;
+                    if e1 || e2 {
+                        return Ok(e1 == e2);
+                    }
+                    return Ok(d1.equals(d2)? && r1.equals(r2)?);
+                }
+                // SetOfRcdsValue.equals(SetOfRcdsValue)
+                (LazySet::SetOfRcds(n1, v1), LazySet::SetOfRcds(n2, v2)) => {
+                    if a.is_empty_set()? {
+                        return b.is_empty_set();
+                    }
+                    if b.is_empty_set()? {
+                        return Ok(false);
+                    }
+                    if n1.len() != n2.len() {
+                        return Ok(false);
+                    }
+                    let mut p1: Vec<(IStr, &Value)> = n1.iter().cloned().zip(v1.iter()).collect();
+                    let mut p2: Vec<(IStr, &Value)> = n2.iter().cloned().zip(v2.iter()).collect();
+                    p1.sort_by(|x, y| x.0.cmp(&y.0));
+                    p2.sort_by(|x, y| x.0.cmp(&y.0));
+                    for (x, y) in p1.iter().zip(p2.iter()) {
+                        if x.0 != y.0 || !x.1.equals(y.1)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                // SetOfTuplesValue.equals(SetOfTuplesValue)
+                (LazySet::SetOfTuples(s1), LazySet::SetOfTuples(s2)) => {
+                    if a.is_empty_set()? {
+                        return b.is_empty_set();
+                    }
+                    if b.is_empty_set()? {
+                        return Ok(false);
+                    }
+                    if s1.len() != s2.len() {
+                        return Ok(false);
+                    }
+                    for (x, y) in s1.iter().zip(s2.iter()) {
+                        if !x.equals(y)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                // SubsetValue.equals(SubsetValue)
+                (LazySet::Subset(s1), LazySet::Subset(s2)) => return s1.equals(s2),
+                _ => {}
+            }
+        }
+    }
+    if let (Interval(a1, b1), Interval(a2, b2)) = (a, b) {
+        return Ok((a1 == a2 && b1 == b2) || (b1 < a1 && b2 < a2));
+    }
+    if !b.is_set() || !to_set_enum_ok(b)? {
+        return Err(non_eq_err(a, b));
+    }
+    let x = a.to_set_vec()?;
+    let y = b.to_set_vec()?;
+    if x.len() != y.len() {
+        return Ok(false);
+    }
+    for (p, q) in x.iter().zip(y.iter()) {
+        if !p.equals(q)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn set_compare(a: &Value, b: &Value) -> VResult<Ordering> {
+    use Value::*;
+    if let Model(m) = b {
+        if m.typ != 0 {
+            return Err(EvalError::new(format!(
+                "Attempted to compare the typed model value {} and the non-model value\n{}",
+                m.name,
+                ppr(a)
+            )));
+        }
+        return Ok(Ordering::Greater);
+    }
+    if let Lazy(l) = a {
+        if let Some(name) = user_name(l) {
+            if let Lazy(m) = b {
+                if let Some(n2) = user_name(m) {
+                    // Naturals < Integers
+                    let rank = |n: &str| if n == "Nat" { 0 } else { 1 };
+                    return Ok(if name == n2 { Ordering::Equal } else { rank(name).cmp(&rank(n2)) });
+                }
+            }
+            return Err(non_cmp_err(a, b));
+        }
+        if let LazySet::Seq(r1) = &**l {
+            if let Lazy(m) = b {
+                if let LazySet::Seq(r2) = &**m {
+                    return r1.cmp_tlc(r2);
+                }
+            }
+            return Err(non_cmp_err(a, b));
+        }
+        if let (LazySet::Subset(s1), Lazy(m)) = (&**l, b) {
+            if let LazySet::Subset(s2) = &**m {
+                return s1.cmp_tlc(s2);
+            }
+        }
+    }
+    if let (Interval(a1, b1), Interval(a2, b2)) = (a, b) {
+        let s1 = if b1 < a1 { 0 } else { *b1 as i64 - *a1 as i64 + 1 };
+        let s2 = if b2 < a2 { 0 } else { *b2 as i64 - *a2 as i64 + 1 };
+        if s1 != s2 {
+            return Ok(s1.cmp(&s2));
+        }
+        if s1 == 0 {
+            return Ok(Ordering::Equal);
+        }
+        return Ok(a1.cmp(a2));
+    }
+    if !b.is_set() || !to_set_enum_ok(b)? {
+        return Err(non_cmp_err(a, b));
+    }
+    let x = a.to_set_vec()?;
+    let y = b.to_set_vec()?;
+    if x.len() != y.len() {
+        return Ok(x.len().cmp(&y.len()));
+    }
+    for (p, q) in x.iter().zip(y.iter()) {
+        let c = p.cmp_tlc(q)?;
+        if c != Ordering::Equal {
+            return Ok(c);
+        }
+    }
+    Ok(Ordering::Equal)
+}
+
+/// `IntervalValue.size()`.
+fn interval_size(lo: i32, hi: i32) -> VResult<usize> {
+    if hi < lo {
+        return Ok(0);
+    }
+    let sz = hi as i64 - lo as i64 + 1;
+    if sz > i32::MAX as i64 {
+        return Err(EvalError::new(format!(
+            "Size of interval value exceeds the maximum representable size (32bits): {}..{}.",
+            lo, hi
+        )));
+    }
+    Ok(sz as usize)
+}
+
+fn size_overflow(v: &Value) -> EvalError {
+    EvalError::new(format!("Overflow when computing the number of elements in:\n{}", ppr(v)))
+}
+
+fn pow_checked(base: usize, exp: usize, v: &Value) -> VResult<usize> {
+    let mut r: usize = 1;
+    for _ in 0..exp {
+        r = r.checked_mul(base).ok_or_else(|| size_overflow(v))?;
+        if r > i32::MAX as usize {
+            return Err(size_overflow(v));
+        }
+    }
+    Ok(r)
+}
+
+/// `ValueVec.sort(true)`: binary insertion sort comparing the new element
+/// against the sorted prefix (`elem.compareTo(sorted[idx])`), dropping
+/// duplicates. Ported exactly so that errors on incomparable elements carry
+/// Java's message.
+fn java_sort_nodup(v: Vec<Value>) -> VResult<Vec<Value>> {
+    let mut out: Vec<Value> = Vec::with_capacity(v.len());
+    let mut it = v.into_iter();
+    if let Some(first) = it.next() {
+        out.push(first);
+    }
+    for elem in it {
+        let (mut cmp, mut idx, mut low, mut high) = (Ordering::Equal, 0usize, 0usize, out.len());
+        while low < high {
+            idx = low + ((high - low) >> 1);
+            cmp = elem.cmp_tlc(&out[idx])?;
+            if cmp == Ordering::Equal {
+                break;
+            }
+            if cmp == Ordering::Less {
+                high = idx;
+            } else {
+                low = idx + 1;
+            }
+        }
+        if cmp != Ordering::Equal {
+            let at = if cmp == Ordering::Less { idx } else { idx + 1 };
+            out.insert(at, elem);
+        }
+    }
+    Ok(out)
+}
+
+/// Sort and dedup a vector of values using TLC order (Java `normalize`).
+pub fn normalize(v: &mut Vec<Value>) -> VResult<()> {
+    if v.len() <= 1 {
+        return Ok(());
+    }
+    // Fast path: already sorted.
+    let mut sorted = true;
+    for i in 1..v.len() {
+        match v[i].cmp_tlc(&v[i - 1]) {
+            Ok(Ordering::Greater) => {}
+            _ => {
+                sorted = false;
+                break;
+            }
+        }
+    }
+    if sorted {
+        return Ok(());
+    }
+    let mut err = false;
+    let mut w = v.clone();
+    w.sort_by(|a, b| match a.cmp_tlc(b) {
+        Ok(o) => o,
+        Err(_) => {
+            err = true;
+            Ordering::Equal
+        }
+    });
+    if err {
+        // Reproduce Java's exact comparison sequence (and error).
+        *v = java_sort_nodup(std::mem::take(v))?;
+        return Ok(());
+    }
+    let mut out: Vec<Value> = Vec::with_capacity(w.len());
+    for x in w.into_iter() {
+        if let Some(last) = out.last() {
+            if last.cmp_tlc(&x)? == Ordering::Equal {
+                continue;
+            }
+        }
+        out.push(x);
+    }
+    *v = out;
+    Ok(())
+}
+
+fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
+    // FcnRcdValue.selectBinarySearch: normalized domains with at least
+    // LINEAR_SEARCH_THRESHOLD (32) elements use Arrays.binarySearch with
+    // `domain[mid].compareTo(arg)`, smaller ones a linear `equals` scan.
+    if d.len() >= 32 {
+        let (mut lo, mut hi) = (0i64, d.len() as i64 - 1);
+        while lo <= hi {
+            let mid = ((lo + hi) as u64 >> 1) as i64;
+            match d[mid as usize].cmp_tlc(arg)? {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid - 1,
+                Ordering::Equal => {
+                    return Ok(if d[mid as usize].equals(arg)? { Some(mid as usize) } else { None });
+                }
+            }
+        }
+        return Ok(None);
+    }
+    for (i, x) in d.iter().enumerate() {
+        if x.equals(arg)? {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
+}
+
+fn sort_fcn(d: Vec<Value>, v: Vec<Value>) -> VResult<(Vec<Value>, Vec<Value>)> {
+    let mut pairs: Vec<(Value, Value)> = d.into_iter().zip(v).collect();
+    let mut err = None;
+    pairs.sort_by(|a, b| match a.0.cmp_tlc(&b.0) {
+        Ok(o) => o,
+        Err(e) => {
+            err.get_or_insert(e);
+            Ordering::Equal
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok(pairs.into_iter().unzip())
+}
+
+fn sort_fcn_parts(a: &Value) -> VResult<(Vec<Value>, Vec<Value>)> {
+    let (d, v) = a.to_fcn_parts()?.unwrap();
+    sort_fcn(d, v)
+}
+
+/// Construct a function value from domain/values, choosing TLC's canonical
+/// representation (tuple for 1..n, record for string domains).
+///
+/// If the domain elements cannot be compared (Java keeps such an
+/// `FcnRcdValue` unnormalized until it has to normalize it), the result is a
+/// function that looks up its argument by a linear `equals` scan and fails
+/// only when it is normalized (DOMAIN, equality, fingerprint, printing).
+pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
+    let (d, v) = match sort_fcn(domain.clone(), values.clone()) {
+        Ok(x) => x,
+        Err(_) => {
+            return Ok(Value::FcnLambda(Arc::new(UnnormFcn {
+                dom: Value::Lazy(Arc::new(LazySet::Unnorm(domain.clone()))),
+                keys: domain,
+                values,
+            })))
+        }
+    };
+    if d.is_empty() {
+        return Ok(Value::Tuple(Arc::new(vec![])));
+    }
+    // Interval domain?
+    if let Value::Int(lo) = d[0] {
+        let mut ok = true;
+        for (i, x) in d.iter().enumerate() {
+            if x.as_int() != Some(lo + i as i32) {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            if lo == 1 {
+                return Ok(Value::Tuple(Arc::new(v)));
+            }
+            return Ok(Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Interval(lo, lo + d.len() as i32 - 1), values: v })));
+        }
+    }
+    Ok(Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Values(d), values: v })))
+}
+
+/// A function whose domain is kept in construction order: printed as a
+/// record in that order if all keys are identifier-like strings (Java prints
+/// an unnormalized `FcnRcdValue` in its construction order), otherwise
+/// normalized like [`make_fcn`].
+pub fn make_fcn_ordered(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
+    if !domain.is_empty() && domain.iter().all(|k| matches!(k, Value::Str(s) if is_rcd_name(s.as_str()))) {
+        let fields = domain
+            .into_iter()
+            .zip(values)
+            .map(|(k, v)| match k {
+                Value::Str(s) => (s, v),
+                _ => unreachable!(),
+            })
+            .collect();
+        return Ok(Value::record(fields));
+    }
+    make_fcn(domain, values)
+}
+
+/// Unnormalizable explicit function (see [`make_fcn`]).
+#[derive(Debug)]
+struct UnnormFcn {
+    dom: Value,
+    keys: Vec<Value>,
+    values: Vec<Value>,
+}
+
+impl FcnFn for UnnormFcn {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn domain(&self) -> &Value {
+        &self.dom
+    }
+    fn apply(&self, arg: &Value) -> VResult<Value> {
+        for (k, v) in self.keys.iter().zip(self.values.iter()) {
+            if k.equals(arg)? {
+                return Ok(v.clone());
+            }
+        }
+        Err(EvalError::new(format!(
+            "Attempted to apply function:\n<function>\nto argument {}, which is not in the domain of the function.",
+            ppr(arg)
+        )))
+    }
+}
+
+/// Function over an interval domain.
+pub fn make_interval_fcn(lo: i32, values: Vec<Value>) -> Value {
+    if values.is_empty() || lo == 1 {
+        return Value::Tuple(Arc::new(values));
+    }
+    let hi = lo + values.len() as i32 - 1;
+    Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Interval(lo, hi), values }))
+}
+
+/// Function over a normalized domain set.
+pub fn make_fcn_sorted_domain(domain: Arc<Vec<Value>>, values: Vec<Value>) -> Value {
+    if domain.is_empty() {
+        return Value::Tuple(Arc::new(vec![]));
+    }
+    if let Value::Int(lo) = domain[0] {
+        if domain.iter().enumerate().all(|(i, x)| x.as_int() == Some(lo + i as i32)) {
+            return make_interval_fcn(lo, values);
+        }
+    }
+    Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Values((*domain).clone()), values }))
+}
+
+// ------------------------------------------------------------- lazy sets
+
+fn non_enumerable_err(l: &LazySet) -> EvalError {
+    let name = match l {
+        LazySet::Nat => "Nat".to_string(),
+        LazySet::Int => "Int".to_string(),
+        LazySet::Real => "Real".to_string(),
+        LazySet::StringSet => "STRING".to_string(),
+        LazySet::Any => "ANY".to_string(),
+        LazySet::Seq(s) => format!("Seq({})", s),
+        _ => "<set>".to_string(),
+    };
+    EvalError::new(format!("Attempted to enumerate {} which is a non-enumerable set.", name))
+}
+
+/// Normalized enumeration (Java `toSetEnum().normalize()`).
+fn enumerate_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
+    if let LazySet::Subset(_) = l {
+        // SubsetValue#elementsNormalized already yields normalized order.
+        return elements_lazy(l, whole);
+    }
+    let mut v = elements_lazy(l, whole)?;
+    normalize(&mut v)?;
+    Ok(v)
+}
+
+/// Odometer over `sets` (last component varies fastest), as the enumerators of
+/// SetOfFcnsValue, SetOfRcdsValue and SetOfTuplesValue.
+fn odometer(ss: &[Vec<Value>], mut mk: impl FnMut(Vec<Value>) -> Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    if ss.iter().any(|s| s.is_empty()) {
+        return out;
+    }
+    let n = ss.len();
+    let mut idx = vec![0usize; n];
+    loop {
+        out.push(mk(idx.iter().enumerate().map(|(k, &i)| ss[k][i].clone()).collect()));
+        let mut k = n;
+        loop {
+            if k == 0 {
+                return out;
+            }
+            k -= 1;
+            idx[k] += 1;
+            if idx[k] < ss[k].len() {
+                break;
+            }
+            idx[k] = 0;
+        }
+    }
+}
+
+/// Java `Enumerable#elements()` order of a lazy set.
+fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
+    match l {
+        LazySet::Unnorm(v) => {
+            let mut w = v.clone();
+            normalize(&mut w)?;
+            Ok(w)
+        }
+        LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_) => Err(non_enumerable_err(l)),
+        LazySet::SetOfFcns(d, r) => {
+            if whole.is_empty_set()? {
+                return Ok(vec![]);
+            }
+            if !d.is_enumerable() || !d.is_finite_set()? {
+                return Err(EvalError::new(format!(
+                    "Attempted to enumerate a set of the form [D -> R],but the domain D:\n{}\ncannot be enumerated.",
+                    ppr(d)
+                )));
+            }
+            let dom = d.to_set_vec()?;
+            if dom.is_empty() {
+                return Ok(vec![Value::Tuple(Arc::new(vec![]))]);
+            }
+            if !r.is_enumerable() {
+                return Err(EvalError::new(format!(
+                    "Attempted to enumerate a set of the form [D -> R],but the range R:\n{}\ncannot be enumerated.",
+                    ppr(r)
+                )));
+            }
+            let rng = r.elements()?;
+            let ss: Vec<Vec<Value>> = vec![rng; dom.len()];
+            Ok(odometer(&ss, |vals| make_fcn_sorted_domain(dom.clone(), vals)))
+        }
+        LazySet::SetOfRcds(names, sets) => {
+            if whole.is_empty_set()? {
+                return Ok(vec![]);
+            }
+            // Field names are kept sorted (RecordValue order).
+            let mut pairs: Vec<(IStr, &Value)> = names.iter().cloned().zip(sets.iter()).collect();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut ss = Vec::with_capacity(pairs.len());
+            for (_, s) in pairs.iter() {
+                if !s.is_enumerable() {
+                    return Err(EvalError::new(format!(
+                        "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `{}' field:\n{}",
+                        pairs[ss.len()].0,
+                        ppr(s)
+                    )));
+                }
+                ss.push(s.elements()?);
+            }
+            let ns: Vec<IStr> = pairs.iter().map(|p| p.0).collect();
+            Ok(odometer(&ss, |values| Value::Record(Arc::new(Record::new(ns.clone(), values)))))
+        }
+        LazySet::SetOfTuples(sets) => {
+            if whole.is_empty_set()? {
+                return Ok(vec![]);
+            }
+            let mut ss = Vec::with_capacity(sets.len());
+            for (i, s) in sets.iter().enumerate() {
+                if !s.is_enumerable() {
+                    return Err(EvalError::new(format!(
+                        "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s{}:\n{}",
+                        i,
+                        ppr(s)
+                    )));
+                }
+                ss.push(s.elements()?);
+            }
+            Ok(odometer(&ss, |t| Value::Tuple(Arc::new(t))))
+        }
+        LazySet::Subset(s) => {
+            s.set_size()?;
+            if !s.is_enumerable() || !s.is_finite_set()? {
+                return Err(EvalError::new(format!(
+                    "Attempted to compute the value of an expression of form\nSUBSET S, but S is a non-enumerable value:\n{}",
+                    ppr(s)
+                )));
+            }
+            let base = s.to_set_vec()?;
+            let n = base.len();
+            if n >= 31 {
+                return Err(EvalError::assert_code(
+                    crate::ec::TLC_MODULE_OVERFLOW,
+                    vec![format!("the number of elements in:\n{}", ppr(whole))],
+                ));
+            }
+            // SubsetValue#elementsNormalized: by cardinality, then lexicographic.
+            let mut out = Vec::with_capacity(1 << n);
+            out.push(Value::Set(Arc::new(vec![])));
+            for k in 1..=n {
+                let mut idx: Vec<usize> = (0..k).collect();
+                loop {
+                    out.push(Value::Set(Arc::new(idx.iter().map(|&i| base[i].clone()).collect())));
+                    let mut i = k;
+                    let mut found = false;
+                    while i > 0 {
+                        i -= 1;
+                        if idx[i] != n - k + i {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if !found {
+                        break;
+                    }
+                    idx[i] += 1;
+                    for j in i + 1..k {
+                        idx[j] = idx[j - 1] + 1;
+                    }
+                }
+            }
+            Ok(out)
+        }
+        LazySet::Union(s) => {
+            if !s.is_enumerable() {
+                return Err(EvalError::new(format!("Attempted to enumerate the nonenumerable set:\n{}", ppr(whole))));
+            }
+            let mut out = Vec::new();
+            for (i, x) in s.elements()?.into_iter().enumerate() {
+                if i == 0 && !x.is_enumerable() {
+                    return Err(EvalError::new(
+                        "Attempted to enumerate UNION(s), but some element of s is nonenumerable.",
+                    ));
+                }
+                if !x.is_enumerable() {
+                    return Err(EvalError::new(format!(
+                        "Attempted to enumerate the nonenumerable set:\n{}\nwhen enumerating:\n{}",
+                        ppr(&x),
+                        ppr(whole)
+                    )));
+                }
+                out.extend(x.elements()?);
+            }
+            Ok(out)
+        }
+        LazySet::Cup(a, b) => {
+            if !a.is_enumerable() || !b.is_enumerable() {
+                return Err(EvalError::new(format!(
+                    "Attempted to enumerate S \\cup T when S:\n{}\nand T:\n{}\nare not both enumerable",
+                    ppr(a),
+                    ppr(b)
+                )));
+            }
+            let mut out = a.elements()?;
+            out.extend(b.elements()?);
+            Ok(out)
+        }
+        LazySet::Cap(a, b) => {
+            let (e, other) = if a.is_enumerable() {
+                (a, b)
+            } else if b.is_enumerable() {
+                (b, a)
+            } else {
+                return Err(EvalError::new(format!(
+                    "Attempted to enumerate S \\cap T when neither S:\n{}\nnor T:\n{}\nis enumerable",
+                    ppr(a),
+                    ppr(b)
+                )));
+            };
+            let mut out = Vec::new();
+            for x in e.elements()? {
+                if other.member(&x)? {
+                    out.push(x);
+                }
+            }
+            Ok(out)
+        }
+        LazySet::Diff(a, b) => {
+            if !a.is_enumerable() {
+                return Err(EvalError::new(format!(
+                    "Attempted to enumerate S \\ T when S:\n{}\nis not enumerable.",
+                    ppr(a)
+                )));
+            }
+            let mut out = Vec::new();
+            for x in a.elements()? {
+                if !b.member(&x)? {
+                    out.push(x);
+                }
+            }
+            Ok(out)
+        }
+        LazySet::Pred(s, p) => {
+            if !s.is_enumerable() {
+                return Err(EvalError::new(format!(
+                    "Attempted to enumerate {{ x \\in S : p(x) }} when S:\n{}\nis not enumerable",
+                    ppr(s)
+                )));
+            }
+            let mut out = Vec::new();
+            for x in s.elements()? {
+                if p.test(&x)? {
+                    out.push(x);
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Java `toTuple()`: tuples, functions with domain 1..n and the empty record.
+fn to_tuple(v: &Value) -> VResult<Option<Arc<Vec<Value>>>> {
+    match v {
+        Value::Tuple(t) => Ok(Some(t.clone())),
+        Value::Fcn(_) | Value::Record(_) | Value::FcnLambda(_) => v.as_seq(),
+        _ => Ok(None),
+    }
+}
+
+fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
+    let check_member_of = |name: String| {
+        EvalError::code(crate::ec::TLC_MODULE_CHECK_MEMBER_OF, vec![ppr(elem), name])
+    };
+    match l {
+        LazySet::Nat => match elem {
+            Value::Int(i) => Ok(*i >= 0),
+            Value::Model(m) => model_member(m, whole),
+            _ => Err(check_member_of("Nat".into())),
+        },
+        LazySet::Int => match elem {
+            Value::Int(_) => Ok(true),
+            Value::Model(m) => model_member(m, whole),
+            _ => Err(check_member_of("Int".into())),
+        },
+        LazySet::Real => match elem {
+            Value::Int(_) => Ok(true),
+            Value::Model(m) => model_member(m, whole),
+            _ => Err(check_member_of("Real".into())),
+        },
+        LazySet::Any => Ok(true),
+        LazySet::StringSet => match elem {
+            Value::Str(_) => Ok(true),
+            Value::Model(m) => model_member(m, whole),
+            _ => Err(check_member_of("STRING".into())),
+        },
+        LazySet::SetOfFcns(d, r) => {
+            if !elem.is_fcn_like() {
+                if let Value::Model(m) = elem {
+                    return model_member(m, whole);
+                }
+                whole.check_to_string()?;
+                return Err(EvalError::new(format!(
+                    "Attempted to check if \n{}\nwhich is not a TLC function value, is in the set of functions:\n{}",
+                    elem,
+                    ppr(whole)
+                )));
+            }
+            // FcnRcdValue with an interval domain: intv.equals(domain);
+            // otherwise domain.equals(DOMAIN fcn).
+            let fd = elem.domain()?;
+            let same = if matches!(fd, Value::Interval(..)) { fd.equals(d)? } else { d.equals(&fd)? };
+            if !same {
+                return Ok(false);
+            }
+            let (_, vals) = elem.to_fcn_parts()?.unwrap();
+            for v in vals.iter() {
+                if !r.member(v)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        LazySet::SetOfRcds(names, sets) => {
+            let parts = match elem {
+                v if v.is_fcn_like() => {
+                    let (d, vals) = v.to_fcn_parts()?.unwrap();
+                    if d.iter().all(|k| matches!(k, Value::Str(_))) {
+                        Some((d, vals))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let Some((d, vals)) = parts else {
+                if let Value::Model(m) = elem {
+                    return model_member(m, whole);
+                }
+                whole.check_to_string()?;
+                return Err(EvalError::new(format!(
+                    "Attempted to check if non-record\n{}\nis in the set of records:\n{}",
+                    elem,
+                    ppr(whole)
+                )));
+            };
+            if d.len() != names.len() {
+                return Ok(false);
+            }
+            for (k, val) in d.iter().zip(vals.iter()) {
+                let Value::Str(s) = k else { return Ok(false) };
+                let Some(i) = names.iter().position(|n| n == s) else { return Ok(false) };
+                if !sets[i].member(val)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        LazySet::SetOfTuples(sets) => match to_tuple(elem)? {
+            Some(t) => {
+                if t.len() != sets.len() {
+                    return Ok(false);
+                }
+                for (v, s) in t.iter().zip(sets.iter()) {
+                    if !s.member(v)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            None => {
+                elem.check_to_string()?;
+                whole.check_to_string()?;
+                let err = || {
+                    EvalError::new(format!(
+                        "Attempted to check if non-tuple\n{}\nis in the set of tuples:\n{}",
+                        ppr(elem),
+                        ppr(whole)
+                    ))
+                };
+                match elem {
+                    Value::Model(m) => model_member(m, whole),
+                    Value::Fcn(f) => match &f.domain {
+                        FcnDomain::Interval(..) => Ok(false),
+                        FcnDomain::Values(d) => {
+                            if d.iter().all(|x| matches!(x, Value::Int(_))) {
+                                Ok(false)
+                            } else {
+                                Err(err())
+                            }
+                        }
+                    },
+                    Value::FcnLambda(f) => {
+                        if matches!(f.domain(), Value::Interval(..)) {
+                            return Ok(false);
+                        }
+                        let (d, _) = elem.to_fcn_parts()?.unwrap();
+                        if d.iter().all(|x| matches!(x, Value::Int(_))) {
+                            Ok(false)
+                        } else {
+                            Err(err())
+                        }
+                    }
+                    Value::Record(_) => Err(err()),
+                    _ => Err(err()),
+                }
+            }
+        },
+        LazySet::Subset(s) => {
+            if !elem.is_enumerable() {
+                elem.check_to_string()?;
+                whole.check_to_string()?;
+                return Err(EvalError::new(format!(
+                    "Attempted to check if the non-enumerable value\n{}\nis element of\n{}",
+                    ppr(elem),
+                    ppr(whole)
+                )));
+            }
+            for x in elem.elements()?.iter() {
+                if !s.member(x)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        LazySet::Union(s) => {
+            if !s.is_enumerable() {
+                return Err(EvalError::new(format!(
+                    "Attempted to check if:\n {}\nis an element of the non-enumerable set:\n {}",
+                    ppr(elem),
+                    ppr(whole)
+                )));
+            }
+            for x in s.elements()?.iter() {
+                if x.member(elem)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        LazySet::Cup(a, b) => Ok(a.member(elem)? || b.member(elem)?),
+        LazySet::Cap(a, b) => Ok(a.member(elem)? && b.member(elem)?),
+        LazySet::Diff(a, b) => Ok(a.member(elem)? && !b.member(elem)?),
+        LazySet::Seq(s) => match to_tuple(elem)? {
+            Some(t) => {
+                for v in t.iter() {
+                    if !s.member(v)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            None => {
+                if let Value::Model(m) = elem {
+                    return model_member(m, whole);
+                }
+                Err(EvalError::code(crate::ec::TLC_MODULE_CHECK_MEMBER_OF, vec![ppr(elem), ppr(whole)]))
+            }
+        },
+        LazySet::Pred(s, p) => Ok(s.member(elem)? && p.test(elem)?),
+        LazySet::Unnorm(v) => {
+            for x in v.iter() {
+                if x.equals(elem)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    }
+}
+
+
+// ------------------------------------------------------------ java.util.Random
+
+/// Bit-exact port of `java.util.Random` (48-bit LCG), used by TLC's
+/// randomized operators (`RandomElement`, `RandomSubset`, ...).
+#[derive(Debug, Clone)]
+pub struct JavaRandom {
+    seed: u64,
+}
+
+const JR_MULT: u64 = 0x5DEECE66D;
+const JR_MASK: u64 = (1u64 << 48) - 1;
+
+impl JavaRandom {
+    pub fn new(seed: i64) -> Self {
+        JavaRandom { seed: (seed as u64 ^ JR_MULT) & JR_MASK }
+    }
+    pub fn set_seed(&mut self, seed: i64) {
+        self.seed = (seed as u64 ^ JR_MULT) & JR_MASK;
+    }
+    fn next(&mut self, bits: u32) -> i32 {
+        self.seed = (self.seed.wrapping_mul(JR_MULT).wrapping_add(0xB)) & JR_MASK;
+        (self.seed >> (48 - bits)) as u32 as i32
+    }
+    pub fn next_int(&mut self) -> i32 {
+        self.next(32)
+    }
+    /// `nextInt(bound)`, bound > 0.
+    pub fn next_int_bound(&mut self, bound: i32) -> i32 {
+        let mut r = self.next(31);
+        let m = bound.wrapping_sub(1);
+        if bound & m == 0 {
+            ((bound as i64 * r as i64) >> 31) as i32
+        } else {
+            let mut u = r;
+            loop {
+                r = u % bound;
+                if u.wrapping_sub(r).wrapping_add(m) >= 0 {
+                    break;
+                }
+                u = self.next(31);
+            }
+            r
+        }
+    }
+    pub fn next_long(&mut self) -> i64 {
+        ((self.next(32) as i64) << 32).wrapping_add(self.next(32) as i64)
+    }
+    pub fn next_double(&mut self) -> f64 {
+        let hi = (self.next(26) as i64) << 27;
+        let lo = self.next(27) as i64;
+        (hi + lo) as f64 * (1.0f64 / (1u64 << 53) as f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tuple_equals_fcn() {
+        let t = Value::tuple(vec![Value::Int(5), Value::Int(6)]);
+        let f = make_fcn(vec![Value::Int(2), Value::Int(1)], vec![Value::Int(6), Value::Int(5)]).unwrap();
+        assert!(t.equals(&f).unwrap());
+        let fp = Fp64::new(0);
+        assert_eq!(t.fingerprint(&fp, fp.new_fp()).unwrap(), f.fingerprint(&fp, fp.new_fp()).unwrap());
+    }
+
+    #[test]
+    fn interval_equals_set() {
+        let a = Value::Interval(1, 3);
+        let b = Value::set_from(vec![Value::Int(3), Value::Int(1), Value::Int(2)]).unwrap();
+        assert!(a.equals(&b).unwrap());
+        let fp = Fp64::new(0);
+        assert_eq!(a.fingerprint(&fp, 7).unwrap(), b.fingerprint(&fp, 7).unwrap());
+        assert_eq!(b.to_string(), "{1, 2, 3}");
+    }
+
+    #[test]
+    fn mixed_compare_errors() {
+        assert!(Value::Int(1).equals(&Value::str("a")).is_err());
+        assert!(!Value::model("m").equals(&Value::Int(1)).unwrap());
+    }
+
+    #[test]
+    fn set_of_fcns() {
+        let s = Value::Lazy(Arc::new(LazySet::SetOfFcns(Value::Interval(1, 2), Value::Interval(0, 1))));
+        let v = s.to_set_vec().unwrap();
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[0].to_string(), "<<0, 0>>");
+        assert_eq!(v[3].to_string(), "<<1, 1>>");
+    }
+}
+
+
+// ------------------------------------------------- lazy enumeration cache
+
+/// Java's lazy set values (SetOfTuplesValue, SubsetValue, ...) cache their
+/// enumerated SetEnumValue in a field. We keep a side cache keyed by the
+/// LazySet allocation (validated with a Weak reference) for large results.
+const LAZY_CACHE_MIN: usize = 1024;
+
+type LazyCache = std::collections::HashMap<usize, (std::sync::Weak<LazySet>, Arc<Vec<Value>>)>;
+
+fn lazy_cache() -> &'static std::sync::Mutex<LazyCache> {
+    static C: std::sync::OnceLock<std::sync::Mutex<LazyCache>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(LazyCache::new()))
+}
+
+fn lazy_cache_get(l: &Arc<LazySet>) -> Option<Arc<Vec<Value>>> {
+    let c = lazy_cache().lock().unwrap();
+    let (w, v) = c.get(&(Arc::as_ptr(l) as usize))?;
+    match w.upgrade() {
+        Some(a) if Arc::ptr_eq(&a, l) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+fn lazy_cache_put(l: &Arc<LazySet>, v: &Arc<Vec<Value>>) {
+    if v.len() < LAZY_CACHE_MIN {
+        return;
+    }
+    let mut c = lazy_cache().lock().unwrap();
+    // Drop entries whose LazySet has been freed.
+    if c.len() > 64 {
+        c.retain(|_, (w, _)| w.strong_count() > 0);
+    }
+    c.insert(Arc::as_ptr(l) as usize, (Arc::downgrade(l), v.clone()));
+}

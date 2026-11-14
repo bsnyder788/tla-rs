@@ -1,0 +1,142 @@
+//! Resolved intermediate representation evaluated by TLC.
+
+use crate::value::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tla_front::ast::Span;
+
+pub type OpId = usize;
+pub type IrRef = Arc<Ir>;
+
+#[derive(Debug)]
+pub struct Ir {
+    pub kind: IrKind,
+    pub span: Span,
+    /// Index into `Spec::modules` names, for error locations.
+    pub module: u32,
+    /// May (transitively) reference primed variables; set by a post-pass.
+    pub primed: AtomicBool,
+    /// May (transitively) reference state variables; set by a post-pass.
+    pub state: AtomicBool,
+}
+
+impl Ir {
+    pub fn new(kind: IrKind, span: Span, module: u32) -> IrRef {
+        Arc::new(Ir { kind, span, module, primed: AtomicBool::new(true), state: AtomicBool::new(true) })
+    }
+    #[inline]
+    pub fn is_primed(&self) -> bool {
+        self.primed.load(Ordering::Relaxed)
+    }
+    #[inline]
+    pub fn uses_state(&self) -> bool {
+        self.state.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum BoundIr {
+    /// `n` identifiers bound to elements of `set` (each pushes one slot).
+    Names(usize, IrRef),
+    /// `<<a, b>> \in S`: pushes `n` slots from tuple components.
+    Tuple(usize, IrRef),
+}
+
+impl BoundIr {
+    pub fn slots(&self) -> usize {
+        match self {
+            BoundIr::Names(n, _) | BoundIr::Tuple(n, _) => *n,
+        }
+    }
+    pub fn set(&self) -> &IrRef {
+        match self {
+            BoundIr::Names(_, s) | BoundIr::Tuple(_, s) => s,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PathElem {
+    Field(Value),
+    Index(IrRef),
+}
+
+#[derive(Debug, Clone)]
+pub struct LetDef {
+    pub name: String,
+    pub arity: usize,
+    pub body: IrRef,
+    /// Recursive function definition `f[x \in S] == e` (bounds, body).
+    pub fcn: Option<(Vec<BoundIr>, IrRef)>,
+}
+
+#[derive(Debug)]
+pub enum IrKind {
+    Lit(Value),
+    Var(usize),
+    PrimedVar(usize),
+    /// `e'` for a non-variable expression.
+    Prime(IrRef),
+    /// De Bruijn index into the environment (0 = innermost).
+    Local(usize),
+    /// Call a user-defined operator.
+    Call(OpId, Vec<IrRef>),
+    /// Call an operator stored in a local slot (operator parameter or LET op).
+    CallLocal(usize, Vec<IrRef>),
+    /// Apply a builtin operator to eagerly evaluated arguments.
+    Builtin(crate::builtins::Bi, Vec<IrRef>),
+    /// Operator used as a value (higher-order argument).
+    OpRef(OpId),
+    BuiltinRef(crate::builtins::Bi),
+    LocalOpRef(usize),
+    Lambda(usize, IrRef),
+    /// Apply an operator-valued expression to arguments.
+    ApplyOp(IrRef, Vec<IrRef>),
+    /// An expression closed over its own environment (e.g. an initial
+    /// predicate obtained by expanding an operator call with arguments).
+    Closed(IrRef, crate::eval::Env),
+    And(Vec<IrRef>),
+    Or(Vec<IrRef>),
+    Not(IrRef),
+    Implies(IrRef, IrRef),
+    Equiv(IrRef, IrRef),
+    Eq(IrRef, IrRef),
+    Neq(IrRef, IrRef),
+    In(IrRef, IrRef),
+    NotIn(IrRef, IrRef),
+    If(IrRef, IrRef, IrRef),
+    Case(Vec<(IrRef, IrRef)>, Option<IrRef>),
+    /// LET: pushes one slot per definition (in order) then evaluates body.
+    Let(Arc<Vec<LetDef>>, IrRef),
+    Forall(Vec<BoundIr>, IrRef),
+    Exists(Vec<BoundIr>, IrRef),
+    Choose(BoundIr, IrRef),
+    /// Unbounded CHOOSE x : P (only usable with special forms).
+    ChooseUnbounded(IrRef),
+    SetEnum(Vec<IrRef>),
+    SetFilter(BoundIr, IrRef),
+    SetMap(IrRef, Vec<BoundIr>),
+    Tuple(Vec<IrRef>),
+    FunDef(Vec<BoundIr>, IrRef),
+    FunSet(IrRef, IrRef),
+    FunApp(IrRef, IrRef),
+    Record(Vec<crate::value::IStr>, Vec<IrRef>),
+    RecordSet(Vec<crate::value::IStr>, Vec<IrRef>),
+    /// EXCEPT: each update evaluates its value with `@` bound as slot 0.
+    Except(IrRef, Vec<(Vec<PathElem>, IrRef)>),
+    Times(Vec<IrRef>),
+    Unchanged(IrRef),
+    Enabled(IrRef),
+    BoxAction(IrRef, IrRef),
+    AngleAction(IrRef, IrRef),
+    Always(IrRef),
+    Eventually(IrRef),
+    LeadsTo(IrRef, IrRef),
+    WF(IrRef, IrRef),
+    SF(IrRef, IrRef),
+    TemporalExists(usize, IrRef),
+    TemporalForall(usize, IrRef),
+    Cdot(IrRef, IrRef),
+    /// Reference to a (possibly recursive) top-level function definition.
+    RecFcn(OpId),
+}

@@ -1,0 +1,3 @@
+TLA+ modules extracted from tlaplus/CommunityModules (MIT), as bundled in
+tlatools/org.lamport.tlatools/lib/CommunityModules.jar, which is on the Java test classpath.
+Json.tla is omitted (TLC ships its own standard Json module).

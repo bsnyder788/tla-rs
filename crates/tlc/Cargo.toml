@@ -1,0 +1,17 @@
+[package]
+name = "tlc"
+description = "TLC model checker (Rust port)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tla-front = { path = "../tla-front" }
+mimalloc = { version = "0.1", default-features = false }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "tlc_bench"
+harness = false

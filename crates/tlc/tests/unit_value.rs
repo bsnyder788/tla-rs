@@ -1,0 +1,1345 @@
+//! Hand ports of the Java JUnit tests in `test/tlc2/value/impl/` (non-set-of-X
+//! part): EnumerableValueTest, FcnLambdaValueTest, FcnRcdValueTest,
+//! InitializeValueTest, IntervalValueTest, KSubsetValueTest, ModelValueTest,
+//! RecordValueTest, TupleValueTest, ValueTest.
+//!
+//! The set-valued classes (SetInfixPrintTest, SetOfFcnsValueTest,
+//! SetOfRcrdValueTest, SetOfTuplesValueTest, SubsetEnumeratorTest,
+//! SubsetValueTest) live in `unit_value_sets.rs`.
+
+#![allow(dead_code, unused_imports, unused_variables)]
+
+use std::cmp::Ordering;
+use std::sync::{Arc, Once};
+
+use tlc::fp64::Fp64;
+use tlc::mp;
+use tlc::value::{
+    intern, make_fcn, EvalError, Fcn, FcnDomain, FcnFn, LazySet, VResult, Value, FALSE, TRUE,
+};
+
+// ------------------------------------------------------------------ helpers
+
+/// Strings are ordered by intern token (Java `UniqueString`), so intern the
+/// names whose relative order the tests depend on in a fixed order before any
+/// test runs (tests run in parallel threads sharing one intern table).
+fn setup() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        for s in ["a", "b", "c", "d", "u1", "u2", "untyped"] {
+            intern(s);
+        }
+        // FcnRcdValueTest's typed model values A_A..A_Z, A_a..A_z (this also
+        // fixes A_a < A_b for ModelValueTest).
+        for c in ('A'..='Z').chain('a'..='z') {
+            intern(&format!("A_{}", c));
+        }
+        for s in ["B_b", "B_c", "str", "foo", "bar", "aVal", "bVal", "A"] {
+            intern(s);
+        }
+    });
+}
+
+fn int(i: i32) -> Value {
+    Value::Int(i)
+}
+
+fn s(x: &str) -> Value {
+    Value::str(x)
+}
+
+fn mv(x: &str) -> Value {
+    Value::model(x)
+}
+
+fn set(v: Vec<Value>) -> Value {
+    Value::set_from(v).unwrap()
+}
+
+fn lazy(l: LazySet) -> Value {
+    Value::Lazy(Arc::new(l))
+}
+
+fn fcn(domain: FcnDomain, values: Vec<Value>) -> Value {
+    Value::Fcn(Arc::new(Fcn { domain, values }))
+}
+
+/// Java `compareTo` result as -1/0/1.
+fn ord(o: Ordering) -> i32 {
+    match o {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+    }
+}
+
+/// `TLCRuntimeException.getMessage()` for an [`EvalError`].
+fn err_text(e: &EvalError) -> String {
+    match e.code {
+        Some(c) => mp::get_message(mp::ERROR, c, &e.params),
+        None => e.msg.clone(),
+    }
+}
+
+/// `Value.equals` with Java's `assertEquals` flavour (panics on an error).
+fn eq(a: &Value, b: &Value) -> bool {
+    a.equals(b).unwrap()
+}
+
+#[track_caller]
+fn assert_val_eq(expected: &Value, actual: &Value) {
+    assert!(expected.equals(actual).unwrap(), "expected {} but was {}", expected, actual);
+}
+
+/// Java `FcnRcdValue/TupleValue.select(arg)`: `null` when `arg` is not in
+/// the domain. Rust's `apply` reports that case as an error.
+fn select(f: &Value, arg: &Value) -> VResult<Option<Value>> {
+    match f.apply(arg) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.msg.contains("not in the domain") || e.msg.contains("out of bounds") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `[x \in domain |-> val]` with a constant body (the Java tests mock
+/// `ITool.eval` to always return `val`).
+#[derive(Debug)]
+struct ConstFcn {
+    dom: Value,
+    val: Value,
+}
+
+impl FcnFn for ConstFcn {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn domain(&self) -> &Value {
+        &self.dom
+    }
+    fn apply(&self, arg: &Value) -> VResult<Value> {
+        if !self.dom.member(arg)? {
+            return Err(EvalError::new(format!(
+                "Attempted to apply function:\n{}\nto argument {}, which is not in the domain of the function.",
+                "<lambda>", arg
+            )));
+        }
+        Ok(self.val.clone())
+    }
+}
+
+fn create_fcn_lambda(domain: Value, val: Value) -> Value {
+    Value::FcnLambda(Arc::new(ConstFcn { dom: domain, val }))
+}
+
+// ======================================================= EnumerableValueTest
+
+mod enumerable_value_test {
+    use super::*;
+
+    /// Java: tlc2.value.impl.EnumerableValueTest#test
+    #[test]
+    #[ignore = "port: no EnumerableValue.SubsetEnumerator / elements(k) / RandomEnumerableValues.setSeed"]
+    fn test() {
+        // TODO: RandomEnumerableValues.setSeed(15041980);
+        // for n in 1..10657: the SubsetEnumerator of a DummyValue of size n,
+        // created by elements(n), yields every index 0 <= i < n exactly once
+        // (nextIndex() in bounds; collected index set has size n).
+    }
+
+    /// Java: tlc2.value.impl.EnumerableValueTest#testNearMaxInt
+    #[test]
+    #[ignore = "port: no EnumerableValue.computeOptimalMandA / SubsetEnumerator"]
+    fn test_near_max_int() {
+        // TODO: assertArrayEquals({2147483650L, 429496731L},
+        //   EnumerableValue.computeOptimalMandA(Integer.MAX_VALUE));
+        // For n in {MAX-2, MAX-1, MAX}: elements(1000) of a DummyValue(n) yields
+        // only indices 0 <= i < n.
+    }
+}
+
+// ======================================================= FcnLambdaValueTest
+
+mod fcn_lambda_value_test {
+    use super::*;
+
+    fn ab() -> Value {
+        set(vec![s("a"), s("b")])
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testEmptyIntervalDomainToTuple
+    #[test]
+    fn test_empty_interval_domain_to_tuple() {
+        setup();
+        let f = create_fcn_lambda(Value::Interval(2, 1), int(42));
+        let t = f.as_seq().unwrap().expect("toTuple() of [x \\in 2..1 |-> 42] should be <<>>");
+        assert!(t.is_empty());
+        assert!(create_fcn_lambda(Value::Interval(2, 2), int(42)).as_seq().unwrap().is_none());
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToString
+    #[test]
+    fn test_to_string() {
+        setup();
+        let flv = create_fcn_lambda(Value::Interval(1, 2), int(42));
+        assert_eq!("<<42, 42>>", flv.to_string());
+        let flv = create_fcn_lambda(ab(), int(42));
+        assert_eq!("[a |-> 42, b |-> 42]", flv.to_string());
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcd
+    #[test]
+    fn test_to_fcn_rcd() {
+        setup();
+        let flv = create_fcn_lambda(Value::Interval(1, 2), int(42));
+        assert_eq!("<<42, 42>>", flv.to_explicit_fcn().unwrap().to_string());
+        let flv = create_fcn_lambda(ab(), int(42));
+        assert_eq!("[a |-> 42, b |-> 42]", flv.to_explicit_fcn().unwrap().to_string());
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testSelectAndApply
+    #[test]
+    fn test_select_and_apply() {
+        setup();
+        let flv = create_fcn_lambda(Value::Interval(1, 3), int(7));
+        assert_val_eq(&int(7), &select(&flv, &int(1)).unwrap().unwrap());
+        assert_val_eq(&int(7), &select(&flv, &int(2)).unwrap().unwrap());
+        assert_val_eq(&int(7), &flv.apply(&int(3)).unwrap());
+        assert_eq!("7", select(&flv, &int(1)).unwrap().unwrap().to_string());
+        assert_eq!("7", flv.apply(&int(3)).unwrap().to_string());
+        assert_eq!("<<7, 7, 7>>", flv.to_string());
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testTakeExceptOverridesValue
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_take_except_overrides_value() {
+        // TODO: base = [x \in 1..3 |-> 7]; updated = [base EXCEPT ![2] = 99]
+        // updated[1] = 7, updated[2] = 99, updated[3] = 7;
+        // base.toString() = "<<7, 7, 7>>"; updated.toString() = "<<7, 99, 7>>".
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testDomainIsStableAcrossConversion
+    #[test]
+    fn test_domain_is_stable_across_conversion() {
+        setup();
+        let flv = create_fcn_lambda(Value::Interval(1, 2), int(42));
+        assert_val_eq(&Value::Interval(1, 2), &flv.domain().unwrap());
+        assert_eq!("1..2", flv.domain().unwrap().to_string());
+        assert_eq!("<<42, 42>>", flv.to_explicit_fcn().unwrap().to_string());
+        assert_val_eq(&Value::Interval(1, 2), &flv.domain().unwrap());
+        assert_eq!("1..2", flv.domain().unwrap().to_string());
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdReturnsCachedInstance
+    #[test]
+    #[ignore = "port: toFcnRcd() result is not cached in Rust (Java asserts instance identity, assertSame)"]
+    fn test_to_fcn_rcd_returns_cached_instance() {
+        setup();
+        let flv = create_fcn_lambda(Value::Interval(1, 2), int(42));
+        let first = flv.to_explicit_fcn().unwrap();
+        let second = flv.to_explicit_fcn().unwrap();
+        // TODO: assertSame(first, second)
+        assert_val_eq(&first, &second);
+        assert_eq!("<<42, 42>>", first.to_string());
+        assert_eq!("<<42, 42>>", second.to_string());
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToRcdForIntervalDomainIsNull
+    #[test]
+    #[ignore = "port: no FcnLambdaValue.toRcd() API"]
+    fn test_to_rcd_for_interval_domain_is_null() {
+        // TODO: [x \in 1..2 |-> 42].toRcd() == null
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToRcdForStringDomain
+    #[test]
+    #[ignore = "port: no FcnLambdaValue.toRcd() API"]
+    fn test_to_rcd_for_string_domain() {
+        setup();
+        let flv = create_fcn_lambda(ab(), int(5));
+        assert_eq!("[a |-> 5, b |-> 5]", flv.to_string());
+        // TODO: assertEquals("[a |-> 5, b |-> 5]", flv.toRcd().toString());
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testFingerprintStableAcrossConversion
+    ///
+    /// The `toRcd()` assertions have no Rust counterpart and are omitted.
+    #[test]
+    fn test_fingerprint_stable_across_conversion() {
+        setup();
+        let f = Fp64::new(0);
+        let interval_fcn = create_fcn_lambda(Value::Interval(1, 3), int(9));
+        assert_eq!("<<9, 9, 9>>", interval_fcn.to_string());
+        let before = interval_fcn.fingerprint(&f, 0).unwrap();
+        assert_eq!("<<9, 9, 9>>", interval_fcn.to_explicit_fcn().unwrap().to_string());
+        assert_eq!("<<9, 9, 9>>", interval_fcn.to_string());
+        let after = interval_fcn.fingerprint(&f, 0).unwrap();
+        assert_eq!(before, after);
+
+        let string_fcn = create_fcn_lambda(ab(), int(9));
+        assert_eq!("[a |-> 9, b |-> 9]", string_fcn.to_string());
+        let before = string_fcn.fingerprint(&f, 0).unwrap();
+        assert_eq!("[a |-> 9, b |-> 9]", string_fcn.to_explicit_fcn().unwrap().to_string());
+        assert_eq!("[a |-> 9, b |-> 9]", string_fcn.to_string());
+        let after = string_fcn.fingerprint(&f, 0).unwrap();
+        assert_eq!(before, after);
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testTakeExceptThenConvertToFcnRcd
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_take_except_then_convert_to_fcn_rcd() {
+        // TODO: [[x \in 1..2 |-> 1] EXCEPT ![1] = 8].toFcnRcd().toString() == "<<8, 1>>"
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdAssertFail
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_to_fcn_rcd_assert_fail() {
+        // TODO: base = [x \in 1..2 |-> 42]; flv1 = [base EXCEPT ![1] = 99];
+        // flv2 = [flv1 EXCEPT ![2] = 100]; flv1.toFcnRcd(); flv2.toFcnRcd() (must not
+        // fail with "Attempted to apply EXCEPT construct to the integer 99.");
+        // flv1[1] = 99, flv1[2] = 42, flv2[1] = 99, flv2[2] = 100.
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdClassCastException
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_to_fcn_rcd_class_cast_exception() {
+        // TODO: as testToFcnRcdAssertFail, but flv2.toFcnRcd() before flv1.toFcnRcd()
+        // (must not throw ClassCastException); same four select assertions.
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdSilentCorruption
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_to_fcn_rcd_silent_corruption() {
+        // TODO: base = [i \in 1..2 |-> <<0, 0>>]; x = [base EXCEPT ![1] = <<11, 12>>];
+        // y = [x EXCEPT ![2] = <<21, 22>>];
+        // x.toFcnRcd().toString() == "<<<<11, 12>>, <<0, 0>>>>";
+        // y.toFcnRcd().toString() == "<<<<11, 12>>, <<21, 22>>>>".
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdSilentCorruptionFP
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_to_fcn_rcd_silent_corruption_fp() {
+        // TODO: as testToFcnRcdSilentCorruption; after x.toFcnRcd(),
+        // y.toFcnRcd().fingerPrint(0) == <<<<11, 12>>, <<21, 22>>>>.fingerPrint(0).
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToTupleWithExceptIntervalDomain
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_to_tuple_with_except_interval_domain() {
+        // TODO: [[x \in 1..3 |-> 42] EXCEPT ![2] = 99].toTuple().toString() == "<<42, 99, 42>>"
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToTupleWithExceptSetEnumDomain
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_to_tuple_with_except_set_enum_domain() {
+        // TODO: [[x \in {1, 2, 3} |-> 42] EXCEPT ![2] = 99].toTuple().toString() == "<<42, 99, 42>>"
+    }
+
+    /// Java: tlc2.value.impl.FcnLambdaValueTest#testToTupleWithExceptFP
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_to_tuple_with_except_fp() {
+        // TODO: [[x \in 1..3 |-> 42] EXCEPT ![2] = 99].toTuple().fingerPrint(0)
+        //   == <<42, 99, 42>>.fingerPrint(0)
+    }
+}
+
+// ========================================================= FcnRcdValueTest
+
+mod fcn_rcd_value_test {
+    use super::*;
+
+    fn get_ints(from: i32, to: i32, offset: i32) -> Vec<Value> {
+        (from..to).map(|i| int(offset + i)).collect()
+    }
+
+    fn empty_fcn() -> Value {
+        fcn(FcnDomain::Values(vec![]), vec![])
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testSelecEmpty
+    #[test]
+    fn test_selec_empty() {
+        setup();
+        let rcd = empty_fcn();
+        assert!(select(&rcd, &int(-1)).unwrap().is_none());
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testSelecNormalizedEmpty
+    #[test]
+    fn test_selec_normalized_empty() {
+        setup();
+        let rcd = make_fcn(vec![], vec![]).unwrap();
+        assert!(select(&rcd, &int(-1)).unwrap().is_none());
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testEmptyIntervalDomainToTuple
+    #[test]
+    fn test_empty_interval_domain_to_tuple() {
+        setup();
+        let f = fcn(FcnDomain::Interval(2, 1), vec![]);
+        let t = f.as_seq().unwrap().expect("toTuple() of a function with domain 2..1 should be <<>>");
+        assert!(t.is_empty());
+        assert!(fcn(FcnDomain::Interval(2, 2), vec![int(42)]).as_seq().unwrap().is_none());
+    }
+
+    fn do_test_select(normalize: bool) {
+        setup();
+        for upper in -64..64 {
+            for lower in -64..upper {
+                let dom = get_ints(lower, upper, 0);
+                let rng = get_ints(lower, upper, 1024);
+                let rcd = if normalize {
+                    make_fcn(dom.clone(), rng).unwrap()
+                } else {
+                    fcn(FcnDomain::Values(dom.clone()), rng)
+                };
+                let lo = dom[0].as_int().unwrap();
+                let hi = dom[dom.len() - 1].as_int().unwrap();
+                // Java loops j over -128..127. A miss is an error in Rust whose
+                // message pretty-prints the whole function, which makes the full
+                // loop take minutes in debug builds; probe all hits, the misses
+                // adjacent to the domain, and the extremes instead.
+                for j in (-128..128).filter(|&j| (lo - 2..=hi + 2).contains(&j) || j == -128 || j == 127) {
+                    let r = select(&rcd, &int(j)).unwrap();
+                    if j < lo || j > hi {
+                        assert!(r.is_none(), "select({}) on {} should be null", j, rcd);
+                    } else {
+                        assert_val_eq(&int(j + 1024), &r.expect("non-null"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testSelect
+    #[test]
+    fn test_select() {
+        do_test_select(false);
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testSelectNormalized
+    #[test]
+    fn test_select_normalized() {
+        do_test_select(true);
+    }
+
+    fn typed_mv_fcn(chars: &str) -> (Vec<Value>, Value) {
+        let dom: Vec<Value> = chars.chars().map(|c| mv(&format!("A_{}", c))).collect();
+        let rng = get_ints(0, dom.len() as i32, 0);
+        let f = make_fcn(dom.clone(), rng).unwrap();
+        (dom, f)
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testSelectLinearSearchTypedMV
+    #[test]
+    fn test_select_linear_search_typed_mv() {
+        setup();
+        let (dom, rcd) = typed_mv_fcn("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        match select(&rcd, &mv("B_c")) {
+            Err(e) => assert_eq!("Attempted to check equality of the differently-typed model values A_A and B_c", err_text(&e)),
+            Ok(_) => panic!("Comparison to typed model value should fail"),
+        }
+        match select(&rcd, &int(-1)) {
+            Err(e) => assert_eq!("Attempted to check equality of typed model value A_A and non-model value\n-1", err_text(&e)),
+            Ok(_) => panic!("Comparison to typed model value should fail"),
+        }
+        for (i, d) in dom.iter().enumerate() {
+            let v = select(&rcd, d).unwrap().expect("non-null");
+            assert_val_eq(&int(i as i32), &v);
+        }
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testSelectBinarySearchTypedMV
+    #[test]
+    fn test_select_binary_search_typed_mv() {
+        setup();
+        let (dom, rcd) = typed_mv_fcn("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+        match select(&rcd, &mv("B_c")) {
+            Err(e) => assert_eq!("Attempted to compare the differently-typed model values A_Z and B_c", err_text(&e)),
+            Ok(_) => panic!("Comparison to typed model value should fail"),
+        }
+        match select(&rcd, &int(-1)) {
+            Err(e) => assert_eq!("Attempted to compare the typed model value A_Z and non-model value\n-1", err_text(&e)),
+            Ok(_) => panic!("Comparison to typed model value should fail"),
+        }
+        for (i, d) in dom.iter().enumerate() {
+            let v = select(&rcd, d).unwrap().expect("non-null");
+            assert_val_eq(&int(i as i32), &v);
+        }
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testMalformedExplicitFcnEqualsIntervalDoesNotWrap
+    #[test]
+    fn test_malformed_explicit_fcn_equals_interval_does_not_wrap() {
+        setup();
+        let zero = int(0);
+        let interval_fcn = fcn(FcnDomain::Interval(i32::MAX, i32::MAX), vec![zero.clone(), zero.clone()]);
+        let explicit_fcn = fcn(FcnDomain::Values(vec![int(i32::MAX), int(i32::MIN)]), vec![zero.clone(), zero]);
+        assert!(!explicit_fcn.equals(&interval_fcn).unwrap());
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testMalformedIntervalFcnSelectDoesNotWrap
+    #[test]
+    fn test_malformed_interval_fcn_select_does_not_wrap() {
+        setup();
+        let f = fcn(FcnDomain::Interval(i32::MIN, i32::MAX), vec![int(0)]);
+        assert!(select(&f, &int(i32::MAX)).unwrap().is_none());
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testMalformedIntervalFcnExceptDoesNotWrap
+    #[test]
+    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
+    fn test_malformed_interval_fcn_except_does_not_wrap() {
+        // TODO: fcn = FcnRcdValue(IntervalValue(MIN, MAX), {0});
+        // assertSame(fcn, fcn.takeExcept(ValueExcept({MAX}, 1))).
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testEmptyIntervalFcnCompareToAgreesWithEquals
+    #[test]
+    fn test_empty_interval_fcn_compare_to_agrees_with_equals() {
+        setup();
+        let a = fcn(FcnDomain::Interval(2, 1), vec![]);
+        let b = fcn(FcnDomain::Interval(3, 2), vec![]);
+        assert!(a.equals(&b).unwrap());
+        assert_eq!(0, ord(a.cmp_tlc(&b).unwrap()));
+        assert_eq!(0, ord(b.cmp_tlc(&a).unwrap()));
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testEmptyIntervalFcnVsEmptyTupleCompareTo
+    #[test]
+    fn test_empty_interval_fcn_vs_empty_tuple_compare_to() {
+        setup();
+        let interval_fcn = fcn(FcnDomain::Interval(2, 1), vec![]);
+        // new TupleValue(new Value[0]).toFcnRcd()
+        let empty_tuple = Value::tuple(vec![]);
+        assert!(interval_fcn.equals(&empty_tuple).unwrap());
+        assert_eq!(0, ord(interval_fcn.cmp_tlc(&empty_tuple).unwrap()));
+        assert_eq!(0, ord(empty_tuple.cmp_tlc(&interval_fcn).unwrap()));
+    }
+
+    /// Java: tlc2.value.impl.FcnRcdValueTest#testEmptyIntervalFcnsNormalize
+    #[test]
+    fn test_empty_interval_fcns_normalize() {
+        setup();
+        let a = fcn(FcnDomain::Interval(2, 1), vec![]);
+        let b = fcn(FcnDomain::Interval(3, 2), vec![]);
+        let st = Value::set_from(vec![a, b]).unwrap();
+        assert_eq!(1, st.set_size().unwrap());
+    }
+}
+
+// ===================================================== InitializeValueTest
+
+mod initialize_value_test {
+    use super::*;
+
+    // Rust set/record/function values are always constructed normalized
+    // (`Value::set_from`, `Value::record`, `make_fcn`); there is no
+    // isNormalized()/initialize()/deepNormalize() to observe.
+
+    /// Java: tlc2.value.impl.InitializeValueTest#union
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn union() {
+        // TODO: UnionValue({{42}, {23}, {4711}, {1}} unnormalized): !isNormalized, !set.isNormalized;
+        // after initialize(): set.isNormalized && isNormalized.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#setcap
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn setcap() {
+        // TODO: SetCapValue(S, S) with S = {42, 23, 4711, 1} unnormalized; after initialize()
+        // set1, set2 and the cap are normalized.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#setcup
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn setcup() {
+        // TODO: as setcap, for SetCupValue.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#setdiff
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn setdiff() {
+        // TODO: as setcap, for SetDiffValue.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#subset
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn subset() {
+        // TODO: SubsetValue({42, 23, 4711, 1} unnormalized); after initialize() set and
+        // subset are normalized.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#record
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn record() {
+        // TODO: RecordValue([b, a], [S, S]) unnormalized; after initialize() all values
+        // and the record are normalized.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#fcnrecord
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn fcnrecord() {
+        // TODO: FcnRcdValue(["B", "A"], [S, S]) unnormalized; after initialize() all values
+        // and the function are normalized.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#tuple
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn tuple() {
+        // TODO: TupleValue(S); after initialize() tuple and its elements are normalized.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#setOfTuple
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn set_of_tuple() {
+        // TODO: ((1..2 \X 1..2) \X (1..2 \X 1..2)); after initialize() it and its sets are
+        // normalized.
+    }
+
+    /// Java: tlc2.value.impl.InitializeValueTest#setOfRcds
+    #[test]
+    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
+    fn set_of_rcds() {
+        // TODO: [N0: {"a0".."a6"}, N1: 1..2, N2: 1..4]; after initialize() it and its values
+        // are normalized.
+    }
+}
+
+// ======================================================= IntervalValueTest
+
+mod interval_value_test {
+    use super::*;
+
+    const SIZE_MSG: &str = "Size of interval value exceeds the maximum representable size (32bits)";
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testElementAt
+    ///
+    /// `elementAt(i)` approximated by indexing the enumeration.
+    #[test]
+    fn test_element_at() {
+        let iv = Value::Interval(3, 11);
+        let elems = iv.to_set_vec().unwrap();
+        for i in 0..iv.set_size().unwrap() {
+            assert_val_eq(&int(i as i32 + 3), &elems[i]);
+        }
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testElementAtOutOfBoundsNegative
+    #[test]
+    #[ignore = "port: no IntervalValue.elementAt(int) API"]
+    fn test_element_at_out_of_bounds_negative() {
+        // TODO: new IntervalValue(3, 11).elementAt(-1) throws TLCRuntimeException.
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testElementAtOutOfBoundsSize
+    #[test]
+    #[ignore = "port: no IntervalValue.elementAt(int) API"]
+    fn test_element_at_out_of_bounds_size() {
+        // TODO: iv.elementAt(iv.size()) throws TLCRuntimeException.
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#sizeOverflow
+    #[test]
+    fn size_overflow() {
+        assert_eq!(i32::MAX as usize, Value::Interval(1, i32::MAX).set_size().unwrap());
+        assert_eq!(i32::MAX as usize, Value::Interval(i32::MIN, -2).set_size().unwrap());
+        match Value::Interval(-989_822_976, 1_157_660_672).set_size() {
+            Err(e) => assert!(err_text(&e).contains(SIZE_MSG), "{}", err_text(&e)),
+            Ok(n) => panic!("expected size overflow error, got {}", n),
+        }
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#compareToOverflow1
+    #[test]
+    fn compare_to_overflow1() {
+        let iv = Value::Interval(i32::MAX - 1, i32::MAX);
+        assert_eq!(2, iv.set_size().unwrap());
+        let iv2 = Value::Interval(i32::MIN + 1, i32::MIN + 2);
+        assert_eq!(2, iv2.set_size().unwrap());
+        assert_eq!(1, ord(iv.cmp_tlc(&iv2).unwrap()));
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testCompareExtremeIntervals
+    #[test]
+    fn test_compare_extreme_intervals() {
+        let x = Value::Interval(i32::MIN, -2);
+        let y = Value::Interval(1, i32::MAX);
+        assert_eq!(x.set_size().unwrap(), y.set_size().unwrap());
+        assert!(x.cmp_tlc(&y).unwrap() == Ordering::Less);
+        assert!(y.cmp_tlc(&x).unwrap() == Ordering::Greater);
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testEmptyIntervalEquality
+    #[test]
+    fn test_empty_interval_equality() {
+        let i1 = Value::Interval(10, 1);
+        let i2 = Value::Interval(20, 15);
+        assert!(i1.equals(&i2).unwrap());
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testCompareEmptyIntervals
+    #[test]
+    fn test_compare_empty_intervals() {
+        assert_eq!(0, ord(Value::Interval(10, 1).cmp_tlc(&Value::Interval(20, 15)).unwrap()));
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testSizeOfMaximumRepresentableInterval
+    #[test]
+    fn test_size_of_maximum_representable_interval() {
+        let iv = Value::Interval(i32::MIN, i32::MAX);
+        match iv.set_size() {
+            Err(e) => assert!(err_text(&e).contains(SIZE_MSG), "{}", err_text(&e)),
+            Ok(n) => panic!("expected size overflow error, got {}", n),
+        }
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testExtremeIntervalSize
+    #[test]
+    fn test_extreme_interval_size() {
+        assert_eq!(1, Value::Interval(i32::MAX, i32::MAX).set_size().unwrap());
+        assert_eq!(1, Value::Interval(i32::MIN, i32::MIN).set_size().unwrap());
+        assert_eq!(11, Value::Interval(i32::MAX - 10, i32::MAX).set_size().unwrap());
+        assert_eq!(11, Value::Interval(i32::MIN, i32::MIN + 10).set_size().unwrap());
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonEnumerator
+    #[test]
+    fn test_max_int_singleton_enumerator() {
+        let iv = Value::Interval(i32::MAX, i32::MAX);
+        // elements(), then reset() (a fresh enumeration).
+        for _ in 0..2 {
+            let e = iv.elements().unwrap();
+            assert_eq!(1, e.len());
+            assert_val_eq(&int(i32::MAX), &e[0]);
+        }
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonSubsetEq
+    #[test]
+    #[ignore = "port: no Value::is_subset_eq (IntervalValue.isSubsetEq) API"]
+    fn test_max_int_singleton_subset_eq() {
+        // TODO: assertEquals(ValTrue, (MAX..MAX).isSubsetEq({MAX}))
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonFingerprint
+    #[test]
+    fn test_max_int_singleton_fingerprint() {
+        let f = Fp64::new(0);
+        let iv = Value::Interval(i32::MAX, i32::MAX);
+        let singleton = Value::set_sorted(vec![int(i32::MAX)]);
+        assert_eq!(singleton.fingerprint(&f, f.new_fp()).unwrap(), iv.fingerprint(&f, f.new_fp()).unwrap());
+    }
+
+    /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonDiffCapCup
+    ///
+    /// `iv.diff(s)` / `cap` / `cup` approximated by the lazy set values.
+    #[test]
+    fn test_max_int_singleton_diff_cap_cup() {
+        let iv = Value::Interval(i32::MAX, i32::MAX);
+        let singleton = Value::set_sorted(vec![int(i32::MAX)]);
+        let empty = Value::empty_set();
+        assert_eq!(0, lazy(LazySet::Diff(iv.clone(), singleton.clone())).set_size().unwrap());
+        assert_eq!(1, lazy(LazySet::Diff(iv.clone(), empty.clone())).set_size().unwrap());
+        assert_eq!(1, lazy(LazySet::Cap(iv.clone(), singleton)).set_size().unwrap());
+        assert_eq!(1, lazy(LazySet::Cup(iv, empty)).set_size().unwrap());
+    }
+}
+
+// ======================================================== KSubsetValueTest
+
+mod k_subset_value_test {
+    use super::*;
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN32
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_enumerate_n32() {
+        // TODO: KSubsetValue(2, 1..32).toSetEnum().size() == 496; every element has size 2.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN33
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_enumerate_n33() {
+        // TODO: KSubsetValue(2, 1..33).toSetEnum().size() == 528; every element has size 2.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN63
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_enumerate_n63() {
+        // TODO: KSubsetValue(2, 1..63).toSetEnum().size() == 1953; every element has size 2.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN64
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_enumerate_n64() {
+        // TODO: KSubsetValue(2, 1..64).toSetEnum().size() == 2016; every element has size 2;
+        // KSubsetValue(42, 1..64).toSetEnum() throws IllegalArgumentException.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testNormalization
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_normalization() {
+        // TODO: KSubsetValue(2, {1, 7, 42, 42, 23} unnormalized): size 6; elements() yields
+        // {1,7}, {1,23}, {1,42}, {7,23}, {7,42}, {23,42}, then null.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS009
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_k_subset_fingerprinting_s009() {
+        // TODO: for k in {1, 9}, S = 1..9: size == choose(9, k) before/after fingerPrint,
+        // toSetEnum().size() == choose(9, k).
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS032
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_k_subset_fingerprinting_s032() {
+        // TODO: as S009 with k in {1,2,3,4,5,28,29,30,31,32}, S = 1..32.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS033
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_k_subset_fingerprinting_s033() {
+        // TODO: as S009 with k in {1,2,3,4,5,29,30,31,32,33}, S = 1..33.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS063
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_k_subset_fingerprinting_s063() {
+        // TODO: as S009 with k in {1,2,3,4,60,61,62,63}, S = 1..63.
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testInvalidKDenotesEmptySet
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_invalid_k_denotes_empty_set() {
+        // TODO: for k in {-1, 4}, v = KSubsetValue(k, 1..3): size 0, isEmpty, equals {} both
+        // ways, compareTo {} == 0 both ways, same hashCode as {}, elements() and
+        // elements(RANDOMIZED) empty, toSetEnum() == {}, toString() == "{}".
+    }
+
+    /// Java: tlc2.value.impl.KSubsetValueTest#testToStringLargeSwallowsCountError
+    #[test]
+    #[ignore = "port: no KSubsetValue (kSubset) value type"]
+    fn test_to_string_large_swallows_count_error() {
+        // TODO: KSubsetValue(32, 1..64).toString()
+        //   == "{s \\in SUBSET (1..64) : Cardinality(s) = 32}"
+    }
+}
+
+// ========================================================== ModelValueTest
+
+mod model_value_test {
+    use super::*;
+
+    fn rcd() -> Value {
+        Value::record(vec![(intern("foo"), s("bar"))])
+    }
+
+    fn tup() -> Value {
+        Value::tuple(vec![s("foo")])
+    }
+
+    fn cmp(a: &Value, b: &Value) -> i32 {
+        ord(a.cmp_tlc(b).unwrap())
+    }
+
+    // ------- #equals untyped MV ------- //
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsUntyped
+    #[test]
+    fn test_equals_untyped() {
+        setup();
+        let u1 = mv("u1");
+        let u2 = mv("u2");
+        assert!(!eq(&u1, &u2));
+        assert!(!eq(&u2, &u1));
+        assert!(eq(&u1, &u1));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsStringMV
+    #[test]
+    fn test_equals_string_mv() {
+        setup();
+        assert!(!eq(&s("str"), &mv("untyped")));
+        assert!(!eq(&mv("untyped"), &s("str")));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsIntMV
+    #[test]
+    fn test_equals_int_mv() {
+        setup();
+        assert!(!eq(&int(0), &mv("untyped")));
+        assert!(!eq(&mv("untyped"), &int(0)));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsBoolMV
+    #[test]
+    fn test_equals_bool_mv() {
+        setup();
+        assert!(!eq(&FALSE, &mv("untyped")));
+        assert!(!eq(&mv("untyped"), &FALSE));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsIVMV
+    #[test]
+    fn test_equals_ivmv() {
+        setup();
+        assert!(!eq(&Value::Interval(0, 1), &mv("untyped")));
+        assert!(!eq(&mv("untyped"), &Value::Interval(0, 1)));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsRcdMV
+    #[test]
+    fn test_equals_rcd_mv() {
+        setup();
+        assert!(!eq(&rcd(), &mv("untyped")));
+        assert!(!eq(&mv("untyped"), &rcd()));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTupeMV
+    #[test]
+    fn test_equals_tupe_mv() {
+        setup();
+        assert!(!eq(&tup(), &mv("untyped")));
+        assert!(!eq(&mv("untyped"), &tup()));
+    }
+
+    // ------- #compareTo untyped MV ------- //
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToUntyped
+    #[test]
+    fn test_compare_to_untyped() {
+        setup();
+        let u1 = mv("u1");
+        let u2 = mv("u2");
+        assert_eq!(-1, cmp(&u1, &u2));
+        assert_eq!(1, cmp(&u2, &u1));
+        assert_eq!(0, cmp(&u1, &u1));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToStringMV
+    #[test]
+    fn test_compare_to_string_mv() {
+        setup();
+        assert_eq!(1, cmp(&s("str"), &mv("untyped")));
+        assert_eq!(-1, cmp(&mv("untyped"), &s("str")));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToIntMV
+    #[test]
+    fn test_compare_to_int_mv() {
+        setup();
+        assert_eq!(1, cmp(&int(0), &mv("untyped")));
+        assert_eq!(-1, cmp(&mv("untyped"), &int(0)));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToBoolMV
+    #[test]
+    fn test_compare_to_bool_mv() {
+        setup();
+        assert_eq!(1, cmp(&FALSE, &mv("untyped")));
+        assert_eq!(-1, cmp(&mv("untyped"), &FALSE));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToIVMV
+    #[test]
+    fn test_compare_to_ivmv() {
+        setup();
+        assert_eq!(1, cmp(&Value::Interval(0, 1), &mv("untyped")));
+        assert_eq!(-1, cmp(&mv("untyped"), &Value::Interval(0, 1)));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToRcdMV
+    #[test]
+    fn test_compare_to_rcd_mv() {
+        setup();
+        assert_eq!(1, cmp(&rcd(), &mv("untyped")));
+        assert_eq!(-1, cmp(&mv("untyped"), &rcd()));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTupeMV
+    #[test]
+    fn test_compare_to_tupe_mv() {
+        setup();
+        // (The Java test compares a StringValue here, not a TupleValue.)
+        assert_eq!(1, cmp(&s("foo"), &mv("untyped")));
+        assert_eq!(-1, cmp(&mv("untyped"), &s("foo")));
+    }
+
+    // ------- #equals typed MV ------- //
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTyped
+    #[test]
+    fn test_equals_typed() {
+        setup();
+        let a = mv("A_a");
+        let b = mv("A_b");
+        assert!(!eq(&a, &b));
+        assert!(!eq(&b, &a));
+        assert!(eq(&a, &a));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTypedMVsUntyped
+    #[test]
+    fn test_equals_typed_m_vs_untyped() {
+        setup();
+        assert!(!eq(&mv("A_a"), &mv("untyped")));
+        assert!(!eq(&mv("untyped"), &mv("A_a")));
+    }
+
+    /// `@Test(expected = TLCRuntimeException.class)` on `a.equals(b)`.
+    #[track_caller]
+    fn equals_fails(a: Value, b: Value) {
+        setup();
+        assert!(a.equals(&b).is_err(), "{} = {} should raise an error", a, b);
+    }
+
+    /// `@Test(expected = TLCRuntimeException.class)` on `a.compareTo(b)`.
+    #[track_caller]
+    fn compare_fails(a: Value, b: Value) {
+        setup();
+        assert!(a.cmp_tlc(&b).is_err(), "{} compareTo {} should raise an error", a, b);
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTwoTypedMVs
+    #[test]
+    fn test_equals_two_typed_m_vs() {
+        equals_fails(mv("A_a"), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsStringTypedMV
+    #[test]
+    fn test_equals_string_typed_mv() {
+        equals_fails(s("str"), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTypedMVString
+    #[test]
+    fn test_equals_typed_mv_string() {
+        equals_fails(mv("B_b"), s("str"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsIntTypedMV
+    #[test]
+    fn test_equals_int_typed_mv() {
+        equals_fails(int(0), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTypedMVInt
+    #[test]
+    fn test_equals_typed_mv_int() {
+        equals_fails(mv("B_b"), int(0));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsBoolTypedMV
+    #[test]
+    fn test_equals_bool_typed_mv() {
+        equals_fails(FALSE, mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTypedMVBool
+    #[test]
+    fn test_equals_typed_mv_bool() {
+        equals_fails(mv("B_b"), TRUE);
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsIVTypedMV
+    #[test]
+    fn test_equals_iv_typed_mv() {
+        equals_fails(Value::Interval(0, 1), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTypedMVIV
+    #[test]
+    fn test_equals_typed_mviv() {
+        equals_fails(mv("B_b"), Value::Interval(0, 1));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsRcdTypedMV
+    #[test]
+    fn test_equals_rcd_typed_mv() {
+        equals_fails(rcd(), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTypedMVRcd
+    #[test]
+    fn test_equals_typed_mv_rcd() {
+        equals_fails(mv("B_b"), rcd());
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTupeTypedMV
+    #[test]
+    fn test_equals_tupe_typed_mv() {
+        equals_fails(tup(), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testEqualsTypedMVTupe
+    #[test]
+    fn test_equals_typed_mv_tupe() {
+        equals_fails(mv("B_b"), tup());
+    }
+
+    // ------- #compareTo typed MV ------- //
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTyped
+    #[test]
+    fn test_compare_to_typed() {
+        setup();
+        let a = mv("A_a");
+        let b = mv("A_b");
+        assert_eq!(-1, cmp(&a, &b));
+        assert_eq!(1, cmp(&b, &a));
+        assert_eq!(0, cmp(&a, &a));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTypedMVsUntyped
+    #[test]
+    fn test_compare_to_typed_m_vs_untyped() {
+        setup();
+        assert_eq!(1, cmp(&mv("A_a"), &mv("untyped")));
+        assert_eq!(-1, cmp(&mv("untyped"), &mv("A_a")));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTwoTypedMVs
+    #[test]
+    fn test_compare_to_two_typed_m_vs() {
+        compare_fails(mv("A_a"), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToStringTypedMV
+    #[test]
+    fn test_compare_to_string_typed_mv() {
+        compare_fails(s("str"), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTypedMVString
+    #[test]
+    fn test_compare_to_typed_mv_string() {
+        compare_fails(mv("B_b"), s("str"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToIntTypedMV
+    #[test]
+    fn test_compare_to_int_typed_mv() {
+        compare_fails(int(0), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTypedMVInt
+    #[test]
+    fn test_compare_to_typed_mv_int() {
+        compare_fails(mv("B_b"), int(0));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToBoolTypedMV
+    #[test]
+    fn test_compare_to_bool_typed_mv() {
+        compare_fails(FALSE, mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTypedMVBool
+    #[test]
+    fn test_compare_to_typed_mv_bool() {
+        compare_fails(mv("B_b"), TRUE);
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToIVTypedMV
+    #[test]
+    fn test_compare_to_iv_typed_mv() {
+        compare_fails(Value::Interval(0, 1), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTypedMVIV
+    #[test]
+    fn test_compare_to_typed_mviv() {
+        compare_fails(mv("B_b"), Value::Interval(0, 1));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToRcdTypedMV
+    #[test]
+    fn test_compare_to_rcd_typed_mv() {
+        compare_fails(rcd(), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTypedMVRcd
+    #[test]
+    fn test_compare_to_typed_mv_rcd() {
+        compare_fails(mv("B_b"), rcd());
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTupeTypedMV
+    #[test]
+    fn test_compare_to_tupe_typed_mv() {
+        compare_fails(tup(), mv("B_b"));
+    }
+
+    /// Java: tlc2.value.impl.ModelValueTest#testCompareToTypedMVTupe
+    #[test]
+    fn test_compare_to_typed_mv_tupe() {
+        compare_fails(mv("B_b"), tup());
+    }
+}
+
+// ========================================================= RecordValueTest
+
+mod record_value_test {
+    use super::*;
+
+    /// Java: tlc2.value.impl.RecordValueTest#testDeepCopy
+    #[test]
+    #[ignore = "port: no RecordValue deepCopy()/deepNormalize() or unnormalized records (Value::record always sorts fields)"]
+    fn test_deep_copy() {
+        setup();
+        let (a, b) = (intern("a"), intern("b"));
+        let orig = Value::record(vec![(b, s("bVal")), (a, s("aVal"))]);
+        // TODO: Java builds the record unnormalized ([b, a]), deep-copies it, then
+        // deepNormalize()s the original: the original becomes [a, b] while the copy
+        // stays [b, a]. Rust records are normalized on construction:
+        if let Value::Record(r) = &orig {
+            assert_eq!(r.names, vec![a, b]);
+            assert_val_eq(&s("aVal"), &r.values[0]);
+            assert_val_eq(&s("bVal"), &r.values[1]);
+        } else {
+            panic!("not a record");
+        }
+    }
+
+    /// Java: tlc2.value.impl.RecordValueTest#testErrorMessages
+    #[test]
+    fn test_error_messages() {
+        setup();
+        let rec = Value::record(vec![(intern("a"), s("aVal"))]);
+        if let Err(e) = rec.apply(&s("b")) {
+            assert!(
+                err_text(&e).contains("Attempted to access nonexistent field 'b' of record\n[a |-> \"aVal\"]"),
+                "{}",
+                err_text(&e)
+            );
+        }
+        if let Err(e) = rec.apply(&int(0)) {
+            assert!(err_text(&e).contains("Attempted to access record by a non-string argument: 0"), "{}", err_text(&e));
+        }
+        // recVal.select(IntValue.gen(0))
+        if let Err(e) = select(&rec, &int(0)) {
+            assert!(err_text(&e).contains("Attempted to access record by a non-string argument: 0"), "{}", err_text(&e));
+        }
+    }
+}
+
+// ========================================================== TupleValueTest
+
+mod tuple_value_test {
+    use super::*;
+
+    /// Java: tlc2.value.impl.TupleValueTest#testErrorMessages
+    ///
+    /// The last Java block (`apply(Value[] args)` with two arguments, message
+    /// "Attempted to access tuple with 2 arguments when it expects 1.") has no
+    /// Rust counterpart: `Value::apply` takes a single argument.
+    #[test]
+    fn test_error_messages() {
+        setup();
+        let tup = Value::tuple(vec![s("A")]);
+        if let Err(e) = tup.apply(&int(2)) {
+            assert!(
+                err_text(&e).contains("Attempted to access index 2 of tuple\n<<\"A\">>\nwhich is out of bounds"),
+                "{}",
+                err_text(&e)
+            );
+        }
+        if let Err(e) = tup.apply(&s("a")) {
+            assert!(err_text(&e).contains("Attempted to access tuple at a non integral index: \"a\""), "{}", err_text(&e));
+        }
+        // tupVal.select(new StringValue("a"))
+        if let Err(e) = select(&tup, &s("a")) {
+            assert!(err_text(&e).contains("Attempted to access tuple at a non integral index: \"a\""), "{}", err_text(&e));
+        }
+    }
+}
+
+// =============================================================== ValueTest
+
+mod value_test {
+    use super::*;
+
+    fn one() -> Value {
+        int(1)
+    }
+    fn two() -> Value {
+        int(2)
+    }
+    fn set0() -> Value {
+        Value::empty_set()
+    }
+    fn set1(v: Value) -> Value {
+        Value::set_sorted(vec![v])
+    }
+    fn rcds(field: Value) -> Value {
+        lazy(LazySet::SetOfRcds(vec![intern("n1")], vec![field]))
+    }
+
+    #[track_caller]
+    fn empty(msg: &str, v: Value, expected: bool) {
+        assert_eq!(expected, v.is_empty_set().unwrap(), "{}", msg);
+    }
+
+    /// Java: tlc2.value.impl.ValueTest#testIsEmpty
+    ///
+    /// `AnySet.ANY()` has no Rust counterpart; that check is omitted.
+    #[test]
+    fn test_is_empty() {
+        setup();
+        empty("{}", set0(), true);
+        empty("{1}", set1(one()), false);
+        empty("1..0", Value::Interval(1, 0), true);
+        empty("1..1", Value::Interval(1, 1), false);
+        empty("{1} \\cap {2}", lazy(LazySet::Cap(set1(one()), set1(two()))), true);
+        empty("{1} \\cap {1}", lazy(LazySet::Cap(set1(one()), set1(one()))), false);
+        empty("{} \\cup {}", lazy(LazySet::Cup(set0(), set0())), true);
+        empty("{} \\cup {1}", lazy(LazySet::Cup(set0(), set1(one()))), false);
+        empty("{1} \\ {1}", lazy(LazySet::Diff(set1(one()), set1(one()))), true);
+        empty("{1} \\ {2}", lazy(LazySet::Diff(set1(one()), set1(two()))), false);
+        empty("[{1} -> {}]", lazy(LazySet::SetOfFcns(set1(one()), set0())), true);
+        empty("[{} -> {}] denotes {<<>>}", lazy(LazySet::SetOfFcns(set0(), set0())), false);
+        empty("[n1: {}]", rcds(set0()), true);
+        empty("[n1: {1}]", rcds(set1(one())), false);
+        empty("{} \\X {1}", lazy(LazySet::SetOfTuples(vec![set0(), set1(one())])), true);
+        empty("{1} \\X {1}", lazy(LazySet::SetOfTuples(vec![set1(one()), set1(one())])), false);
+        empty("SUBSET {} denotes {{}}", lazy(LazySet::Subset(set0())), false);
+        empty("SUBSET {1}", lazy(LazySet::Subset(set1(one()))), false);
+        empty("UNION {}", lazy(LazySet::Union(set0())), true);
+        empty("UNION {{}}", lazy(LazySet::Union(set1(set0()))), true);
+        empty("UNION {{1}}", lazy(LazySet::Union(set1(set1(one())))), false);
+        empty("Nat", lazy(LazySet::Nat), false);
+        empty("Int", lazy(LazySet::Int), false);
+        empty("STRING", lazy(LazySet::StringSet), false);
+        empty("Seq({})", lazy(LazySet::Seq(set0())), false);
+        // AnySet.ANY().isEmpty() must fail: no Rust counterpart of TLC!Any.
+        assert!(one().is_empty_set().is_err(), "isEmpty answered for 1, whose elements TLA+ leaves unspecified");
+    }
+}

@@ -1,0 +1,1820 @@
+//! Opt-in semantic analysis: a partial port of SANY's `tla2sany/semantic`
+//! (`Generator`, `SymbolTable`, `Context`, level checking in `OpApplNode` /
+//! `LevelNode`) and of the module-loading errors of `modanalyzer`.
+//!
+//! The analysis reports SANY's error codes (`ErrorCode.java`) and message
+//! texts for the checks it implements:
+//!
+//! * name resolution (4200 unknown operator, 4203 incomplete operator name),
+//! * redefinition (4201, 4202 built-in), EXTENDS unification (4224 / 4800),
+//!   INSTANCE unification (4801), module redefinition (4223),
+//! * arities of operator applications (4204), higher-order arguments
+//!   (4270, 4271, 4275), function applications (4260),
+//! * INSTANCE substitutions (4240, 4241, 4242, 4243),
+//! * `@` outside EXCEPT (4261), duplicate record fields (4262) and the
+//!   linter's record-field/definition clash warning (4802),
+//! * RECURSIVE declarations (4291, 4292),
+//! * module loading: missing module (4220), file/module name mismatch (4221),
+//!   circular dependencies (4222),
+//! * a simplified level checker: 4205 (argument level exceeds the
+//!   operator's maximum), 4206 (non-constant ASSUME), 4290 (primed parameter
+//!   of a recursive operator), 4310/4311 (`[]A` / `<>A` with an action not of
+//!   the form `[A]_v` / `<<A>>_v`), 4312 (`~>`/`-+->` with an action), 4313
+//!   (mixed action/temporal arguments of a logical operator), 4314/4315
+//!   (quantifier bound levels).
+//!
+//! Levels are computed with a simplification of SANY's algorithm: the level
+//! of an application of a user-defined operator is the maximum of the level
+//! of its body (parameters taken as constants) and of the arguments for the
+//! parameters that occur in the body.
+//!
+//! Not implemented (see `docs/SANY_STATUS.md`): labels and positional
+//! subexpression selectors (4330-4337 and resolution of `Op!1` / `Op!lab`),
+//! proof-specific checks (4350-4357), level parameters / Leibniz checks of
+//! INSTANCE (4244-4247, 4272-4274), RECURSIVE inside LET (4293, 4294 and
+//! LET-level 4291/4292 because the AST does not keep LET-level RECURSIVE
+//! declarations), and PlusCal checksum warnings (4803-4805).
+
+use crate::ast::*;
+use crate::ModuleSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+// ------------------------------------------------------------------ errors
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorLevel {
+    Warning,
+    Error,
+}
+
+/// SANY error codes (`tla2sany.semantic.ErrorCode`, standard values).
+pub mod code {
+    pub const INTERNAL_ERROR: u32 = 4000;
+    pub const SYMBOL_UNDEFINED: u32 = 4200;
+    pub const SYMBOL_REDEFINED: u32 = 4201;
+    pub const BUILT_IN_SYMBOL_REDEFINED: u32 = 4202;
+    pub const OPERATOR_NAME_INCOMPLETE: u32 = 4203;
+    pub const OPERATOR_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS: u32 = 4204;
+    pub const OPERATOR_LEVEL_CONSTRAINTS_EXCEEDED: u32 = 4205;
+    pub const ASSUMPTION_IS_NOT_CONSTANT: u32 = 4206;
+    pub const MODULE_FILE_CANNOT_BE_FOUND: u32 = 4220;
+    pub const MODULE_NAME_DIFFERENT_FROM_FILE_NAME: u32 = 4221;
+    pub const MODULE_DEPENDENCIES_ARE_CIRCULAR: u32 = 4222;
+    pub const MODULE_REDEFINED: u32 = 4223;
+    pub const EXTENDED_MODULES_SYMBOL_UNIFICATION_CONFLICT: u32 = 4224;
+    pub const INSTANCE_SUBSTITUTION_MISSING_SYMBOL: u32 = 4240;
+    pub const INSTANCE_SUBSTITUTION_SYMBOL_REDEFINED_MULTIPLE_TIMES: u32 = 4241;
+    pub const INSTANCE_SUBSTITUTION_ILLEGAL_SYMBOL_REDEFINITION: u32 = 4242;
+    pub const INSTANCE_SUBSTITUTION_OPERATOR_CONSTANT_INCORRECT_ARITY: u32 = 4243;
+    pub const FUNCTION_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS: u32 = 4260;
+    pub const FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED: u32 = 4261;
+    pub const RECORD_CONSTRUCTOR_FIELD_REDEFINITION: u32 = 4262;
+    pub const HIGHER_ORDER_OPERATOR_REQUIRED_BUT_EXPRESSION_GIVEN: u32 = 4270;
+    pub const HIGHER_ORDER_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY: u32 = 4271;
+    pub const LAMBDA_GIVEN_WHERE_EXPRESSION_REQUIRED: u32 = 4275;
+    pub const RECURSIVE_OPERATOR_PRIMES_PARAMETER: u32 = 4290;
+    pub const RECURSIVE_OPERATOR_DECLARED_BUT_NOT_DEFINED: u32 = 4291;
+    pub const RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH: u32 = 4292;
+    pub const RECURSIVE_SECTION_CONTAINS_ILLEGAL_DEFINITION: u32 = 4294;
+    pub const LABEL_NOT_IN_DEFINITION_OR_PROOF_STEP: u32 = 4333;
+    pub const LABEL_REDEFINITION: u32 = 4336;
+    pub const LAMBDA_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY: u32 = 4274;
+    pub const ASSUME_PROVE_USED_WHERE_EXPRESSION_REQUIRED: u32 = 4355;
+    pub const USE_OR_HIDE_FACT_NOT_VALID: u32 = 4357;
+    pub const ALWAYS_PROPERTY_SENSITIVE_TO_STUTTERING: u32 = 4310;
+    pub const EVENTUALLY_PROPERTY_SENSITIVE_TO_STUTTERING: u32 = 4311;
+    pub const BINARY_TEMPORAL_OPERATOR_WITH_ACTION_LEVEL_PARAMETER: u32 = 4312;
+    pub const LOGICAL_OPERATOR_WITH_MIXED_ACTION_TEMPORAL_PARAMETERS: u32 = 4313;
+    pub const QUANTIFIED_TEMPORAL_FORMULA_WITH_ACTION_LEVEL_BOUND: u32 = 4314;
+    pub const QUANTIFICATION_WITH_TEMPORAL_LEVEL_BOUND: u32 = 4315;
+    pub const EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY: u32 = 4800;
+    pub const INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY: u32 = 4801;
+    pub const RECORD_CONSTRUCTOR_FIELD_NAME_CLASH: u32 = 4802;
+}
+
+pub fn severity(c: u32) -> ErrorLevel {
+    if c >= 4800 {
+        ErrorLevel::Warning
+    } else {
+        ErrorLevel::Error
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorDetails {
+    pub code: u32,
+    /// `Location.toString()`, e.g. `line 3, col 1 to line 3, col 4 of module M`.
+    pub location: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for ErrorDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}\n\n{}", self.location, self.message)
+    }
+}
+
+/// Port of `tla2sany.semantic.Errors`.
+#[derive(Clone, Debug, Default)]
+pub struct Errors {
+    messages: Vec<ErrorDetails>,
+}
+
+pub const NULL_LOC: &str = "Unknown location";
+
+impl Errors {
+    pub fn new() -> Self {
+        Errors::default()
+    }
+    /// Adds a message unless an identical one is already present.
+    pub fn add(&mut self, code: u32, location: Option<&str>, message: impl Into<String>) {
+        let d = ErrorDetails {
+            code,
+            location: location.unwrap_or(NULL_LOC).to_string(),
+            message: message.into(),
+        };
+        if !self.messages.contains(&d) {
+            self.messages.push(d);
+        }
+    }
+    pub fn messages(&self) -> &[ErrorDetails] {
+        &self.messages
+    }
+    pub fn error_details(&self) -> Vec<&ErrorDetails> {
+        self.messages.iter().filter(|m| severity(m.code) == ErrorLevel::Error).collect()
+    }
+    pub fn warning_details(&self) -> Vec<&ErrorDetails> {
+        self.messages.iter().filter(|m| severity(m.code) == ErrorLevel::Warning).collect()
+    }
+    pub fn errors(&self) -> Vec<String> {
+        self.error_details().iter().map(|d| d.to_string()).collect()
+    }
+    pub fn warnings(&self) -> Vec<String> {
+        self.warning_details().iter().map(|d| d.to_string()).collect()
+    }
+    pub fn is_success(&self) -> bool {
+        self.error_details().is_empty()
+    }
+    pub fn is_failure(&self) -> bool {
+        !self.is_success()
+    }
+    pub fn num_errors(&self) -> usize {
+        self.error_details().len()
+    }
+    pub fn num_messages(&self) -> usize {
+        self.messages.len()
+    }
+    pub fn has_code(&self, c: u32) -> bool {
+        self.messages.iter().any(|m| m.code == c)
+    }
+}
+
+impl std::fmt::Display for Errors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let errs = self.error_details();
+        if !errs.is_empty() {
+            write!(f, "*** Errors: {}\n\n", errs.len())?;
+        }
+        for e in errs {
+            write!(f, "{}\n\n\n", e)?;
+        }
+        let ws = self.warning_details();
+        if !ws.is_empty() {
+            write!(f, "*** Warnings: {}\n\n", ws.len())?;
+        }
+        for e in ws {
+            write!(f, "{}\n\n\n", e)?;
+        }
+        Ok(())
+    }
+}
+
+// ----------------------------------------------------------------- symbols
+
+const CONSTANT_LEVEL: u8 = 0;
+const VARIABLE_LEVEL: u8 = 1;
+const ACTION_LEVEL: u8 = 2;
+const TEMPORAL_LEVEL: u8 = 3;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Kind {
+    BuiltIn,
+    Constant,
+    Variable,
+    Def,
+    /// Function definition with this many bound variables.
+    FunDef(usize),
+    /// `M(p) == INSTANCE N`
+    ModDef(String),
+    Theorem,
+    /// A theorem/step whose statement is an ASSUME/PROVE.
+    TheoremAP,
+    Recursive { defined: bool },
+    Param,
+    Bound,
+}
+
+impl Kind {
+    /// The Java class of the symbol node (for unification checks).
+    fn class(&self) -> u8 {
+        match self {
+            Kind::Constant | Kind::Variable => 1,
+            Kind::Param | Kind::Bound => 2,
+            Kind::Theorem | Kind::TheoremAP => 3,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Sym {
+    kind: Kind,
+    arity: usize,
+    /// Arities of the parameters (for higher-order checks).
+    param_arities: Vec<usize>,
+    /// Level of the body with parameters at constant level.
+    level: u8,
+    /// Which parameters occur in the body (they propagate argument levels).
+    used_params: Vec<bool>,
+    loc: String,
+    /// Identity of the original definition (module + location).
+    origin: String,
+    local: bool,
+}
+
+impl Sym {
+    fn simple(kind: Kind, arity: usize, level: u8, loc: String, origin: String) -> Sym {
+        Sym { kind, arity, param_arities: vec![0; arity], level, used_params: vec![true; arity], loc, origin, local: false }
+    }
+}
+
+/// What a module provides to modules that EXTEND or INSTANCE it.
+#[derive(Clone, Debug, Default)]
+struct ModInfo {
+    /// Non-LOCAL top-level symbols (definitions, declarations, theorems,
+    /// module definitions), including inherited ones.
+    exports: Vec<(String, Sym)>,
+    /// All CONSTANT/VARIABLE declarations (including those of extended modules).
+    decls: Vec<(String, Sym)>,
+}
+
+impl ModInfo {
+    fn get(&self, n: &str) -> Option<&Sym> {
+        self.exports.iter().rev().find(|(k, _)| k == n).map(|(_, s)| s)
+    }
+}
+
+const BUILTINS: &[(&str, usize)] = &[
+    ("STRING", 0), ("FALSE", 0), ("TRUE", 0), ("BOOLEAN", 0), ("=", 2), ("/=", 2), ("'", 1), ("~", 1),
+    ("/\\", 2), ("\\/", 2), ("<=>", 2), ("=>", 2), ("SUBSET", 1), ("UNION", 1), ("DOMAIN", 1),
+    ("\\subseteq", 2), ("\\in", 2), ("\\notin", 2), ("\\", 2), ("\\intersect", 2), ("\\union", 2),
+    ("\\X", 2), ("~>", 2), ("[]", 1), ("<>", 1), ("ENABLED", 1), ("UNCHANGED", 1), ("\\cdot", 2),
+    ("-+->", 2),
+];
+
+fn builtin_scope() -> HashMap<String, Sym> {
+    BUILTINS
+        .iter()
+        .map(|(n, a)| {
+            (n.to_string(), Sym::simple(Kind::BuiltIn, *a, 0, "--TLA+ BUILTINS--".into(), format!("builtin:{}", n)))
+        })
+        .collect()
+}
+
+fn is_selector(name: &str) -> bool {
+    name.is_empty()
+        || name.as_bytes()[0].is_ascii_digit()
+        || matches!(name, "<<" | ">>" | ":" | "@" | "()")
+        || name.starts_with('<')
+}
+
+// ---------------------------------------------------------------- analyzer
+
+struct Scope {
+    module: String,
+    /// Module name used in locations (outermost module of the file).
+    file_mod: String,
+    syms: HashMap<String, Sym>,
+    locals: Vec<(String, Sym)>,
+    except_depth: usize,
+    /// Parameters of the RECURSIVE operator being defined (for 4290).
+    recursive_params: Vec<String>,
+    /// Inside a definition or proof step (labels allowed).
+    in_def: bool,
+    /// Names of definitions of enclosing LETs (possibly RECURSIVE).
+    let_pending: Vec<String>,
+    /// Linter: record domains with a component built from declarations,
+    /// and pending field-name clash warnings (domain, location, message).
+    rec_ok_domains: Vec<Vec<String>>,
+    rec_warnings: Vec<(Vec<String>, String, String)>,
+    /// Label names per nesting level (for 4336).
+    labels: Vec<HashSet<String>>,
+}
+
+impl Scope {
+    fn lookup(&self, n: &str) -> Option<&Sym> {
+        if let Some((_, s)) = self.locals.iter().rev().find(|(k, _)| k == n) {
+            return Some(s);
+        }
+        self.syms.get(n)
+    }
+    fn loc(&self, s: Span) -> String {
+        format!(
+            "line {}, col {} to line {}, col {} of module {}",
+            s.line,
+            s.col,
+            s.end_line,
+            s.end_col.saturating_sub(1),
+            self.file_mod
+        )
+    }
+}
+
+pub struct Analyzer<'a> {
+    ms: &'a ModuleSet,
+    pub errors: Errors,
+    infos: HashMap<String, Rc<ModInfo>>,
+    in_progress: Vec<String>,
+    /// Nested modules: name -> outer file module name.
+    nested_file: HashMap<String, String>,
+}
+
+/// Run semantic analysis on the root module of a loaded module set.
+pub fn analyze(ms: &ModuleSet) -> Errors {
+    let mut a = Analyzer::new(ms);
+    if let Some(root) = ms.get(&ms.root) {
+        let root = root.clone();
+        a.module(&root, None, &ms.root.clone());
+    }
+    a.errors
+}
+
+/// Load `path` (like `crate::load`) and analyze it, reporting module loading
+/// problems (4220, 4221) as SANY does, and parse errors as code 4000 with the
+/// parser's message.
+pub fn analyze_file(path: &Path, extra_paths: &[PathBuf]) -> Errors {
+    let mut errors = Errors::new();
+    let ms = match crate::load(path, extra_paths) {
+        Ok(ms) => ms,
+        Err(e) => {
+            if let Some(name) = e.msg.strip_prefix("Cannot find source file for module ") {
+                errors.add(code::MODULE_FILE_CANNOT_BE_FOUND, None, format!("Cannot find source file for module {}", name));
+            } else {
+                errors.add(code::INTERNAL_ERROR, None, e.to_string());
+            }
+            return errors;
+        }
+    };
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        if stem != ms.root {
+            errors.add(
+                code::MODULE_NAME_DIFFERENT_FROM_FILE_NAME,
+                None,
+                format!("File name '{}' does not match the name '{}' of the top level module it contains.", stem, ms.root),
+            );
+            return errors;
+        }
+    }
+    let mut a = Analyzer::new(&ms);
+    a.errors = errors;
+    let root = ms.get(&ms.root).unwrap().clone();
+    a.module(&root, None, &ms.root.clone());
+    a.errors
+}
+
+impl<'a> Analyzer<'a> {
+    fn new(ms: &'a ModuleSet) -> Self {
+        Analyzer { ms, errors: Errors::new(), infos: HashMap::new(), in_progress: vec![], nested_file: HashMap::new() }
+    }
+
+    fn err(&mut self, c: u32, loc: &str, msg: impl Into<String>) {
+        self.errors.add(c, Some(loc), msg);
+    }
+
+    /// The analyzed info of module `name` (loading it as a file module if
+    /// it was not seen as a nested module).
+    fn info_for(&mut self, name: &str, loc: &str) -> Option<Rc<ModInfo>> {
+        if let Some(i) = self.infos.get(name) {
+            return Some(i.clone());
+        }
+        if self.in_progress.iter().any(|n| n == name) {
+            let mut path = self.in_progress.clone();
+            path.push(name.to_string());
+            self.errors.add(
+                code::MODULE_DEPENDENCIES_ARE_CIRCULAR,
+                None,
+                format!("Circular dependency among .tla files; dependency cycle is:\n\n  {}", path.join(" -> ")),
+            );
+            return None;
+        }
+        let m = match self.ms.get(name) {
+            Some(m) => m.clone(),
+            None => {
+                self.err(code::MODULE_FILE_CANNOT_BE_FOUND, loc, format!("Cannot find source file for module {}", name));
+                return None;
+            }
+        };
+        let file_mod = self.nested_file.get(name).cloned().unwrap_or_else(|| name.to_string());
+        Some(self.module(&m, None, &file_mod))
+    }
+
+    fn module(&mut self, m: &Module, outer: Option<HashMap<String, Sym>>, file_mod: &str) -> Rc<ModInfo> {
+        if let Some(i) = self.infos.get(&m.name) {
+            return i.clone();
+        }
+        self.in_progress.push(m.name.clone());
+        let mut sc = Scope {
+            module: m.name.clone(),
+            file_mod: file_mod.to_string(),
+            syms: outer.unwrap_or_else(builtin_scope),
+            locals: vec![],
+            except_depth: 0,
+            recursive_params: vec![],
+            in_def: false,
+            let_pending: vec![],
+            rec_ok_domains: vec![],
+            rec_warnings: vec![],
+            labels: vec![HashSet::new()],
+        };
+        let mut info = ModInfo::default();
+        let mloc = sc.loc(m.span);
+        // EXTENDS
+        for e in &m.extends {
+            let Some(ei) = self.info_for(e, &mloc) else { continue };
+            for (n, s) in &ei.exports {
+                self.merge_extend(&mut sc, n, s);
+                info.exports.push((n.clone(), s.clone()));
+            }
+            info.decls.extend(ei.decls.iter().cloned());
+        }
+        let mut nested_names: HashSet<String> = HashSet::new();
+        for u in &m.units {
+            let section = match u {
+                Unit::Variables(vs) => vs.first().map(|(_, s)| ("A VARIABLE declaration", *s)),
+                Unit::Constants(cs) => cs.first().map(|d| ("A declaration", d.span)),
+                Unit::Module(inner) => Some(("A MODULE ", inner.span)),
+                Unit::TheoremFull(t) => Some((if t.proof.is_some() { "A proof" } else { "A THEOREM" }, t.span)),
+                Unit::Assume(_, e) => Some(("An ASSUME", e.span)),
+                Unit::UseOrHide(uh) => Some(("A USE or HIDE", uh.span)),
+                _ => None,
+            };
+            if let Some((what, span)) = section {
+                let prefix = format!("{}@", m.name);
+                if sc.syms.values().any(|s| s.kind == (Kind::Recursive { defined: false }) && s.origin.starts_with(&prefix)) {
+                    let loc = sc.loc(span);
+                    self.err(
+                        code::RECURSIVE_SECTION_CONTAINS_ILLEGAL_DEFINITION,
+                        &loc,
+                        format!("{} may not appear within a recursive definition section.", what),
+                    );
+                }
+            }
+            match u {
+                Unit::Variables(vs) => {
+                    for (n, s) in vs {
+                        let loc = sc.loc(*s);
+                        let sym = Sym::simple(Kind::Variable, 0, VARIABLE_LEVEL, loc.clone(), format!("{}@{}", m.name, loc));
+                        if self.add_symbol(&mut sc, n, sym.clone()) {
+                            info.exports.push((n.clone(), sym.clone()));
+                            info.decls.push((n.clone(), sym));
+                        }
+                    }
+                }
+                Unit::Constants(cs) => {
+                    for d in cs {
+                        let loc = sc.loc(d.span);
+                        let sym = Sym::simple(Kind::Constant, d.arity, CONSTANT_LEVEL, loc.clone(), format!("{}@{}", m.name, loc));
+                        if self.add_symbol(&mut sc, &d.name, sym.clone()) {
+                            info.exports.push((d.name.clone(), sym.clone()));
+                            info.decls.push((d.name.clone(), sym));
+                        }
+                    }
+                }
+                Unit::Recursive(ds) => {
+                    for d in ds {
+                        let loc = sc.loc(d.span);
+                        let sym = Sym::simple(Kind::Recursive { defined: false }, d.arity, 0, loc.clone(), format!("{}@{}", m.name, loc));
+                        self.add_symbol(&mut sc, &d.name, sym);
+                    }
+                }
+                Unit::Def(d) => {
+                    if let Some(sym) = self.definition(&mut sc, d, true) {
+                        if !d.local {
+                            info.exports.push((d.name.clone(), sym));
+                        }
+                    }
+                }
+                Unit::Instance(i) => {
+                    if let Some(ti) = self.instance(&mut sc, i, &[]) {
+                        let decl_names: HashSet<&String> = ti.decls.iter().map(|(n, _)| n).collect();
+                        for (n, s) in &ti.exports {
+                            if decl_names.contains(n) || s.local {
+                                continue;
+                            }
+                            let mut s = s.clone();
+                            s.local = i.local;
+                            let iloc = sc.loc(i.span);
+                            self.add_instance_symbol(&mut sc, n, s.clone(), &iloc);
+                            if !i.local {
+                                info.exports.push((n.clone(), s));
+                            }
+                        }
+                    }
+                }
+                Unit::Assume(name, e) => {
+                    let lvl = self.expr(&mut sc, e);
+                    if lvl > CONSTANT_LEVEL {
+                        let loc = sc.loc(e.span);
+                        self.err(
+                            code::ASSUMPTION_IS_NOT_CONSTANT,
+                            &loc,
+                            format!("Level error: assumptions must be level 0 (Constant), \nbut this one has level {}.", lvl),
+                        );
+                    }
+                    if let Some(n) = name {
+                        let loc = sc.loc(e.span);
+                        let sym = Sym::simple(Kind::Theorem, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        if self.add_definition(&mut sc, n, sym.clone(), e.span) {
+                            info.exports.push((n.clone(), sym));
+                        }
+                    }
+                }
+                Unit::Theorem(name, e) => {
+                    let lvl = self.expr(&mut sc, e);
+                    if let Some(n) = name {
+                        let loc = sc.loc(e.span);
+                        let sym = Sym::simple(Kind::Theorem, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        if self.add_definition(&mut sc, n, sym.clone(), e.span) {
+                            info.exports.push((n.clone(), sym));
+                        }
+                    }
+                }
+                Unit::TheoremFull(t) => {
+                    let base = sc.locals.len();
+                    let lvl = self.statement(&mut sc, &t.stmt);
+                    // The theorem's name is visible in its own proof.
+                    let mut named = None;
+                    if let Some(n) = &t.name {
+                        let loc = sc.loc(t.span);
+                        let k = if matches!(t.stmt, Statement::AssumeProve(_)) { Kind::TheoremAP } else { Kind::Theorem };
+                        let sym = Sym::simple(k, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        if self.add_definition(&mut sc, n, sym.clone(), t.span) {
+                            named = Some((n.clone(), sym));
+                        }
+                    }
+                    if let Some(p) = &t.proof {
+                        self.proof(&mut sc, p);
+                    }
+                    sc.locals.truncate(base);
+                    if let Some(x) = named {
+                        info.exports.push(x);
+                    }
+                }
+                Unit::UseOrHide(u) => self.use_or_hide(&mut sc, u),
+                Unit::Module(inner) => {
+                    let iloc = sc.loc(inner.span);
+                    if m.extends.contains(&inner.name) || nested_names.contains(&inner.name) {
+                        let other = self.ms.get(&inner.name).map(|o| sc.loc(o.span)).unwrap_or_else(|| NULL_LOC.into());
+                        self.err(
+                            code::MODULE_REDEFINED,
+                            &iloc,
+                            format!(
+                                "Multiply-defined module '{}': this definition or declaration conflicts \nwith the one at {}.",
+                                inner.name, other
+                            ),
+                        );
+                    }
+                    nested_names.insert(inner.name.clone());
+                    self.nested_file.insert(inner.name.clone(), file_mod.to_string());
+                    let syms = sc.syms.clone();
+                    self.module(inner, Some(syms), file_mod);
+                }
+                Unit::Separator => {}
+            }
+        }
+        // RECURSIVE declared but not defined.
+        let mut undefined: Vec<(String, String)> = sc
+            .syms
+            .iter()
+            .filter(|(_, s)| s.kind == Kind::Recursive { defined: false } && s.origin.starts_with(&format!("{}@", m.name)))
+            .map(|(n, s)| (n.clone(), s.loc.clone()))
+            .collect();
+        undefined.sort();
+        for (n, loc) in undefined {
+            self.err(
+                code::RECURSIVE_OPERATOR_DECLARED_BUT_NOT_DEFINED,
+                &loc,
+                format!("Symbol {} declared in RECURSIVE statement but not defined.", n),
+            );
+        }
+        for (dom, loc, msg) in std::mem::take(&mut sc.rec_warnings) {
+            if !sc.rec_ok_domains.contains(&dom) {
+                self.err(code::RECORD_CONSTRUCTOR_FIELD_NAME_CLASH, &loc, msg);
+            }
+        }
+        self.in_progress.pop();
+        let info = Rc::new(info);
+        self.infos.insert(m.name.clone(), info.clone());
+        info
+    }
+
+    /// `Context.mergeExtendContext`.
+    fn merge_extend(&mut self, sc: &mut Scope, n: &str, s: &Sym) {
+        match sc.syms.get(n) {
+            None => {
+                sc.syms.insert(n.to_string(), s.clone());
+            }
+            Some(old) => {
+                if old.origin == s.origin {
+                    return;
+                }
+                let kind_of = |s: &Sym| if s.kind.class() == 1 { "declaration" } else { "definition" };
+                if old.kind.class() == s.kind.class() {
+                    let (k, l) = (kind_of(old), old.loc.clone());
+                    let loc = s.loc.clone();
+                    self.err(
+                        code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+                        &loc,
+                        format!("Warning: the {} of '{}' conflicts with \nits {} at {}.", k, n, k, l),
+                    );
+                } else {
+                    let (k1, k2, l) = (kind_of(s), kind_of(old), old.loc.clone());
+                    let loc = s.loc.clone();
+                    self.err(
+                        code::EXTENDED_MODULES_SYMBOL_UNIFICATION_CONFLICT,
+                        &loc,
+                        format!("The {} of '{}' conflicts with \nits {} at {}.", k1, n, k2, l),
+                    );
+                }
+            }
+        }
+    }
+
+    /// `SymbolTable.addSymbol` (declarations, parameters, bound symbols).
+    fn add_symbol(&mut self, sc: &mut Scope, n: &str, s: Sym) -> bool {
+        let cur = sc.lookup(n).cloned();
+        match cur {
+            None => {
+                if matches!(s.kind, Kind::Param | Kind::Bound) {
+                    sc.locals.push((n.to_string(), s));
+                } else {
+                    sc.syms.insert(n.to_string(), s);
+                }
+                true
+            }
+            Some(c) => {
+                if c.origin == s.origin {
+                    return true;
+                }
+                if c.kind == Kind::BuiltIn {
+                    let loc = s.loc.clone();
+                    self.err(
+                        code::BUILT_IN_SYMBOL_REDEFINED,
+                        &loc,
+                        format!("Symbol {} is a built-in operator, and cannot be redefined.", n),
+                    );
+                    return false;
+                }
+                let loc = s.loc.clone();
+                self.err(
+                    code::SYMBOL_REDEFINED,
+                    &loc,
+                    format!(
+                        "Multiply-defined symbol '{}': this definition or declaration conflicts \nwith the one at {}.",
+                        n, c.loc
+                    ),
+                );
+                false
+            }
+        }
+    }
+
+    /// Symbols imported by an unnamed INSTANCE (`SymbolTable.addSymbol`).
+    fn add_instance_symbol(&mut self, sc: &mut Scope, n: &str, s: Sym, loc: &str) {
+        match sc.syms.get(n).cloned() {
+            None => {
+                sc.syms.insert(n.to_string(), s);
+            }
+            Some(c) => {
+                if c.origin == s.origin {
+                    return;
+                }
+                if c.kind == Kind::BuiltIn {
+                    self.err(
+                        code::BUILT_IN_SYMBOL_REDEFINED,
+                        loc,
+                        format!("Symbol {} is a built-in operator, and cannot be redefined.", n),
+                    );
+                } else if c.kind.class() != s.kind.class() || c.arity != s.arity {
+                    self.err(
+                        code::SYMBOL_REDEFINED,
+                        loc,
+                        format!(
+                            "Multiply-defined symbol '{}': this definition or declaration conflicts \nwith the one at {}.",
+                            n, c.loc
+                        ),
+                    );
+                } else {
+                    self.err(
+                        code::INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+                        loc,
+                        format!("Multiple declarations or definitions for symbol {}.  \nThis duplicates the one at {}.", n, c.loc),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Adding an operator/function/theorem definition (Generator: "Operator
+    /// %s already defined or declared.", RECURSIVE handling).
+    fn add_definition(&mut self, sc: &mut Scope, n: &str, s: Sym, span: Span) -> bool {
+        let loc = sc.loc(span);
+        match sc.lookup(n).cloned() {
+            None => {
+                sc.syms.insert(n.to_string(), s);
+                true
+            }
+            Some(c) if c.kind == Kind::BuiltIn => {
+                self.err(code::BUILT_IN_SYMBOL_REDEFINED, &loc, format!("Symbol {} is a built-in operator, and cannot be redefined.", n));
+                false
+            }
+            Some(c) if c.kind == (Kind::Recursive { defined: false }) => {
+                if c.arity != s.arity || matches!(s.kind, Kind::FunDef(_)) {
+                    self.err(
+                        code::RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH,
+                        &loc,
+                        format!("Definition of {} has different arity than its RECURSIVE declaration.", n),
+                    );
+                }
+                let mut s = s;
+                s.origin = c.origin.clone();
+                sc.syms.insert(n.to_string(), s);
+                true
+            }
+            Some(_) => {
+                self.err(code::SYMBOL_REDEFINED, &loc, format!("Operator {} already defined or declared.", n));
+                false
+            }
+        }
+    }
+
+    /// Check a definition and add it to the scope (module level when
+    /// `top`, else as a local, e.g. in LET). Returns the symbol.
+    fn definition(&mut self, sc: &mut Scope, d: &OpDef, top: bool) -> Option<Sym> {
+        let loc = sc.loc(d.span);
+        let origin = format!("{}@{}", sc.module, loc);
+        let sym = match &d.kind {
+            DefKind::Op { params, body } => {
+                let base = sc.locals.len();
+                let is_rec = matches!(sc.lookup(&d.name).map(|s| &s.kind), Some(Kind::Recursive { defined: false }));
+                for (pi, p) in params.iter().enumerate() {
+                    let ps = Sym::simple(Kind::Param, p.arity(), 0, loc.clone(), format!("{}#{}#{}", origin, pi, p.name()));
+                    self.add_symbol(sc, p.name(), ps);
+                }
+                let saved_rec = std::mem::take(&mut sc.recursive_params);
+                if is_rec {
+                    sc.recursive_params = params.iter().map(|p| p.name().to_string()).collect();
+                    sc.recursive_params.insert(0, d.name.clone());
+                }
+                let saved_def = std::mem::replace(&mut sc.in_def, true);
+                sc.labels.push(HashSet::new());
+                let lvl = self.expr(sc, body);
+                sc.labels.pop();
+                sc.in_def = saved_def;
+                sc.recursive_params = saved_rec;
+                sc.locals.truncate(base);
+                let used = params.iter().map(|p| occurs(body, p.name())).collect();
+                Sym {
+                    kind: Kind::Def,
+                    arity: params.len(),
+                    param_arities: params.iter().map(|p| p.arity()).collect(),
+                    level: lvl,
+                    used_params: used,
+                    loc: loc.clone(),
+                    origin,
+                    local: d.local,
+                }
+            }
+            DefKind::Fun { bounds, body } => {
+                let nvars: usize = bounds.iter().map(|b| b.names().len()).sum();
+                let sym = Sym { local: d.local, ..Sym::simple(Kind::FunDef(nvars), 0, 0, loc.clone(), origin) };
+                // A function definition is visible in its own body.
+                let added = if top { self.add_definition(sc, &d.name, sym.clone(), d.span) } else { self.add_local_def(sc, &d.name, sym.clone(), d.span) };
+                let base = sc.locals.len();
+                let mut lvl = self.bounds(sc, bounds);
+                let saved_def = std::mem::replace(&mut sc.in_def, true);
+                sc.labels.push(HashSet::new());
+                lvl = lvl.max(self.expr(sc, body));
+                sc.labels.pop();
+                sc.in_def = saved_def;
+                sc.locals.truncate(base);
+                let sym = Sym { level: lvl, ..sym };
+                if added {
+                    if top {
+                        sc.syms.insert(d.name.clone(), sym.clone());
+                    } else if let Some(slot) = sc.locals.iter_mut().rev().find(|(k, _)| *k == d.name) {
+                        slot.1 = sym.clone();
+                    }
+                    return Some(sym);
+                }
+                return None;
+            }
+            DefKind::Inst { params, inst } => {
+                let base = sc.locals.len();
+                for p in params {
+                    let ps = Sym::simple(Kind::Param, p.arity(), 0, loc.clone(), format!("{}#{}", origin, p.name()));
+                    self.add_symbol(sc, p.name(), ps);
+                }
+                let pnames: Vec<String> = params.iter().map(|p| p.name().to_string()).collect();
+                self.instance(sc, inst, &pnames);
+                sc.locals.truncate(base);
+                Sym {
+                    local: d.local,
+                    param_arities: params.iter().map(|p| p.arity()).collect(),
+                    ..Sym::simple(Kind::ModDef(inst.module.clone()), params.len(), 0, loc.clone(), origin)
+                }
+            }
+        };
+        let ok = if top { self.add_definition(sc, &d.name, sym.clone(), d.span) } else { self.add_local_def(sc, &d.name, sym.clone(), d.span) };
+        if ok {
+            Some(sym)
+        } else {
+            None
+        }
+    }
+
+    fn add_local_def(&mut self, sc: &mut Scope, n: &str, s: Sym, span: Span) -> bool {
+        let loc = sc.loc(span);
+        match sc.lookup(n).cloned() {
+            None => {
+                sc.locals.push((n.to_string(), s));
+                true
+            }
+            Some(c) if c.kind == Kind::BuiltIn => {
+                self.err(code::BUILT_IN_SYMBOL_REDEFINED, &loc, format!("Symbol {} is a built-in operator, and cannot be redefined.", n));
+                false
+            }
+            Some(_) => {
+                self.err(code::SYMBOL_REDEFINED, &loc, format!("Operator {} already defined or declared.", n));
+                false
+            }
+        }
+    }
+
+    /// Check an INSTANCE and its substitutions; returns the target's info.
+    fn instance(&mut self, sc: &mut Scope, i: &Instance, _params: &[String]) -> Option<Rc<ModInfo>> {
+        let iloc = sc.loc(i.span);
+        let ti = self.info_for(&i.module, &iloc)?;
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (n, e) in &i.subst {
+            if !seen.insert(n.as_str()) {
+                self.err(
+                    code::INSTANCE_SUBSTITUTION_SYMBOL_REDEFINED_MULTIPLE_TIMES,
+                    &iloc,
+                    format!("Multiple substitutions for symbol '{}' in substitution.", n),
+                );
+            }
+            let decl = ti.decls.iter().rev().find(|(k, _)| k == n).map(|(_, s)| s.clone());
+            match decl {
+                None => {
+                    self.err(
+                        code::INSTANCE_SUBSTITUTION_ILLEGAL_SYMBOL_REDEFINITION,
+                        &iloc,
+                        format!(
+                            "Identifier '{}' is not a legal target of a substitution. \nA legal target must be a declared CONSTANT or VARIABLE in the module being instantiated. \n(Also, check the spelling of the identifier.)",
+                            n
+                        ),
+                    );
+                    self.expr(sc, e);
+                }
+                Some(d) => {
+                    if d.arity > 0 {
+                        self.op_arg(sc, e, d.arity, n, 0, true);
+                    } else {
+                        self.expr(sc, e);
+                    }
+                }
+            }
+        }
+        for (n, d) in &ti.decls {
+            if i.subst.iter().any(|(k, _)| k == n) {
+                continue;
+            }
+            match sc.lookup(n) {
+                None => {
+                    self.err(
+                        code::INSTANCE_SUBSTITUTION_MISSING_SYMBOL,
+                        &iloc,
+                        format!("Substitution missing for symbol {} declared at {} \nand instantiated in module {}.", n, d.loc, sc.module),
+                    );
+                }
+                Some(s) => {
+                    if s.arity != d.arity {
+                        self.err(
+                            code::INSTANCE_SUBSTITUTION_OPERATOR_CONSTANT_INCORRECT_ARITY,
+                            &iloc,
+                            format!("An operator must be substituted for symbol '{}', and it must have arity {}.", n, d.arity),
+                        );
+                    }
+                }
+            }
+        }
+        Some(ti)
+    }
+
+    // ------------------------------------------------------------ proofs
+
+    fn statement(&mut self, sc: &mut Scope, st: &Statement) -> u8 {
+        match st {
+            Statement::Expr(e) => self.expr(sc, e),
+            Statement::AssumeProve(ap) => self.assume_prove(sc, ap),
+        }
+    }
+
+    /// Declarations of an ASSUME/PROVE stay in scope for the proof; the
+    /// caller truncates `sc.locals`.
+    fn assume_prove(&mut self, sc: &mut Scope, ap: &AssumeProve) -> u8 {
+        let saved_def = std::mem::replace(&mut sc.in_def, true);
+        let l = self.assume_prove_inner(sc, ap);
+        sc.in_def = saved_def;
+        l
+    }
+
+    fn assume_prove_inner(&mut self, sc: &mut Scope, ap: &AssumeProve) -> u8 {
+        let mut lvl = 0;
+        for a in &ap.assumptions {
+            match a {
+                Assumption::Expr(e) => lvl = lvl.max(self.expr(sc, e)),
+                Assumption::New(ns) => {
+                    if let Some(s) = &ns.set {
+                        self.expr(sc, s);
+                    }
+                    let level = match ns.kind {
+                        NewKind::Constant => 0,
+                        NewKind::Variable | NewKind::State => 1,
+                        NewKind::Action => 2,
+                        NewKind::Temporal => 3,
+                    };
+                    let loc = sc.loc(ns.span);
+                    let s = Sym { kind: Kind::Bound, ..Sym::simple(Kind::Bound, ns.decl.arity, level, loc.clone(), format!("new@{}", loc)) };
+                    self.add_symbol(sc, &ns.decl.name, s);
+                }
+                Assumption::AssumeProve(inner) => {
+                    let base = sc.locals.len();
+                    lvl = lvl.max(self.assume_prove(sc, inner));
+                    sc.locals.truncate(base);
+                }
+            }
+        }
+        lvl.max(self.expr(sc, &ap.prove))
+    }
+
+    fn proof(&mut self, sc: &mut Scope, p: &Proof) {
+        match &p.kind {
+            ProofKind::Obvious | ProofKind::Omitted => {}
+            ProofKind::By(u) => self.use_or_hide(sc, u),
+            ProofKind::Steps { steps, .. } => {
+                let base = sc.locals.len();
+                let saved_def = std::mem::replace(&mut sc.in_def, true);
+                for s in steps {
+                    match &s.kind {
+                        StepKind::UseOrHide(u) => self.use_or_hide(sc, u),
+                        StepKind::Instance(i) => {
+                            if let Some(ti) = self.instance(sc, i, &[]) {
+                                let decl_names: HashSet<&String> = ti.decls.iter().map(|(n, _)| n).collect();
+                                for (n, s) in &ti.exports {
+                                    if !decl_names.contains(n) && sc.lookup(n).is_none() {
+                                        sc.locals.push((n.clone(), s.clone()));
+                                    }
+                                }
+                            }
+                        }
+                        StepKind::Define(defs) => {
+                            for d in defs {
+                                self.definition(sc, d, false);
+                            }
+                        }
+                        StepKind::Have(e) | StepKind::Case(e) => {
+                            self.expr(sc, e);
+                        }
+                        StepKind::Witness(es) => {
+                            for e in es {
+                                self.expr(sc, e);
+                            }
+                        }
+                        StepKind::Take(bs) => {
+                            self.bounds(sc, bs);
+                        }
+                        StepKind::Pick(bs, e) => {
+                            let b = sc.locals.len();
+                            self.bounds(sc, bs);
+                            self.expr(sc, e);
+                            // The picked names stay visible in later steps.
+                            let _ = b;
+                        }
+                        StepKind::Assert { stmt, suffices } => {
+                            let b = sc.locals.len();
+                            self.statement(sc, stmt);
+                            if let Some(pf) = &s.proof {
+                                self.proof(sc, pf);
+                            }
+                            // Declarations of a SUFFICES ASSUME/PROVE stay
+                            // visible in the rest of the proof.
+                            if !*suffices {
+                                sc.locals.truncate(b);
+                            }
+                            continue;
+                        }
+                        StepKind::Qed => {}
+                    }
+                    if let Some(pf) = &s.proof {
+                        self.proof(sc, pf);
+                    }
+                }
+                sc.in_def = saved_def;
+                sc.locals.truncate(base);
+            }
+        }
+    }
+
+    fn use_or_hide(&mut self, sc: &mut Scope, u: &UseOrHide) {
+        if u.kind == UseKind::Hide {
+            for f in &u.facts {
+                if let Fact::Expr(e) = f {
+                    let ok = match &e.kind {
+                        ExprKind::OpApp { path, name, .. } if path.is_empty() => {
+                            name.starts_with('<') || matches!(sc.lookup(name).map(|s| &s.kind), Some(Kind::Theorem | Kind::TheoremAP) | None)
+                        }
+                        ExprKind::OpApp { .. } => true,
+                        _ => false,
+                    };
+                    if !ok {
+                        let loc = sc.loc(e.span);
+                        self.err(
+                            code::USE_OR_HIDE_FACT_NOT_VALID,
+                            &loc,
+                            "The only expression allowed as a fact in a HIDE is \nthe name of a theorem, assumption, or step.",
+                        );
+                    }
+                }
+            }
+        }
+        for f in u.facts.iter().chain(u.defs.iter()) {
+            if let Fact::Expr(e) = f {
+                match &e.kind {
+                    // A bare name: only its existence is checked.
+                    ExprKind::OpApp { path, name, args } if path.is_empty() && args.is_empty() => {
+                        if !is_selector(name) && sc.lookup(name).is_none() {
+                            let loc = sc.loc(e.span);
+                            self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", name));
+                        }
+                    }
+                    _ => {
+                        self.expr(sc, e);
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------- expressions
+
+    /// Bind bounds (sets checked outside the scope of the bound names).
+    /// Returns the maximum level of the sets.
+    fn bounds(&mut self, sc: &mut Scope, bs: &[Bound]) -> u8 {
+        let mut lvl = 0;
+        let mut names = vec![];
+        for b in bs {
+            if let Some(s) = &b.set {
+                lvl = lvl.max(self.expr(sc, s));
+            }
+            names.extend(b.names());
+        }
+        for n in names {
+            self.bind(sc, &n, None);
+        }
+        lvl
+    }
+
+    fn bind(&mut self, sc: &mut Scope, n: &str, span: Option<Span>) {
+        let loc = span.map(|s| sc.loc(s)).unwrap_or_else(|| NULL_LOC.into());
+        let s = Sym::simple(Kind::Bound, 0, 0, loc.clone(), format!("bound@{}@{}#{}", loc, sc.locals.len(), n));
+        self.add_symbol(sc, n, s);
+    }
+
+    fn level_check(&mut self, sc: &Scope, op: &str, args: &[u8], max: &[u8], span: Span) {
+        for (i, (a, m)) in args.iter().zip(max).enumerate() {
+            if a > m {
+                let loc = sc.loc(span);
+                self.err(
+                    code::OPERATOR_LEVEL_CONSTRAINTS_EXCEEDED,
+                    &loc,
+                    format!(
+                        "Level error in applying operator {}:\nThe level of argument {} exceeds the maximum level allowed by the operator.",
+                        op,
+                        i + 1
+                    ),
+                );
+                return;
+            }
+        }
+    }
+
+    fn logical(&mut self, sc: &Scope, op: &str, levels: &[u8], span: Span) -> u8 {
+        let has_t = levels.iter().any(|&l| l == TEMPORAL_LEVEL);
+        let has_a = levels.iter().any(|&l| l == ACTION_LEVEL);
+        if has_t && has_a {
+            let loc = sc.loc(span);
+            self.err(
+                code::LOGICAL_OPERATOR_WITH_MIXED_ACTION_TEMPORAL_PARAMETERS,
+                &loc,
+                format!("{} has both temporal formula and action as arguments.", op),
+            );
+        }
+        levels.iter().copied().max().unwrap_or(0)
+    }
+
+    fn exprs(&mut self, sc: &mut Scope, es: &[Expr]) -> Vec<u8> {
+        es.iter().map(|e| self.expr(sc, e)).collect()
+    }
+
+    /// Check an expression; returns its level.
+    fn expr(&mut self, sc: &mut Scope, e: &Expr) -> u8 {
+        let span = e.span;
+        match &e.kind {
+            ExprKind::Num(_) | ExprKind::Decimal(..) | ExprKind::Str(_) | ExprKind::Bool(_) => 0,
+            ExprKind::OpApp { path, name, args } => self.op_app(sc, path, name, args, span),
+            ExprKind::Op { name, args } => self.builtin_or_user_op(sc, name, args, span),
+            ExprKind::And(v) => {
+                let l = self.exprs(sc, v);
+                self.logical(sc, "\\land", &l, span)
+            }
+            ExprKind::Or(v) => {
+                let l = self.exprs(sc, v);
+                self.logical(sc, "\\lor", &l, span)
+            }
+            ExprKind::Not(a) => self.expr(sc, a),
+            ExprKind::Implies(a, b) => {
+                let l = self.exprs(sc, &[a.clone(), b.clone()]);
+                self.logical(sc, "=>", &l, span)
+            }
+            ExprKind::Equiv(a, b) => {
+                let l = self.exprs(sc, &[a.clone(), b.clone()]);
+                self.logical(sc, "\\equiv", &l, span)
+            }
+            ExprKind::If(c, a, b) => {
+                let l = self.exprs(sc, &[c.clone(), a.clone(), b.clone()]);
+                l.into_iter().max().unwrap()
+            }
+            ExprKind::Case(arms, other) => {
+                let mut l = 0;
+                for (c, v) in arms {
+                    l = l.max(self.expr(sc, c)).max(self.expr(sc, v));
+                }
+                if let Some(o) = other {
+                    l = l.max(self.expr(sc, o));
+                }
+                l
+            }
+            ExprKind::Let(defs, body) => {
+                let base = sc.locals.len();
+                // The AST does not keep LET-level RECURSIVE declarations:
+                // references to LET definitions not yet defined are assumed
+                // to be RECURSIVE (not reported).
+                let pend = sc.let_pending.len();
+                sc.let_pending.extend(defs.iter().map(|d| d.name.clone()));
+                for d in defs {
+                    self.definition(sc, d, false);
+                }
+                sc.let_pending.truncate(pend);
+                let l = self.expr(sc, body);
+                sc.locals.truncate(base);
+                l
+            }
+            ExprKind::Forall(bs, body) | ExprKind::Exists(bs, body) => {
+                let base = sc.locals.len();
+                let mut set_levels = vec![];
+                for b in bs {
+                    if let Some(s) = &b.set {
+                        set_levels.push((self.expr(sc, s), s.span));
+                    }
+                }
+                for b in bs {
+                    for n in b.names() {
+                        self.bind(sc, &n, Some(span));
+                    }
+                }
+                let bl = self.expr(sc, body);
+                sc.locals.truncate(base);
+                let op = if matches!(e.kind, ExprKind::Forall(..)) { "$BoundedForall" } else { "$BoundedExists" };
+                let mut l = bl;
+                for (sl, ss) in &set_levels {
+                    if *sl == TEMPORAL_LEVEL {
+                        let loc = sc.loc(span);
+                        let v = bs.iter().flat_map(|b| b.names()).next().unwrap_or_default();
+                        self.err(
+                            code::QUANTIFICATION_WITH_TEMPORAL_LEVEL_BOUND,
+                            &loc,
+                            format!(
+                                "Level error in applying operator {}:\nThe level of the range for the bounded variable {} \nexceeds the maximum level allowed by the operator.",
+                                op, v
+                            ),
+                        );
+                    }
+                    if bl == TEMPORAL_LEVEL && *sl == ACTION_LEVEL {
+                        let loc = sc.loc(*ss);
+                        self.err(code::QUANTIFIED_TEMPORAL_FORMULA_WITH_ACTION_LEVEL_BOUND, &loc, "Action-level bound of quantified temporal formula.");
+                    }
+                    l = l.max(*sl);
+                }
+                l
+            }
+            ExprKind::TemporalForall(ids, body) | ExprKind::TemporalExists(ids, body) => {
+                let base = sc.locals.len();
+                for n in ids {
+                    self.bind(sc, n, Some(span));
+                }
+                // Temporal quantifier variables are variable-level.
+                for (_, s) in sc.locals[base..].iter_mut() {
+                    s.level = VARIABLE_LEVEL;
+                }
+                self.expr(sc, body);
+                sc.locals.truncate(base);
+                TEMPORAL_LEVEL
+            }
+            ExprKind::Choose(b, body) => {
+                let base = sc.locals.len();
+                let mut l = 0;
+                if let Some(s) = &b.set {
+                    l = self.expr(sc, s);
+                }
+                for n in b.names() {
+                    self.bind(sc, &n, Some(span));
+                }
+                l = l.max(self.expr(sc, body));
+                sc.locals.truncate(base);
+                l
+            }
+            ExprKind::SetEnum(v) | ExprKind::Tuple(v) | ExprKind::Times(v) => {
+                self.exprs(sc, v).into_iter().max().unwrap_or(0)
+            }
+            ExprKind::SetFilter(b, p) => {
+                let base = sc.locals.len();
+                let l = self.bounds(sc, std::slice::from_ref(b));
+                let l = l.max(self.expr(sc, p));
+                sc.locals.truncate(base);
+                l
+            }
+            ExprKind::SetMap(body, bs) | ExprKind::FunDef(bs, body) => {
+                let base = sc.locals.len();
+                let l = self.bounds(sc, bs);
+                let l = l.max(self.expr(sc, body));
+                sc.locals.truncate(base);
+                l
+            }
+            ExprKind::FunSet(a, b) => self.expr(sc, a).max(self.expr(sc, b)),
+            ExprKind::FunApp(f, args) => {
+                if args.len() >= 2 {
+                    if let ExprKind::OpApp { path, name, args: fa } = &f.kind {
+                        if path.is_empty() && fa.is_empty() {
+                            if let Some(Sym { kind: Kind::FunDef(n), .. }) = sc.lookup(name) {
+                                let n = *n;
+                                if n != args.len() {
+                                    let loc = sc.loc(span);
+                                    self.err(
+                                        code::FUNCTION_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
+                                        &loc,
+                                        format!(
+                                            "Function '{}' is defined with {} parameters, but is applied to {} arguments.",
+                                            name,
+                                            n,
+                                            args.len()
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                let l = self.expr(sc, f);
+                self.exprs(sc, args).into_iter().fold(l, u8::max)
+            }
+            ExprKind::Record(fs) | ExprKind::RecordSet(fs) => {
+                let mut l = 0;
+                for (i, (n, v)) in fs.iter().enumerate() {
+                    if fs[..i].iter().any(|(m, _)| m == n) {
+                        let loc = sc.loc(v.span);
+                        self.err(code::RECORD_CONSTRUCTOR_FIELD_REDEFINITION, &loc, "Non-unique fields in constructor.");
+                    }
+                    let built_from_decls = fs.iter().any(|(_, v)| built_from_declarations(sc, v));
+                    let mut domain: Vec<String> = fs.iter().map(|(n, _)| n.clone()).collect();
+                    domain.sort();
+                    if i == 0 && built_from_decls && matches!(e.kind, ExprKind::Record(_)) {
+                        sc.rec_ok_domains.push(domain.clone());
+                    }
+                    if matches!(e.kind, ExprKind::Record(_)) && !built_from_decls {
+                        if let Some(s) = sc.syms.get(n) {
+                            if s.kind != Kind::BuiltIn {
+                                let (loc, sloc) = (sc.loc(span), s.loc.clone());
+                                sc.rec_warnings.push((
+                                    domain.clone(),
+                                    loc,
+                                    format!(
+                                        "The field name \"{0}\" in the record constructor is identical to the existing definition or declaration\nnamed {0}, located at {1}.\nThe field in the record will not take the value of the {0} definition or declaration.\nIn TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.\nTherefore, DOMAIN [{0} |-> ...] = {{\"{0}\"}} holds true.",
+                                        n, sloc
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    l = l.max(self.expr(sc, v));
+                }
+                l
+            }
+            ExprKind::Field(r, _) => self.expr(sc, r),
+            ExprKind::Except(f, upds) => {
+                let mut l = self.expr(sc, f);
+                for (path, v) in upds {
+                    for p in path {
+                        if let ExceptPathElem::Index(ix) = p {
+                            l = self.exprs(sc, ix).into_iter().fold(l, u8::max);
+                        }
+                    }
+                    sc.except_depth += 1;
+                    l = l.max(self.expr(sc, v));
+                    sc.except_depth -= 1;
+                }
+                l
+            }
+            ExprKind::At => {
+                if sc.except_depth == 0 {
+                    let loc = sc.loc(span);
+                    self.err(code::FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED, &loc, "@ used where its meaning is not defined.");
+                }
+                0
+            }
+            ExprKind::Prime(a) => {
+                if let ExprKind::OpApp { path, name, args } = &a.kind {
+                    if path.is_empty() && args.is_empty() && sc.recursive_params.iter().skip(1).any(|p| p == name) {
+                        let j = sc.recursive_params.iter().skip(1).position(|p| p == name).unwrap();
+                        let loc = sc.loc(span);
+                        let op = sc.recursive_params[0].clone();
+                        self.err(code::RECURSIVE_OPERATOR_PRIMES_PARAMETER, &loc, format!("Argument {} of recursive operator {} is primed", j + 1, op));
+                    }
+                }
+                let l = self.expr(sc, a);
+                self.level_check(sc, "'", &[l], &[1], span);
+                ACTION_LEVEL
+            }
+            ExprKind::Unchanged(a) => {
+                let l = self.expr(sc, a);
+                self.level_check(sc, "UNCHANGED", &[l], &[1], span);
+                ACTION_LEVEL
+            }
+            ExprKind::Enabled(a) => {
+                let l = self.expr(sc, a);
+                self.level_check(sc, "ENABLED", &[l], &[2], span);
+                VARIABLE_LEVEL
+            }
+            ExprKind::BoxAction(a, v) | ExprKind::AngleAction(a, v) => {
+                let la = self.expr(sc, a);
+                let lv = self.expr(sc, v);
+                let op = if matches!(e.kind, ExprKind::BoxAction(..)) { "$SquareAct" } else { "$AngleAct" };
+                self.level_check(sc, op, &[la, lv], &[2, 1], span);
+                ACTION_LEVEL
+            }
+            ExprKind::Always(a) | ExprKind::Eventually(a) => {
+                let l = self.expr(sc, a);
+                let always = matches!(e.kind, ExprKind::Always(_));
+                let ok_form = if always { matches!(a.kind, ExprKind::BoxAction(..)) } else { matches!(a.kind, ExprKind::AngleAction(..)) };
+                if l == ACTION_LEVEL && !ok_form && is_appl(a) {
+                    let loc = sc.loc(span);
+                    if always {
+                        self.err(code::ALWAYS_PROPERTY_SENSITIVE_TO_STUTTERING, &loc, "[] followed by action not of form [A]_v.");
+                    } else {
+                        self.err(code::EVENTUALLY_PROPERTY_SENSITIVE_TO_STUTTERING, &loc, "<> followed by action not of form <<A>>_v.");
+                    }
+                }
+                TEMPORAL_LEVEL
+            }
+            ExprKind::LeadsTo(a, b) | ExprKind::WhilePlus(a, b) => {
+                let (la, lb) = (self.expr(sc, a), self.expr(sc, b));
+                if la == ACTION_LEVEL || lb == ACTION_LEVEL {
+                    let loc = sc.loc(span);
+                    self.err(
+                        code::BINARY_TEMPORAL_OPERATOR_WITH_ACTION_LEVEL_PARAMETER,
+                        &loc,
+                        "Action used where only temporal formula or state predicate allowed.",
+                    );
+                }
+                TEMPORAL_LEVEL
+            }
+            ExprKind::WF(v, a) | ExprKind::SF(v, a) => {
+                let (lv, la) = (self.expr(sc, v), self.expr(sc, a));
+                let op = if matches!(e.kind, ExprKind::WF(..)) { "$WF" } else { "$SF" };
+                self.level_check(sc, op, &[lv, la], &[1, 2], span);
+                TEMPORAL_LEVEL
+            }
+            ExprKind::Cdot(a, b) => {
+                let (la, lb) = (self.expr(sc, a), self.expr(sc, b));
+                self.level_check(sc, "\\cdot", &[la, lb], &[2, 2], span);
+                ACTION_LEVEL
+            }
+            ExprKind::Lambda(ps, body) => {
+                let base = sc.locals.len();
+                for p in ps {
+                    self.bind(sc, p, Some(span));
+                }
+                let l = self.expr(sc, body);
+                sc.locals.truncate(base);
+                l
+            }
+            ExprKind::Label(name, body) => {
+                let loc = sc.loc(span);
+                if !sc.in_def {
+                    self.err(code::LABEL_NOT_IN_DEFINITION_OR_PROOF_STEP, &loc, "Label not in definition or proof step.");
+                } else if !name.is_empty() {
+                    let dup = !sc.labels.last_mut().unwrap().insert(name.clone());
+                    if dup {
+                        self.err(code::LABEL_REDEFINITION, &loc, format!("Duplicate label `{}'.", name));
+                    }
+                }
+                sc.labels.push(HashSet::new());
+                let l = self.expr(sc, body);
+                sc.labels.pop();
+                l
+            }
+        }
+    }
+
+    /// Built-in operators with level constraints, or user-defined operator
+    /// symbols (`+`, `\prec`, ...).
+    fn builtin_or_user_op(&mut self, sc: &mut Scope, name: &str, args: &[Expr], span: Span) -> u8 {
+        let builtin = matches!(sc.lookup(name), Some(Sym { kind: Kind::BuiltIn, .. }));
+        if builtin {
+            let ls = self.exprs(sc, args);
+            let max: u8 = 2;
+            self.level_check(sc, crate::parser::sany_canonical(name), &ls, &vec![max; ls.len()], span);
+            return ls.into_iter().max().unwrap_or(0);
+        }
+        self.op_app(sc, &[], name, args, span)
+    }
+
+    /// An argument in a position where an operator of arity `k` is expected
+    /// (`k > 0`), or an expression (`k == 0`).
+    fn op_arg(&mut self, sc: &mut Scope, a: &Expr, k: usize, op: &str, pos: usize, subst: bool) -> u8 {
+        if k == 0 {
+            if let ExprKind::Lambda(..) = a.kind {
+                let loc = sc.loc(a.span);
+                self.err(code::LAMBDA_GIVEN_WHERE_EXPRESSION_REQUIRED, &loc, "LAMBDA expression used where an expression is required.");
+                return 0;
+            }
+            return self.expr(sc, a);
+        }
+        match &a.kind {
+            ExprKind::Lambda(ps, _) => {
+                if ps.len() != k {
+                    let loc = sc.loc(a.span);
+                    self.err(
+                        code::LAMBDA_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY,
+                        &loc,
+                        format!(
+                            "Lambda expression with arity {} used as argument {} of operator `{}', \nbut an operator of arity {} is required.",
+                            ps.len(),
+                            pos + 1,
+                            op,
+                            k
+                        ),
+                    );
+                }
+                self.expr(sc, a)
+            }
+            ExprKind::OpApp { path, name, args } if args.is_empty() => {
+                let found_sym = if path.is_empty() { sc.lookup(name).cloned() } else { self.resolve_path(sc, path, name, a.span) };
+                let higher = found_sym.as_ref().map(|s| s.param_arities.iter().any(|&x| x > 0)).unwrap_or(false);
+                let found = found_sym.map(|s| (if higher && !subst { usize::MAX } else { s.arity }, s.level));
+                match found {
+                    None => {
+                        if path.is_empty() {
+                            let loc = sc.loc(a.span);
+                            self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", name));
+                        }
+                        0
+                    }
+                    Some((ar, lvl)) => {
+                        if ar != k {
+                            let loc = sc.loc(a.span);
+                            if subst {
+                                self.err(
+                                    code::INSTANCE_SUBSTITUTION_OPERATOR_CONSTANT_INCORRECT_ARITY,
+                                    &loc,
+                                    format!("An operator must be substituted for symbol '{}', and it must have arity {}.", op, k),
+                                );
+                            } else {
+                                self.err(
+                                    code::HIGHER_ORDER_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY,
+                                    &loc,
+                                    format!("Argument number {} to operator '{}' \nshould be a {}-parameter operator.", pos + 1, op, k),
+                                );
+                            }
+                        }
+                        lvl
+                    }
+                }
+            }
+            _ => {
+                let loc = sc.loc(a.span);
+                if subst {
+                    self.err(
+                        code::INSTANCE_SUBSTITUTION_OPERATOR_CONSTANT_INCORRECT_ARITY,
+                        &loc,
+                        format!("An operator must be substituted for symbol '{}', and it must have arity {}.", op, k),
+                    );
+                } else {
+                    self.err(
+                        code::HIGHER_ORDER_OPERATOR_REQUIRED_BUT_EXPRESSION_GIVEN,
+                        &loc,
+                        format!(
+                            "An expression appears as argument number {} (counting from 1) to operator '{}', in a position an operator is required.",
+                            pos + 1,
+                            op
+                        ),
+                    );
+                }
+                self.expr(sc, a)
+            }
+        }
+    }
+
+    /// Resolve `M(..)!N(..)!name` through module definitions.
+    fn resolve_path(&mut self, sc: &mut Scope, path: &[(String, Vec<Expr>)], name: &str, span: Span) -> Option<Sym> {
+        let full = format!("{}!{}", path.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("!"), name);
+        let first = &path[0].0;
+        let s0 = match sc.lookup(first).cloned() {
+            Some(s) => s,
+            None => {
+                let loc = sc.loc(span);
+                self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", full));
+                return None;
+            }
+        };
+        let mut module = match &s0.kind {
+            Kind::ModDef(m) => m.clone(),
+            // `Op!lab`, `Thm!1`, ...: subexpression references (not checked).
+            _ => return None,
+        };
+        if s0.arity != path[0].1.len() {
+            let loc = sc.loc(span);
+            self.err(
+                code::OPERATOR_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
+                &loc,
+                format!("The operator {} requires {} arguments.", first, s0.arity),
+            );
+        }
+        for (n, _) in &path[1..] {
+            let info = self.info_for(&module, &sc.loc(span))?;
+            match info.get(n).map(|s| s.kind.clone()) {
+                Some(Kind::ModDef(m)) => module = m,
+                Some(_) => return None,
+                None => {
+                    let loc = sc.loc(span);
+                    self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", full));
+                    return None;
+                }
+            }
+        }
+        if is_selector(name) {
+            return None;
+        }
+        let info = self.info_for(&module, &sc.loc(span))?;
+        match info.get(name) {
+            Some(s) if !s.local => Some(s.clone()),
+            _ => {
+                let loc = sc.loc(span);
+                self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", full));
+                None
+            }
+        }
+    }
+
+    fn op_app(&mut self, sc: &mut Scope, path: &[(String, Vec<Expr>)], name: &str, args: &[Expr], span: Span) -> u8 {
+        // Arguments of path components.
+        let mut lvl = 0;
+        for (_, a) in path {
+            for x in a {
+                lvl = lvl.max(self.expr(sc, x));
+            }
+        }
+        if name.starts_with('<') && path.is_empty() {
+            // proof step reference
+            return 0;
+        }
+        let sym = if path.is_empty() {
+            match sc.lookup(name).cloned() {
+                Some(s) => Some(s),
+                None if sc.let_pending.iter().any(|n| n == name) => {
+                    for a in args {
+                        self.expr(sc, a);
+                    }
+                    return lvl;
+                }
+                None => {
+                    let loc = sc.loc(span);
+                    self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", name));
+                    for a in args {
+                        self.expr(sc, a);
+                    }
+                    return lvl;
+                }
+            }
+        } else if path.iter().any(|(n, _)| is_selector(n)) || is_selector(name) {
+            if !is_selector(&path[0].0) && sc.lookup(&path[0].0).is_none() {
+                let loc = sc.loc(span);
+                self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", path[0].0));
+            }
+            None
+        } else {
+            self.resolve_path(sc, path, name, span)
+        };
+        let full = if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}!{}", path.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("!"), name)
+        };
+        let Some(sym) = sym else {
+            for a in args {
+                lvl = lvl.max(self.expr(sc, a));
+            }
+            return lvl;
+        };
+        if sym.kind == Kind::TheoremAP {
+            let loc = sc.loc(span);
+            self.err(code::ASSUME_PROVE_USED_WHERE_EXPRESSION_REQUIRED, &loc, "ASSUME/PROVE used where an expression is required.");
+            return lvl;
+        }
+        if let (Kind::ModDef(_), true) = (&sym.kind, sym.arity == args.len()) {
+            let loc = sc.loc(span);
+            self.err(code::OPERATOR_NAME_INCOMPLETE, &loc, format!("Operator name {} is incomplete.", full));
+            return lvl;
+        }
+        if sym.arity != args.len() {
+            let loc = sc.loc(span);
+            self.err(
+                code::OPERATOR_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
+                &loc,
+                format!("The operator {} requires {} arguments.", full, sym.arity),
+            );
+            for a in args {
+                self.expr(sc, a);
+            }
+            return lvl.max(sym.level);
+        }
+        lvl = lvl.max(sym.level);
+        for (i, a) in args.iter().enumerate() {
+            let k = sym.param_arities.get(i).copied().unwrap_or(0);
+            let al = self.op_arg(sc, a, k, &full, i, false);
+            if sym.used_params.get(i).copied().unwrap_or(true) {
+                lvl = lvl.max(al);
+            }
+        }
+        lvl
+    }
+}
+
+/// Linter.isBuiltFromDeclarations: does `e` directly refer to a CONSTANT,
+/// VARIABLE, parameter or bound variable?
+fn built_from_declarations(sc: &Scope, e: &Expr) -> bool {
+    let mut found = false;
+    walk_names(e, &mut |n| {
+        if let Some(s) = sc.lookup(n) {
+            if matches!(s.kind, Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound) {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+fn walk_names(e: &Expr, f: &mut dyn FnMut(&str)) {
+    use ExprKind::*;
+    let sub = |x: &Expr, f: &mut dyn FnMut(&str)| walk_names(x, f);
+    match &e.kind {
+        OpApp { path, name, args } => {
+            if path.is_empty() {
+                f(name);
+            }
+            for (_, a) in path {
+                a.iter().for_each(|x| sub(x, f));
+            }
+            args.iter().for_each(|x| sub(x, f));
+        }
+        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => {
+            args.iter().for_each(|x| sub(x, f))
+        }
+        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
+        | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => sub(a, f),
+        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
+        | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => {
+            sub(a, f);
+            sub(b, f)
+        }
+        If(a, b, c) => {
+            sub(a, f);
+            sub(b, f);
+            sub(c, f)
+        }
+        Case(arms, o) => {
+            for (a, b) in arms {
+                sub(a, f);
+                sub(b, f);
+            }
+            if let Some(o) = o {
+                sub(o, f)
+            }
+        }
+        Let(_, b) => sub(b, f),
+        Forall(bs, b) | Exists(bs, b) | SetMap(b, bs) | FunDef(bs, b) => {
+            for x in bs {
+                for n in x.names() {
+                    f(&n);
+                }
+                if let Some(s) = &x.set {
+                    sub(s, f)
+                }
+            }
+            sub(b, f)
+        }
+        Choose(bd, b) | SetFilter(bd, b) => {
+            for n in bd.names() {
+                f(&n);
+            }
+            if let Some(s) = &bd.set {
+                sub(s, f)
+            }
+            sub(b, f)
+        }
+        FunApp(g, a) => {
+            sub(g, f);
+            a.iter().for_each(|x| sub(x, f))
+        }
+        Record(fs) | RecordSet(fs) => fs.iter().for_each(|(_, x)| sub(x, f)),
+        Except(g, upds) => {
+            sub(g, f);
+            for (p, v) in upds {
+                sub(v, f);
+                for el in p {
+                    if let ExceptPathElem::Index(ix) = el {
+                        ix.iter().for_each(|x| sub(x, f));
+                    }
+                }
+            }
+        }
+        Num(_) | Decimal(..) | Str(_) | Bool(_) | At => {}
+    }
+}
+
+fn is_appl(e: &Expr) -> bool {
+    !matches!(e.kind, ExprKind::Num(_) | ExprKind::Str(_) | ExprKind::Decimal(..))
+}
+
+/// Does `name` occur free-ish in `e` (as an identifier or operator name)?
+fn occurs(e: &Expr, name: &str) -> bool {
+    use ExprKind::*;
+    let any = |v: &[Expr]| v.iter().any(|x| occurs(x, name));
+    let bnd = |bs: &[Bound]| bs.iter().any(|b| b.set.as_ref().map(|s| occurs(s, name)).unwrap_or(false));
+    match &e.kind {
+        Num(_) | Decimal(..) | Str(_) | Bool(_) | At => false,
+        OpApp { path, name: n, args } => n == name || any(args) || path.iter().any(|(p, a)| p == name || any(a)),
+        Op { name: n, args } => n == name || any(args),
+        And(v) | Or(v) | SetEnum(v) | Tuple(v) | Times(v) => any(v),
+        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
+        | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => occurs(a, name),
+        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
+        | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => occurs(a, name) || occurs(b, name),
+        If(a, b, c) => occurs(a, name) || occurs(b, name) || occurs(c, name),
+        Case(arms, o) => arms.iter().any(|(a, b)| occurs(a, name) || occurs(b, name)) || o.as_ref().map(|x| occurs(x, name)).unwrap_or(false),
+        Let(defs, body) => {
+            occurs(body, name)
+                || defs.iter().any(|d| match &d.kind {
+                    DefKind::Op { body, .. } | DefKind::Fun { body, .. } => occurs(body, name),
+                    DefKind::Inst { inst, .. } => inst.subst.iter().any(|(_, x)| occurs(x, name)),
+                })
+        }
+        Forall(bs, b) | Exists(bs, b) | SetMap(b, bs) | FunDef(bs, b) => bnd(bs) || occurs(b, name),
+        Choose(bd, b) | SetFilter(bd, b) => bd.set.as_ref().map(|s| occurs(s, name)).unwrap_or(false) || occurs(b, name),
+        FunApp(f, a) => occurs(f, name) || any(a),
+        Record(fs) | RecordSet(fs) => fs.iter().any(|(_, x)| occurs(x, name)),
+        Except(f, upds) => {
+            occurs(f, name)
+                || upds.iter().any(|(p, v)| {
+                    occurs(v, name)
+                        || p.iter().any(|el| match el {
+                            ExceptPathElem::Index(ix) => any(ix),
+                            _ => false,
+                        })
+                })
+        }
+    }
+}

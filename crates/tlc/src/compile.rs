@@ -1,0 +1,1481 @@
+//! Name resolution and lowering of the SANY-level AST into TLC's IR.
+//!
+//! Handles EXTENDS (namespace merging), INSTANCE (with explicit/implicit
+//! substitution and parameters), LET, operator parameters, builtin overrides
+//! for standard modules, and configuration overrides (`c <- d`, `c = v`).
+
+use crate::builtins::{override_for, Bi};
+use crate::ir::*;
+use crate::value::{intern, EvalError, Value};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use tla_front::ast::{self, DefKind, ExprKind, Span, Unit};
+use tla_front::ModuleSet;
+
+#[derive(Debug, Clone)]
+pub struct CompileError {
+    pub msg: String,
+    pub module: String,
+    pub span: Span,
+}
+
+type CResult<T> = Result<T, CompileError>;
+
+#[derive(Debug)]
+pub struct OpInfo {
+    pub name: String,
+    /// Total number of argument slots (instance params + own params).
+    pub nargs: usize,
+    pub own_params: usize,
+    pub body: Option<IrRef>,
+    /// For function definitions `f[x \in S] == e`.
+    pub fcn: Option<(Vec<BoundIr>, IrRef)>,
+    pub module: u32,
+    pub span: Span,
+    pub primed: bool,
+    /// Zero-arity and constant-level: TLC evaluates it once
+    /// (SpecProcessor.processConstantDefns); the value is memoized here.
+    pub constant: bool,
+    pub cached: std::sync::OnceLock<Value>,
+}
+
+#[derive(Clone, Debug)]
+enum Entry {
+    Var(usize),
+    Const(usize),
+    Op(OpId),
+    Bi(Bi),
+    /// Value from the configuration overriding a definition.
+    Lit(Value),
+    /// Named instance definition `M(p) == INSTANCE ...` (index into inst_defs).
+    InstDef(usize),
+    /// Constant/variable of an instantiated module, substituted.
+    Subst,
+}
+
+struct InstInfo {
+    parent: usize,
+    /// Total instance-parameter slots of this instance (parent's + own).
+    total: usize,
+    own_params: Vec<String>,
+    subst: HashMap<String, ast::Expr>,
+    /// For LET-level instances: length of the scope at the LET; operators of
+    /// this instance are expanded inline at their use sites.
+    let_scope: Option<usize>,
+}
+
+struct Ctx {
+    module: Rc<ast::Module>,
+    mod_idx: u32,
+    /// name -> (entry, local)
+    ns: HashMap<String, (Entry, bool)>,
+    inst: Option<Rc<InstInfo>>,
+    inst_key: usize,
+}
+
+impl Ctx {
+    fn prefix(&self) -> usize {
+        self.inst.as_ref().map(|i| i.total).unwrap_or(0)
+    }
+}
+
+struct InstDefInfo {
+    ctx: usize,
+    params: Vec<String>,
+    inst: ast::Instance,
+    /// Instance ctx created on first use.
+    created: Option<usize>,
+    let_scope: Option<usize>,
+}
+
+#[derive(Clone)]
+enum SK {
+    Val,
+    Op(usize),
+    LetDef(usize),
+    Hidden,
+    /// LET-level `B == INSTANCE M`: occupies a (dummy) slot; used via `B!Op`.
+    Inst(usize),
+}
+
+#[derive(Clone)]
+struct ScopeEnt {
+    name: String,
+    kind: SK,
+}
+
+/// Configuration-derived inputs to compilation.
+#[derive(Default, Clone)]
+pub struct Overrides {
+    /// Constant (or definition) name -> value.
+    pub values: HashMap<String, Value>,
+    /// `lhs <- rhs` substitutions in the root namespace.
+    pub subst: HashMap<String, String>,
+    /// `[Mod] lhs <- rhs` substitutions.
+    pub mod_subst: HashMap<(String, String), String>,
+}
+
+impl std::fmt::Debug for Spec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Spec({})", self.root_module)
+    }
+}
+
+pub struct Spec {
+    pub module_names: Vec<String>,
+    pub root_module: String,
+    pub vars: Vec<crate::value::IStr>,
+    pub consts: Vec<String>,
+    pub ops: Vec<OpInfo>,
+    /// Root-namespace operator ids by name (for cfg lookups).
+    pub root_ops: HashMap<String, OpId>,
+    pub root_values: HashMap<String, Value>,
+    pub assumes: Vec<(IrRef, Option<String>)>,
+}
+
+impl Spec {
+    pub fn var_index(&self, name: &str) -> Option<usize> {
+        self.vars.iter().position(|v| v.as_str() == name)
+    }
+}
+
+pub struct Compiler<'a> {
+    ms: &'a ModuleSet,
+    ov: Overrides,
+    ctxs: Vec<Ctx>,
+    ctx_cache: HashMap<(String, usize), usize>,
+    inst_defs: Vec<InstDefInfo>,
+    next_inst_key: usize,
+    ops: Vec<OpInfo>,
+    op_src: Vec<(Rc<ast::OpDef>, usize)>,
+    work: Vec<OpId>,
+    vars: Vec<crate::value::IStr>,
+    consts: Vec<String>,
+    module_names: Vec<String>,
+    root_ctx: usize,
+    inline_depth: usize,
+    /// Nested module name -> (enclosing ctx inst_key -> enclosing namespace
+    /// at the point where the nested module appears).
+    nested_outer: HashMap<String, HashMap<usize, HashMap<String, (Entry, bool)>>>,
+    /// Name of the operator whose body is being compiled (for cyclic
+    /// redefinitions `Init <- ReDefInit` where ReDefInit refers to Init).
+    current_op: Option<String>,
+}
+
+fn err<T>(msg: impl Into<String>, module: &str, span: Span) -> CResult<T> {
+    Err(CompileError { msg: msg.into(), module: module.to_string(), span })
+}
+
+impl<'a> Compiler<'a> {
+    pub fn new(ms: &'a ModuleSet, ov: Overrides) -> Self {
+        Compiler {
+            ms,
+            ov,
+            ctxs: vec![],
+            ctx_cache: HashMap::new(),
+            inst_defs: vec![],
+            next_inst_key: 1,
+            ops: vec![],
+            op_src: vec![],
+            work: vec![],
+            // TLC orders state variables like SANY's getVariableDecls() (a
+            // reversed java.util.Hashtable enumeration); this order determines
+            // state printing and fingerprints.
+            vars: tla_front::java_variable_order(ms).iter().map(|v| intern(v)).collect(),
+            consts: vec![],
+            module_names: vec![],
+            root_ctx: 0,
+            inline_depth: 0,
+            nested_outer: HashMap::new(),
+            current_op: None,
+        }
+    }
+
+    fn mod_idx(&mut self, name: &str) -> u32 {
+        if let Some(i) = self.module_names.iter().position(|m| m == name) {
+            return i as u32;
+        }
+        self.module_names.push(name.to_string());
+        (self.module_names.len() - 1) as u32
+    }
+
+    /// Get or build the context for `module` under instance `inst`.
+    fn ctx_for(&mut self, module: &str, inst: Option<Rc<InstInfo>>, inst_key: usize) -> CResult<usize> {
+        if let Some(&c) = self.ctx_cache.get(&(module.to_string(), inst_key)) {
+            return Ok(c);
+        }
+        let m = match self.ms.get(module) {
+            Some(m) => m.clone(),
+            None => return err(format!("Cannot find source file for module {}", module), module, Span::default()),
+        };
+        let mod_idx = self.mod_idx(module);
+        let id = self.ctxs.len();
+        self.ctxs.push(Ctx { module: m.clone(), mod_idx, ns: HashMap::new(), inst: inst.clone(), inst_key });
+        self.ctx_cache.insert((module.to_string(), inst_key), id);
+        let mut ns: HashMap<String, (Entry, bool)> = HashMap::new();
+        // A nested module sees the enclosing module's symbols defined before it.
+        let outer_key = match &inst {
+            Some(info) => self.ctxs[info.parent].inst_key,
+            None => inst_key,
+        };
+        if let Some(by_key) = self.nested_outer.get(module) {
+            if let Some(outer) = by_key.get(&outer_key).or_else(|| by_key.get(&0)) {
+                for (k, (e, _)) in outer {
+                    ns.insert(k.clone(), (e.clone(), true));
+                }
+            }
+        }
+        for e in &m.extends {
+            let c = self.ctx_for(e, inst.clone(), inst_key)?;
+            for (k, (v, local)) in self.ctxs[c].ns.iter() {
+                if !local {
+                    ns.insert(k.clone(), (v.clone(), false));
+                }
+            }
+        }
+        let is_std = tla_front::is_standard_module(module);
+        for u in &m.units {
+            match u {
+                Unit::Variables(vs) => {
+                    for (v, _) in vs {
+                        if inst.is_none() {
+                            let iv = intern(v);
+                            let idx = match self.vars.iter().position(|x| *x == iv) {
+                                Some(i) => i,
+                                None => {
+                                    self.vars.push(iv);
+                                    self.vars.len() - 1
+                                }
+                            };
+                            ns.insert(v.clone(), (Entry::Var(idx), false));
+                        } else {
+                            ns.insert(v.clone(), (Entry::Subst, false));
+                        }
+                    }
+                }
+                Unit::Constants(cs) => {
+                    for c in cs {
+                        if inst.is_none() {
+                            let idx = match self.consts.iter().position(|x| *x == c.name) {
+                                Some(i) => i,
+                                None => {
+                                    self.consts.push(c.name.clone());
+                                    self.consts.len() - 1
+                                }
+                            };
+                            ns.insert(c.name.clone(), (Entry::Const(idx), false));
+                        } else {
+                            ns.insert(c.name.clone(), (Entry::Subst, false));
+                        }
+                    }
+                }
+                Unit::Def(d) => {
+                    let entry = match &d.kind {
+                        DefKind::Inst { params, inst: i } => {
+                            self.inst_defs.push(InstDefInfo {
+                                ctx: id,
+                                params: params.iter().map(|p| p.name().to_string()).collect(),
+                                inst: i.clone(),
+                                created: None,
+                                let_scope: None,
+                            });
+                            Entry::InstDef(self.inst_defs.len() - 1)
+                        }
+                        _ => {
+                            if let Some(b) = if is_std { override_for(module, &d.name) } else { None } {
+                                Entry::Bi(b)
+                            } else {
+                                let op = self.new_op(d.clone(), id, inst.as_ref().map(|i| i.total).unwrap_or(0));
+                                Entry::Op(op)
+                            }
+                        }
+                    };
+                    ns.insert(d.name.clone(), (entry, d.local));
+                }
+                Unit::Instance(i) => {
+                    let c = self.make_instance(id, &ns_snapshot(&ns), i, vec![], inst.as_ref().map(|x| x.total).unwrap_or(0), None)?;
+                    let entries: Vec<(String, Entry)> = self.ctxs[c]
+                        .ns
+                        .iter()
+                        .filter(|(_, (_, l))| !l)
+                        .filter(|(_, (e, _))| !matches!(e, Entry::Subst))
+                        .map(|(k, (e, _))| (k.clone(), e.clone()))
+                        .collect();
+                    for (k, e) in entries {
+                        ns.insert(k, (e, i.local));
+                    }
+                }
+                Unit::Recursive(_) | Unit::Assume(..) | Unit::Theorem(..) | Unit::TheoremFull(_) | Unit::UseOrHide(_) | Unit::Separator => {}
+                Unit::Module(inner) => {
+                    self.nested_outer.entry(inner.name.clone()).or_default().insert(inst_key, ns.clone());
+                }
+            }
+        }
+        // Apply configuration overrides in the root instance.
+        if inst_key == 0 {
+            for (k, v) in &self.ov.values {
+                if let Some((e, _)) = ns.get(k) {
+                    if matches!(e, Entry::Op(_) | Entry::Bi(_)) {
+                        ns.insert(k.clone(), (Entry::Lit(v.clone()), false));
+                    }
+                }
+            }
+        }
+        self.ctxs[id].ns = ns;
+        Ok(id)
+    }
+
+    fn new_op(&mut self, d: Rc<ast::OpDef>, ctx: usize, prefix: usize) -> OpId {
+        let own = d.arity();
+        let module = self.ctxs[ctx].mod_idx;
+        self.ops.push(OpInfo {
+            name: d.name.clone(),
+            nargs: prefix + own,
+            own_params: own,
+            body: None,
+            fcn: None,
+            module,
+            span: d.span,
+            primed: true,
+            constant: false,
+            cached: std::sync::OnceLock::new(),
+        });
+        self.op_src.push((d, ctx));
+        let id = self.ops.len() - 1;
+        if !self.is_inline_ctx(ctx) {
+            self.work.push(id);
+        }
+        id
+    }
+
+    fn is_inline_ctx(&self, ctx: usize) -> bool {
+        self.ctxs[ctx].inst.as_ref().map(|i| i.let_scope.is_some()).unwrap_or(false)
+    }
+
+    /// Expand a call to an operator of a LET-level instance inline.
+    fn inline_call(
+        &mut self,
+        ctx: usize,
+        scope: &mut Vec<ScopeEnt>,
+        id: OpId,
+        args: &[ast::Expr],
+        sp: Span,
+    ) -> CResult<IrRef> {
+        self.inline_depth += 1;
+        if self.inline_depth > 64 {
+            self.inline_depth = 0;
+            return err("Recursive operator in a LET-level INSTANCE is not supported", &self.mname(ctx), sp);
+        }
+        let (d, octx) = self.op_src[id].clone();
+        let r = (|| -> CResult<IrRef> {
+            match &d.kind {
+                DefKind::Op { params, body } => {
+                    let mut defs = vec![];
+                    for a in args {
+                        let ir = self.expr(ctx, scope, a)?;
+                        defs.push(LetDef { name: String::new(), arity: 0, body: ir, fcn: None });
+                    }
+                    let base = scope.len();
+                    for p in params {
+                        scope.push(ScopeEnt { name: p.name().to_string(), kind: SK::LetDef(0) });
+                    }
+                    let b = self.expr(octx, scope, body);
+                    scope.truncate(base);
+                    let b = b?;
+                    if defs.is_empty() {
+                        return Ok(b);
+                    }
+                    Ok(self.mk(ctx, IrKind::Let(Arc::new(defs), b), sp))
+                }
+                _ => err("Function definitions in a LET-level INSTANCE are not supported", &self.mname(ctx), sp),
+            }
+        })();
+        self.inline_depth -= 1;
+        r
+    }
+
+    fn make_instance(
+        &mut self,
+        parent: usize,
+        _parent_ns: &HashMap<String, ()>,
+        i: &ast::Instance,
+        own_params: Vec<String>,
+        parent_total: usize,
+        let_scope: Option<usize>,
+    ) -> CResult<usize> {
+        let subst: HashMap<String, ast::Expr> = i.subst.iter().cloned().collect();
+        let info = Rc::new(InstInfo { parent, total: parent_total + own_params.len(), own_params, subst, let_scope });
+        let key = self.next_inst_key;
+        self.next_inst_key += 1;
+        self.ctx_for(&i.module, Some(info), key)
+    }
+
+    // ------------------------------------------------------------ driver
+
+    fn ensure_root(&mut self) -> CResult<()> {
+        if self.ctxs.is_empty() {
+            let root = self.ms.root.clone();
+            self.root_ctx = self.ctx_for(&root, None, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Compile everything (assumptions and all referenced operators).
+    pub fn compile(self) -> CResult<Spec> {
+        self.finish()
+    }
+
+    pub fn finish(mut self) -> CResult<Spec> {
+        self.ensure_root()?;
+        let root = self.ms.root.clone();
+        // Assumptions (root module and extended modules).
+        let mut assumes = vec![];
+        let order = self.assume_modules(&root);
+        for mname in order {
+            let c = self.ctx_for(&mname, None, 0)?;
+            let m = self.ctxs[c].module.clone();
+            for u in &m.units {
+                if let Unit::Assume(name, e) = u {
+                    let mut scope = vec![];
+                    let ir = self.expr(c, &mut scope, e)?;
+                    assumes.push((ir, name.clone()));
+                }
+            }
+        }
+        self.drain()?;
+        let mut root_ops = HashMap::new();
+        let mut root_values = HashMap::new();
+        for (k, (e, _)) in self.ctxs[self.root_ctx].ns.clone() {
+            match e {
+                Entry::Op(id) => {
+                    root_ops.insert(k, id);
+                }
+                Entry::Lit(v) => {
+                    root_values.insert(k, v);
+                }
+                _ => {}
+            }
+        }
+        let mut spec = Spec {
+            module_names: self.module_names,
+            root_module: root,
+            vars: self.vars,
+            consts: self.consts,
+            ops: self.ops,
+            root_ops,
+            root_values,
+            assumes,
+        };
+        mark_primed_all(&mut spec);
+        Ok(spec)
+    }
+
+    fn assume_modules(&self, root: &str) -> Vec<String> {
+        // Extended modules first (depth first), then root.
+        fn go(ms: &ModuleSet, n: &str, out: &mut Vec<String>) {
+            if out.iter().any(|x| x == n) {
+                return;
+            }
+            if let Some(m) = ms.get(n) {
+                for e in &m.extends {
+                    go(ms, e, out);
+                }
+            }
+            out.push(n.to_string());
+        }
+        let mut out = vec![];
+        go(self.ms, root, &mut out);
+        out
+    }
+
+    /// Compile an expression given as a name of a root-level operator or a
+    /// standalone expression (used for cfg INIT/NEXT/INVARIANT/...).
+    pub fn compile_all_ops(&mut self) -> CResult<()> {
+        self.drain()
+    }
+
+    fn drain(&mut self) -> CResult<()> {
+        while let Some(id) = self.work.pop() {
+            if self.ops[id].body.is_some() || self.ops[id].fcn.is_some() {
+                continue;
+            }
+            let (d, ctx) = self.op_src[id].clone();
+            self.current_op = Some(d.name.clone());
+            let prefix = self.ctxs[ctx].prefix();
+            let mut scope: Vec<ScopeEnt> = (0..prefix).map(|_| ScopeEnt { name: String::new(), kind: SK::Hidden }).collect();
+            match &d.kind {
+                DefKind::Op { params, body } => {
+                    for p in params {
+                        scope.push(ScopeEnt {
+                            name: p.name().to_string(),
+                            kind: if p.arity() > 0 { SK::Op(p.arity()) } else { SK::Val },
+                        });
+                    }
+                    let ir = self.expr(ctx, &mut scope, body)?;
+                    self.ops[id].body = Some(ir);
+                }
+                DefKind::Fun { bounds, body } => {
+                    let bs = self.bounds(ctx, &mut scope, bounds)?;
+                    let ir = self.expr(ctx, &mut scope, body)?;
+                    let n: usize = bs.iter().map(|b| b.slots()).sum();
+                    scope.truncate(scope.len() - n);
+                    let mname = self.module_names[self.ctxs[ctx].mod_idx as usize].clone();
+                    self.ops[id].fcn = Some((bs, ir));
+                    self.ops[id].body = Some(Ir::new(IrKind::RecFcn(id), d.span, self.ctxs[ctx].mod_idx));
+                    let _ = mname;
+                }
+                DefKind::Inst { .. } => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------- expressions
+
+    fn mname(&self, ctx: usize) -> String {
+        self.module_names[self.ctxs[ctx].mod_idx as usize].clone()
+    }
+
+    fn mk(&self, ctx: usize, kind: IrKind, span: Span) -> IrRef {
+        Ir::new(kind, span, self.ctxs[ctx].mod_idx)
+    }
+
+    fn lookup_scope(scope: &[ScopeEnt], name: &str) -> Option<(usize, SK)> {
+        for (i, e) in scope.iter().enumerate().rev() {
+            if e.name == name {
+                return Some((scope.len() - 1 - i, e.kind.clone()));
+            }
+        }
+        None
+    }
+
+    fn bounds(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, bs: &[ast::Bound]) -> CResult<Vec<BoundIr>> {
+        // Bound sets are evaluated outside the scope of the bound variables, but
+        // later bounds may not reference earlier bound variables either in TLA+.
+        // We compile each set with the scope as it is at that point (variables of
+        // earlier bounds are pushed), which matches evaluation order.
+        let mut out = vec![];
+        for b in bs {
+            let set = match &b.set {
+                Some(s) => self.expr(ctx, scope, s)?,
+                None => {
+                    return err(
+                        "TLC cannot handle an unbounded quantifier here.",
+                        &self.mname(ctx),
+                        Span::default(),
+                    )
+                }
+            };
+            match &b.pat {
+                ast::BoundPat::Names(ns) => {
+                    for n in ns {
+                        scope.push(ScopeEnt { name: n.clone(), kind: SK::Val });
+                    }
+                    out.push(BoundIr::Names(ns.len(), set));
+                }
+                ast::BoundPat::Tuple(ns) => {
+                    for n in ns {
+                        scope.push(ScopeEnt { name: n.clone(), kind: SK::Val });
+                    }
+                    out.push(BoundIr::Tuple(ns.len(), set));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn pop(scope: &mut Vec<ScopeEnt>, bs: &[BoundIr]) {
+        let n: usize = bs.iter().map(|b| b.slots()).sum();
+        scope.truncate(scope.len() - n);
+    }
+
+    fn exprs(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, es: &[ast::Expr]) -> CResult<Vec<IrRef>> {
+        es.iter().map(|e| self.expr(ctx, scope, e)).collect()
+    }
+
+    fn expr(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, e: &ast::Expr) -> CResult<IrRef> {
+        let sp = e.span;
+        let k = match &e.kind {
+            ExprKind::Num(n) => match n.parse::<i32>() {
+                Ok(i) => IrKind::Lit(Value::Int(i)),
+                Err(_) => return err(format!("Integer overflow: {}", n), &self.mname(ctx), sp),
+            },
+            ExprKind::Decimal(a, b) => {
+                return err(format!("TLC does not support real numbers: {}.{}", a, b), &self.mname(ctx), sp)
+            }
+            ExprKind::Str(s) => IrKind::Lit(Value::str(s)),
+            ExprKind::Bool(b) => IrKind::Lit(Value::Bool(*b)),
+            ExprKind::OpApp { path, name, args } => return self.op_app(ctx, scope, path, name, args, sp),
+            ExprKind::Op { name, args } => return self.builtin_op(ctx, scope, name, args, sp),
+            ExprKind::And(v) => IrKind::And(self.exprs(ctx, scope, v)?),
+            ExprKind::Or(v) => IrKind::Or(self.exprs(ctx, scope, v)?),
+            ExprKind::Not(a) => IrKind::Not(self.expr(ctx, scope, a)?),
+            ExprKind::Implies(a, b) => IrKind::Implies(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::Equiv(a, b) => IrKind::Equiv(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::If(c, a, b) => {
+                IrKind::If(self.expr(ctx, scope, c)?, self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?)
+            }
+            ExprKind::Case(arms, other) => {
+                let mut v = vec![];
+                for (c, r) in arms {
+                    v.push((self.expr(ctx, scope, c)?, self.expr(ctx, scope, r)?));
+                }
+                let o = match other {
+                    Some(o) => Some(self.expr(ctx, scope, o)?),
+                    None => None,
+                };
+                IrKind::Case(v, o)
+            }
+            ExprKind::Let(defs, body) => {
+                let base = scope.len();
+                // All LET definitions are in scope of each other (later ones
+                // after earlier ones; RECURSIVE permits forward references).
+                for d in defs {
+                    scope.push(ScopeEnt { name: d.name.clone(), kind: SK::LetDef(d.arity()) });
+                }
+                let mut lets = vec![];
+                for d in defs.iter() {
+                    match &d.kind {
+                        DefKind::Op { params, body } => {
+                            for p in params {
+                                scope.push(ScopeEnt {
+                                    name: p.name().to_string(),
+                                    kind: if p.arity() > 0 { SK::Op(p.arity()) } else { SK::Val },
+                                });
+                            }
+                            let ir = self.expr(ctx, scope, body)?;
+                            scope.truncate(scope.len() - params.len());
+                            lets.push(LetDef { name: d.name.clone(), arity: params.len(), body: ir, fcn: None });
+                        }
+                        DefKind::Fun { bounds, body } => {
+                            let bs = self.bounds(ctx, scope, bounds)?;
+                            let ir = self.expr(ctx, scope, body)?;
+                            Self::pop(scope, &bs);
+                            let placeholder = self.mk(ctx, IrKind::Lit(Value::Bool(false)), d.span);
+                            lets.push(LetDef { name: d.name.clone(), arity: 0, body: placeholder, fcn: Some((bs, ir)) });
+                        }
+                        DefKind::Inst { params, inst } => {
+                            self.inst_defs.push(InstDefInfo {
+                                ctx,
+                                params: params.iter().map(|p| p.name().to_string()).collect(),
+                                inst: inst.clone(),
+                                created: None,
+                                let_scope: Some(base + defs.len()),
+                            });
+                            let idx = self.inst_defs.len() - 1;
+                            let pos = base + lets.len();
+                            scope[pos].kind = SK::Inst(idx);
+                            let placeholder = self.mk(ctx, IrKind::Lit(Value::Bool(false)), d.span);
+                            lets.push(LetDef { name: d.name.clone(), arity: 0, body: placeholder, fcn: None });
+                        }
+                    }
+                }
+                let b = self.expr(ctx, scope, body)?;
+                scope.truncate(base);
+                IrKind::Let(Arc::new(lets), b)
+            }
+            ExprKind::Forall(bs, body) | ExprKind::Exists(bs, body) => {
+                let is_all = matches!(e.kind, ExprKind::Forall(..));
+                if bs.iter().any(|b| b.set.is_none()) {
+                    return err(
+                        "TLC encountered an unbounded quantifier, which it cannot evaluate.",
+                        &self.mname(ctx),
+                        sp,
+                    );
+                }
+                let b = self.bounds(ctx, scope, bs)?;
+                let body = self.expr(ctx, scope, body)?;
+                Self::pop(scope, &b);
+                if is_all {
+                    IrKind::Forall(b, body)
+                } else {
+                    IrKind::Exists(b, body)
+                }
+            }
+            ExprKind::TemporalForall(ids, body) | ExprKind::TemporalExists(ids, body) => {
+                for n in ids {
+                    scope.push(ScopeEnt { name: n.clone(), kind: SK::Val });
+                }
+                let b = self.expr(ctx, scope, body)?;
+                scope.truncate(scope.len() - ids.len());
+                if matches!(e.kind, ExprKind::TemporalForall(..)) {
+                    IrKind::TemporalForall(ids.len(), b)
+                } else {
+                    IrKind::TemporalExists(ids.len(), b)
+                }
+            }
+            ExprKind::Choose(b, body) => {
+                if b.set.is_none() {
+                    for n in b.names() {
+                        scope.push(ScopeEnt { name: n, kind: SK::Val });
+                    }
+                    let body = self.expr(ctx, scope, body)?;
+                    scope.truncate(scope.len() - b.names().len());
+                    IrKind::ChooseUnbounded(body)
+                } else {
+                    let mut bs = self.bounds(ctx, scope, std::slice::from_ref(b))?;
+                    let body = self.expr(ctx, scope, body)?;
+                    Self::pop(scope, &bs);
+                    IrKind::Choose(bs.pop().unwrap(), body)
+                }
+            }
+            ExprKind::SetEnum(v) => IrKind::SetEnum(self.exprs(ctx, scope, v)?),
+            ExprKind::SetFilter(b, p) => {
+                let mut bs = self.bounds(ctx, scope, std::slice::from_ref(b))?;
+                let p = self.expr(ctx, scope, p)?;
+                Self::pop(scope, &bs);
+                IrKind::SetFilter(bs.pop().unwrap(), p)
+            }
+            ExprKind::SetMap(body, bs) => {
+                let b = self.bounds(ctx, scope, bs)?;
+                let body = self.expr(ctx, scope, body)?;
+                Self::pop(scope, &b);
+                IrKind::SetMap(body, b)
+            }
+            ExprKind::Tuple(v) => IrKind::Tuple(self.exprs(ctx, scope, v)?),
+            ExprKind::FunDef(bs, body) => {
+                let b = self.bounds(ctx, scope, bs)?;
+                let body = self.expr(ctx, scope, body)?;
+                Self::pop(scope, &b);
+                IrKind::FunDef(b, body)
+            }
+            ExprKind::FunSet(a, b) => IrKind::FunSet(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::FunApp(f, args) => {
+                let f = self.expr(ctx, scope, f)?;
+                let arg = if args.len() == 1 {
+                    self.expr(ctx, scope, &args[0])?
+                } else {
+                    let v = self.exprs(ctx, scope, args)?;
+                    self.mk(ctx, IrKind::Tuple(v), sp)
+                };
+                IrKind::FunApp(f, arg)
+            }
+            ExprKind::Record(fs) => {
+                let names = fs.iter().map(|(n, _)| intern(n)).collect();
+                let vals = fs.iter().map(|(_, v)| self.expr(ctx, scope, v)).collect::<CResult<_>>()?;
+                IrKind::Record(names, vals)
+            }
+            ExprKind::RecordSet(fs) => {
+                let names = fs.iter().map(|(n, _)| intern(n)).collect();
+                let vals = fs.iter().map(|(_, v)| self.expr(ctx, scope, v)).collect::<CResult<_>>()?;
+                IrKind::RecordSet(names, vals)
+            }
+            ExprKind::Field(r, f) => {
+                let r = self.expr(ctx, scope, r)?;
+                let lit = self.mk(ctx, IrKind::Lit(Value::str(f)), sp);
+                IrKind::FunApp(r, lit)
+            }
+            ExprKind::Except(f, upds) => {
+                let f = self.expr(ctx, scope, f)?;
+                let mut out = vec![];
+                for (path, v) in upds {
+                    let mut p = vec![];
+                    for el in path {
+                        match el {
+                            ast::ExceptPathElem::Field(n) => p.push(PathElem::Field(Value::str(n))),
+                            ast::ExceptPathElem::Index(ix) => {
+                                let ir = if ix.len() == 1 {
+                                    self.expr(ctx, scope, &ix[0])?
+                                } else {
+                                    let v = self.exprs(ctx, scope, ix)?;
+                                    self.mk(ctx, IrKind::Tuple(v), sp)
+                                };
+                                p.push(PathElem::Index(ir));
+                            }
+                        }
+                    }
+                    scope.push(ScopeEnt { name: "@".into(), kind: SK::Val });
+                    let v = self.expr(ctx, scope, v)?;
+                    scope.pop();
+                    out.push((p, v));
+                }
+                IrKind::Except(f, out)
+            }
+            ExprKind::At => match Self::lookup_scope(scope, "@") {
+                Some((k, _)) => IrKind::Local(k),
+                None => return err("@ used outside of EXCEPT", &self.mname(ctx), sp),
+            },
+            ExprKind::Times(v) => IrKind::Times(self.exprs(ctx, scope, v)?),
+            ExprKind::Prime(a) => {
+                let a = self.expr(ctx, scope, a)?;
+                match &a.kind {
+                    IrKind::Var(i) => IrKind::PrimedVar(*i),
+                    _ => IrKind::Prime(a),
+                }
+            }
+            ExprKind::Unchanged(a) => IrKind::Unchanged(self.expr(ctx, scope, a)?),
+            ExprKind::Enabled(a) => IrKind::Enabled(self.expr(ctx, scope, a)?),
+            ExprKind::BoxAction(a, v) => IrKind::BoxAction(self.expr(ctx, scope, a)?, self.expr(ctx, scope, v)?),
+            ExprKind::AngleAction(a, v) => {
+                IrKind::AngleAction(self.expr(ctx, scope, a)?, self.expr(ctx, scope, v)?)
+            }
+            ExprKind::Always(a) => IrKind::Always(self.expr(ctx, scope, a)?),
+            ExprKind::Eventually(a) => IrKind::Eventually(self.expr(ctx, scope, a)?),
+            ExprKind::LeadsTo(a, b) => IrKind::LeadsTo(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::WF(v, a) => IrKind::WF(self.expr(ctx, scope, v)?, self.expr(ctx, scope, a)?),
+            ExprKind::SF(v, a) => IrKind::SF(self.expr(ctx, scope, v)?, self.expr(ctx, scope, a)?),
+            ExprKind::Cdot(a, b) => IrKind::Cdot(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::WhilePlus(..) => {
+                return err("TLC cannot handle the -+-> operator.", &self.mname(ctx), sp)
+            }
+            ExprKind::Lambda(ps, body) => {
+                for p in ps {
+                    scope.push(ScopeEnt { name: p.clone(), kind: SK::Val });
+                }
+                let b = self.expr(ctx, scope, body)?;
+                scope.truncate(scope.len() - ps.len());
+                IrKind::Lambda(ps.len(), b)
+            }
+            ExprKind::Label(_, body) => return self.expr(ctx, scope, body),
+        };
+        Ok(self.mk(ctx, k, sp))
+    }
+
+    fn builtin_op(
+        &mut self,
+        ctx: usize,
+        scope: &mut Vec<ScopeEnt>,
+        name: &str,
+        args: &[ast::Expr],
+        sp: Span,
+    ) -> CResult<IrRef> {
+        let two = |c: &mut Self, scope: &mut Vec<ScopeEnt>| -> CResult<(IrRef, IrRef)> {
+            Ok((c.expr(ctx, scope, &args[0])?, c.expr(ctx, scope, &args[1])?))
+        };
+        let k = match (name, args.len()) {
+            ("\\in", 2) => {
+                let (a, b) = two(self, scope)?;
+                IrKind::In(a, b)
+            }
+            ("\\notin", 2) => {
+                let (a, b) = two(self, scope)?;
+                IrKind::NotIn(a, b)
+            }
+            ("=", 2) => {
+                let (a, b) = two(self, scope)?;
+                IrKind::Eq(a, b)
+            }
+            ("/=", 2) => {
+                let (a, b) = two(self, scope)?;
+                IrKind::Neq(a, b)
+            }
+            ("\\union", 2) => IrKind::Builtin(Bi::Cup, self.exprs(ctx, scope, args)?),
+            ("\\intersect", 2) => IrKind::Builtin(Bi::Cap, self.exprs(ctx, scope, args)?),
+            ("\\", 2) => IrKind::Builtin(Bi::SetMinus, self.exprs(ctx, scope, args)?),
+            ("\\subseteq", 2) => IrKind::Builtin(Bi::Subseteq, self.exprs(ctx, scope, args)?),
+            ("SUBSET", 1) => IrKind::Builtin(Bi::Subset, self.exprs(ctx, scope, args)?),
+            ("UNION", 1) => IrKind::Builtin(Bi::Union, self.exprs(ctx, scope, args)?),
+            ("DOMAIN", 1) => IrKind::Builtin(Bi::Domain, self.exprs(ctx, scope, args)?),
+            _ => return self.op_app(ctx, scope, &[], name, args, sp),
+        };
+        Ok(self.mk(ctx, k, sp))
+    }
+
+    /// Arguments for a call into an op of `target_ctx` from `ctx`: the current
+    /// instance-parameter prefix is passed through.
+    fn prefix_args(&self, ctx: usize, scope: &[ScopeEnt], n: usize, sp: Span) -> Vec<IrRef> {
+        let _ = ctx;
+        (0..n).map(|i| Ir::new(IrKind::Local(scope.len() - 1 - i), sp, self.ctxs[ctx].mod_idx)).collect()
+    }
+
+    fn arg(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, a: &ast::Expr) -> CResult<IrRef> {
+        // Operator arguments (bare operator names) become operator values.
+        if let ExprKind::OpApp { path, name, args } = &a.kind {
+            if args.is_empty() && path.is_empty() {
+                if let Some((k, SK::Op(_))) = Self::lookup_scope(scope, name) {
+                    return Ok(self.mk(ctx, IrKind::LocalOpRef(k), a.span));
+                }
+                if let Some((k, SK::LetDef(n))) = Self::lookup_scope(scope, name) {
+                    if n > 0 {
+                        return Ok(self.mk(ctx, IrKind::LocalOpRef(k), a.span));
+                    }
+                }
+            }
+        }
+        self.expr(ctx, scope, a)
+    }
+
+    fn op_app(
+        &mut self,
+        ctx: usize,
+        scope: &mut Vec<ScopeEnt>,
+        path: &[(String, Vec<ast::Expr>)],
+        name: &str,
+        args: &[ast::Expr],
+        sp: Span,
+    ) -> CResult<IrRef> {
+        // Resolve instance path.
+        let mut cur = ctx;
+        let mut inst_args: Vec<IrRef> = vec![];
+        let mut via_path = false;
+        if !path.is_empty() {
+            via_path = true;
+            inst_args = self.prefix_args(ctx, scope, self.ctxs[ctx].prefix(), sp);
+            let mut ctx_now = ctx;
+            for (i_path, (pname, pargs)) in path.iter().enumerate() {
+                let mut entry = self.ctxs[ctx_now].ns.get(pname).map(|x| x.0.clone());
+                if i_path == 0 {
+                    if let Some((_, SK::Inst(idx))) = Self::lookup_scope(scope, pname) {
+                        entry = Some(Entry::InstDef(idx));
+                    }
+                }
+                match entry {
+                    Some(Entry::InstDef(i)) => {
+                        let c = self.instance_ctx(i)?;
+                        for a in pargs {
+                            inst_args.push(self.expr(ctx, scope, a)?);
+                        }
+                        ctx_now = c;
+                    }
+                    _ => {
+                        return err(
+                            format!("Unknown instance or operator {} in {}!{}", pname, pname, name),
+                            &self.mname(ctx),
+                            sp,
+                        )
+                    }
+                }
+            }
+            cur = ctx_now;
+        }
+        if !via_path {
+            if let Some((k, kind)) = Self::lookup_scope(scope, name) {
+                let kd = match kind {
+                    SK::Inst(_) => {
+                        return err(format!("Instance {} used as an expression", name), &self.mname(ctx), sp);
+                    }
+                    SK::Val | SK::Hidden => {
+                        if !args.is_empty() {
+                            // Function-valued parameter applied with () is an error in TLA+.
+                            return err(format!("{} is not an operator", name), &self.mname(ctx), sp);
+                        }
+                        IrKind::Local(k)
+                    }
+                    SK::Op(_) => IrKind::CallLocal(k, self.args_ir(ctx, scope, args)?),
+                    SK::LetDef(n) => {
+                        if n == 0 {
+                            IrKind::Local(k)
+                        } else if args.is_empty() {
+                            IrKind::LocalOpRef(k)
+                        } else {
+                            IrKind::CallLocal(k, self.args_ir(ctx, scope, args)?)
+                        }
+                    }
+                };
+                return Ok(self.mk(ctx, kd, sp));
+            }
+        }
+        // Configuration substitution in the root namespace.
+        if !via_path && self.ctxs[ctx].inst_key == 0 {
+            if let Some(rhs) = self.ov.subst.get(name).cloned() {
+                // Inside the replacing operator itself, the name refers to the
+                // original definition (SpecProcessor.allowCyclicRedefinitions).
+                if rhs != name && self.current_op.as_deref() != Some(rhs.as_str()) {
+                    let mod_name = self.ctxs[ctx].module.name.clone();
+                    let _ = mod_name;
+                    return self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
+                }
+            }
+            // `[M] name <- rhs` replaces the definition of `name` in module M,
+            // i.e. every reference that resolves to M's definition.
+            let defined_in = self.defining_module(ctx, name);
+            let key = (defined_in.unwrap_or_else(|| self.ctxs[ctx].module.name.clone()), name.to_string());
+            if let Some(rhs) = self.ov.mod_subst.get(&key).cloned().filter(|r| self.current_op.as_deref() != Some(r.as_str())) {
+                return self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
+            }
+        }
+        let entry = self.ctxs[cur].ns.get(name).map(|x| x.0.clone());
+        let entry = match entry {
+            Some(e) => e,
+            None if name == "BOOLEAN" && args.is_empty() => Entry::Bi(Bi::Boolean),
+            None if name == "STRING" && args.is_empty() => Entry::Bi(Bi::StringSet),
+            None => {
+                return err(format!("Unknown operator: `{}'.", name), &self.mname(ctx), sp);
+            }
+        };
+        let kind = match entry {
+            Entry::Var(i) => IrKind::Var(i),
+            Entry::Const(i) => {
+                let cname = &self.consts_name(i);
+                match self.ov.values.get(cname.as_str()) {
+                    Some(v) => IrKind::Lit(v.clone()),
+                    None => {
+                        return err(
+                            format!("The constant parameter {} is not assigned a value by the configuration file.", cname),
+                            &self.mname(ctx),
+                            sp,
+                        )
+                    }
+                }
+            }
+            Entry::Lit(v) => IrKind::Lit(v),
+            Entry::Bi(b) => {
+                let b = if b == Bi::TLCEval && self.ctxs[ctx].inst.is_some() { Bi::TLCEvalCtx } else { b };
+                if args.is_empty() && b.arity() > 0 {
+                    IrKind::BuiltinRef(b)
+                } else {
+                    IrKind::Builtin(b, self.args_ir(ctx, scope, args)?)
+                }
+            }
+            Entry::Op(id) if self.is_inline_ctx(self.op_src[id].1) => {
+                return self.inline_call(ctx, scope, id, args, sp);
+            }
+            Entry::Op(id) => {
+                let own = self.ops[id].own_params;
+                let prefix = self.ops[id].nargs - own;
+                if args.is_empty() && own > 0 {
+                    if prefix > 0 {
+                        return err("Passing an instance operator as an argument is not supported yet", &self.mname(ctx), sp);
+                    }
+                    IrKind::OpRef(id)
+                } else {
+                    if args.len() != own {
+                        return err(
+                            format!(
+                                "The operator {} requires {} arguments, but is given {}.",
+                                name,
+                                own,
+                                args.len()
+                            ),
+                            &self.mname(ctx),
+                            sp,
+                        );
+                    }
+                    let mut all = if via_path {
+                        inst_args.clone()
+                    } else {
+                        self.prefix_args(ctx, scope, prefix, sp)
+                    };
+                    // When not via path, the prefix comes from the current ctx; for ops
+                    // in the same instance the prefix lengths match.
+                    all.extend(self.args_ir(ctx, scope, args)?);
+                    if self.ops[id].own_params == 0 && prefix == 0 && all.is_empty() {
+                        IrKind::Call(id, vec![])
+                    } else {
+                        IrKind::Call(id, all)
+                    }
+                }
+            }
+            Entry::InstDef(_) => {
+                return err(format!("Instance {} used as an expression", name), &self.mname(ctx), sp)
+            }
+            Entry::Subst => {
+                return self.subst_ref(cur, scope, name, args, sp);
+            }
+        };
+        Ok(self.mk(ctx, kind, sp))
+    }
+
+    /// Name of the module whose unit defines `name` as seen from `ctx`
+    /// (following EXTENDS), if any.
+    fn defining_module(&self, ctx: usize, name: &str) -> Option<String> {
+        fn go(ms: &ModuleSet, m: &str, name: &str, seen: &mut Vec<String>) -> Option<String> {
+            if seen.iter().any(|x| x == m) {
+                return None;
+            }
+            seen.push(m.to_string());
+            let md = ms.get(m)?;
+            for u in &md.units {
+                match u {
+                    Unit::Def(d) if d.name == name => return Some(m.to_string()),
+                    Unit::Constants(cs) if cs.iter().any(|c| c.name == name) => return Some(m.to_string()),
+                    _ => {}
+                }
+            }
+            for e in &md.extends {
+                if let Some(r) = go(ms, e, name, seen) {
+                    return Some(r);
+                }
+            }
+            None
+        }
+        go(self.ms, &self.ctxs[ctx].module.name, name, &mut vec![])
+    }
+
+    fn consts_name(&self, i: usize) -> String {
+        self.consts[i].clone()
+    }
+
+    fn args_ir(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, args: &[ast::Expr]) -> CResult<Vec<IrRef>> {
+        args.iter().map(|a| self.arg(ctx, scope, a)).collect()
+    }
+
+    /// Reference to a substituted constant/variable of an instantiated module.
+    fn subst_ref(
+        &mut self,
+        inst_ctx: usize,
+        scope: &mut Vec<ScopeEnt>,
+        name: &str,
+        args: &[ast::Expr],
+        sp: Span,
+    ) -> CResult<IrRef> {
+        let info = self.ctxs[inst_ctx].inst.clone().expect("subst outside instance");
+        let parent = info.parent;
+        let parent_prefix = self.ctxs[parent].prefix();
+        // Build the substitution scope: parent prefix (hidden), instance params
+        // (visible), everything else hidden.
+        let depth = scope.len();
+        let mut sscope: Vec<ScopeEnt> = Vec::with_capacity(depth);
+        for i in 0..depth {
+            if let Some(ls) = info.let_scope {
+                sscope.push(if i < ls { scope[i].clone() } else { ScopeEnt { name: String::new(), kind: SK::Hidden } });
+                continue;
+            }
+            if i >= parent_prefix && i < parent_prefix + info.own_params.len() {
+                sscope.push(ScopeEnt { name: info.own_params[i - parent_prefix].clone(), kind: SK::Val });
+            } else {
+                sscope.push(ScopeEnt { name: String::new(), kind: SK::Hidden });
+            }
+        }
+        // Compile argument expressions in the *current* scope and splice them in
+        // by binding them as LET-free locals is complex; we instead compile the
+        // substitution as an operator value applied to the arguments.
+        let sub = info.subst.get(name).cloned();
+        let ir = match sub {
+            Some(e) => {
+                if args.is_empty() {
+                    self.expr(parent, &mut sscope, &e)?
+                } else {
+                    // Operator substitution: `F <- G` or `F <- LAMBDA x : ...`.
+                    let f = self.arg(parent, &mut sscope, &e)?;
+                    let a = self.args_ir(inst_ctx, scope, args)?;
+                    return Ok(Ir::new(apply_op_value(f, a), sp, self.ctxs[inst_ctx].mod_idx));
+                }
+            }
+            None => {
+                // Implicit substitution: same name in the instantiating context.
+                if args.is_empty() {
+                    let fake = Rc::new(ast::ExprNode {
+                        kind: ExprKind::OpApp { path: vec![], name: name.to_string(), args: vec![] },
+                        span: sp,
+                    });
+                    self.expr(parent, &mut sscope, &fake)?
+                } else {
+                    let a: Vec<ast::Expr> = args.to_vec();
+                    let _ = a;
+                    let fake = Rc::new(ast::ExprNode {
+                        kind: ExprKind::OpApp { path: vec![], name: name.to_string(), args: vec![] },
+                        span: sp,
+                    });
+                    let f = self.arg(parent, &mut sscope, &fake)?;
+                    let a = self.args_ir(inst_ctx, scope, args)?;
+                    return Ok(Ir::new(apply_op_value(f, a), sp, self.ctxs[inst_ctx].mod_idx));
+                }
+            }
+        };
+        Ok(ir)
+    }
+
+    fn instance_ctx(&mut self, i: usize) -> CResult<usize> {
+        if let Some(c) = self.inst_defs[i].created {
+            return Ok(c);
+        }
+        let parent = self.inst_defs[i].ctx;
+        let inst = self.inst_defs[i].inst.clone();
+        let params = self.inst_defs[i].params.clone();
+        let total = self.ctxs[parent].prefix();
+        let let_scope = self.inst_defs[i].let_scope;
+        let c = self.make_instance(parent, &HashMap::new(), &inst, params, total, let_scope)?;
+        self.inst_defs[i].created = Some(c);
+        Ok(c)
+    }
+
+    /// Compile a standalone expression in the root module's context.
+    pub fn root_expr(&mut self, e: &ast::Expr) -> CResult<IrRef> {
+        self.ensure_root()?;
+        self.current_op = None;
+        let mut scope = vec![];
+        let r = self.expr(self.root_ctx, &mut scope, e)?;
+        self.drain()?;
+        Ok(r)
+    }
+}
+
+/// Apply an operator-valued IR to arguments.
+fn apply_op_value(f: IrRef, args: Vec<IrRef>) -> IrKind {
+    match &f.kind {
+        IrKind::OpRef(id) => IrKind::Call(*id, args),
+        // Through a constant substitution TLC uses TLCEval's TLA+ definition
+        // (TLCEval(v) == v) rather than the Java override.
+        IrKind::BuiltinRef(Bi::TLCEval) => IrKind::Builtin(Bi::TLCNoOp, args),
+        IrKind::BuiltinRef(b) => IrKind::Builtin(*b, args),
+        IrKind::LocalOpRef(k) => IrKind::CallLocal(*k, args),
+        _ => IrKind::ApplyOp(f, args),
+    }
+}
+
+fn ns_snapshot(ns: &HashMap<String, (Entry, bool)>) -> HashMap<String, ()> {
+    ns.keys().map(|k| (k.clone(), ())).collect()
+}
+
+// ---------------------------------------------------------------- levels
+
+fn mark_primed_all(spec: &mut Spec) {
+    // Fixpoint over operator "may reference primes" flags.
+    let n = spec.ops.len();
+    let mut flags = vec![false; n];
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            let body_p = spec.ops[i].body.as_ref().map(|b| primed(b, &flags)).unwrap_or(false);
+            let fcn_p = spec.ops[i]
+                .fcn
+                .as_ref()
+                .map(|(bs, b)| bs.iter().any(|x| primed(x.set(), &flags)) || primed(b, &flags))
+                .unwrap_or(false);
+            let p = body_p || fcn_p;
+            if p && !flags[i] {
+                flags[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for i in 0..n {
+        spec.ops[i].primed = flags[i];
+        if let Some(b) = &spec.ops[i].body {
+            primed(b, &flags);
+        }
+    }
+    for (a, _) in &spec.assumes {
+        primed(a, &flags);
+    }
+    // Constant-level fixpoint: an op is non-constant if it (transitively)
+    // references state.
+    let mut st = vec![false; n];
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            if st[i] {
+                continue;
+            }
+            let b = spec.ops[i].body.as_ref().map(|b| uses_state(b, &st)).unwrap_or(false)
+                || spec.ops[i]
+                    .fcn
+                    .as_ref()
+                    .map(|(bs, b)| bs.iter().any(|x| uses_state(x.set(), &st)) || uses_state(b, &st))
+                    .unwrap_or(false);
+            if b {
+                st[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for i in 0..n {
+        spec.ops[i].constant = !st[i] && spec.ops[i].nargs == 0 && spec.ops[i].fcn.is_none();
+    }
+    // Store per-node state flags.
+    for i in 0..n {
+        if let Some(b) = &spec.ops[i].body {
+            mark_state(b, &st);
+        }
+        if let Some((bs, b)) = &spec.ops[i].fcn {
+            for x in bs {
+                mark_state(x.set(), &st);
+            }
+            mark_state(b, &st);
+        }
+    }
+    for (a, _) in &spec.assumes {
+        mark_state(a, &st);
+    }
+}
+
+fn mark_state(ir: &IrRef, ops: &[bool]) -> bool {
+    let mut any = false;
+    for_children(ir, &mut |c| any |= mark_state(c, ops));
+    let me = any || uses_state(ir, ops);
+    ir.state.store(me, std::sync::atomic::Ordering::Relaxed);
+    me
+}
+
+fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
+    use IrKind::*;
+    match &ir.kind {
+        Var(_) | PrimedVar(_) | Prime(_) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..)
+        | Always(_) | Eventually(_) | LeadsTo(..) | WF(..) | SF(..) | TemporalExists(..)
+        | TemporalForall(..) | Cdot(..) => true,
+        Call(id, args) => ops.get(*id).copied().unwrap_or(true) || args.iter().any(|a| uses_state(a, ops)),
+        // TLCGet is annotated minLevel = 1 (@Evaluation in TLCGetSet.java): it
+        // is never part of a precomputed constant definition.
+        Builtin(Bi::TLCGet, _) => true,
+        RecFcn(id) | OpRef(id) => ops.get(*id).copied().unwrap_or(true),
+        _ => {
+            let mut any = false;
+            for_children(ir, &mut |c| any |= uses_state(c, ops));
+            any
+        }
+    }
+}
+
+/// Visit direct children of an IR node.
+pub fn for_children(ir: &IrRef, f: &mut dyn FnMut(&IrRef)) {
+    use IrKind::*;
+    match &ir.kind {
+        Builtin(_, a) | And(a) | Or(a) | SetEnum(a) | Tuple(a) | Times(a) | Record(_, a) | RecordSet(_, a)
+        | Call(_, a) | CallLocal(_, a) => a.iter().for_each(|x| f(x)),
+        ApplyOp(g, a) => {
+            f(g);
+            a.iter().for_each(|x| f(x));
+        }
+        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a)
+        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) => f(a),
+        Implies(a, b) | Equiv(a, b) | Eq(a, b) | Neq(a, b) | In(a, b) | NotIn(a, b) | FunSet(a, b)
+        | FunApp(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b) | SF(a, b)
+        | Cdot(a, b) => {
+            f(a);
+            f(b);
+        }
+        If(a, b, c) => {
+            f(a);
+            f(b);
+            f(c);
+        }
+        Case(arms, o) => {
+            for (a, b) in arms {
+                f(a);
+                f(b);
+            }
+            if let Some(o) = o {
+                f(o);
+            }
+        }
+        Let(defs, b) => {
+            for d in defs.iter() {
+                f(&d.body);
+                if let Some((bs, fb)) = &d.fcn {
+                    bs.iter().for_each(|x| f(x.set()));
+                    f(fb);
+                }
+            }
+            f(b);
+        }
+        Forall(bs, b) | Exists(bs, b) | FunDef(bs, b) | SetMap(b, bs) => {
+            bs.iter().for_each(|x| f(x.set()));
+            f(b);
+        }
+        Choose(bd, b) | SetFilter(bd, b) => {
+            f(bd.set());
+            f(b);
+        }
+        Except(g, ups) => {
+            f(g);
+            for (path, val) in ups {
+                for pe in path {
+                    if let PathElem::Index(i) = pe {
+                        f(i);
+                    }
+                }
+                f(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Compute and store the primed flag for an IR tree.
+pub fn primed(ir: &IrRef, ops: &[bool]) -> bool {
+    use IrKind::*;
+    let p = match &ir.kind {
+        Lit(_) | Var(_) | Local(_) | OpRef(_) | BuiltinRef(_) | LocalOpRef(_) => false,
+        PrimedVar(_) | Prime(_) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..) => {
+            // still visit children to set their flags
+            visit_children(ir, ops);
+            true
+        }
+        RecFcn(id) => ops.get(*id).copied().unwrap_or(false),
+        Call(id, args) => {
+            let mut p = ops.get(*id).copied().unwrap_or(false);
+            for a in args {
+                p |= primed(a, ops);
+            }
+            p
+        }
+        CallLocal(_, args) => {
+            for a in args {
+                primed(a, ops);
+            }
+            true
+        }
+        _ => visit_children(ir, ops),
+    };
+    ir.primed.store(p, std::sync::atomic::Ordering::Relaxed);
+    p
+}
+
+fn visit_children(ir: &IrRef, ops: &[bool]) -> bool {
+    use IrKind::*;
+    let mut p = false;
+    let mut v = |x: &IrRef| p |= primed(x, ops);
+    match &ir.kind {
+        Builtin(_, a) | And(a) | Or(a) | SetEnum(a) | Tuple(a) | Times(a) | Record(_, a) | RecordSet(_, a)
+        | Call(_, a) | CallLocal(_, a) => a.iter().for_each(&mut v),
+        ApplyOp(f, a) => {
+            v(f);
+            a.iter().for_each(&mut v);
+        }
+        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a)
+        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) => v(a),
+        Implies(a, b) | Equiv(a, b) | Eq(a, b) | Neq(a, b) | In(a, b) | NotIn(a, b) | FunSet(a, b)
+        | FunApp(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b) | SF(a, b)
+        | Cdot(a, b) => {
+            v(a);
+            v(b);
+        }
+        If(a, b, c) => {
+            v(a);
+            v(b);
+            v(c);
+        }
+        Case(arms, o) => {
+            for (a, b) in arms {
+                v(a);
+                v(b);
+            }
+            if let Some(o) = o {
+                v(o);
+            }
+        }
+        Let(defs, b) => {
+            for d in defs.iter() {
+                v(&d.body);
+                if let Some((bs, fb)) = &d.fcn {
+                    bs.iter().for_each(|x| v(x.set()));
+                    v(fb);
+                }
+            }
+            v(b);
+        }
+        Forall(bs, b) | Exists(bs, b) | FunDef(bs, b) | SetMap(b, bs) => {
+            bs.iter().for_each(|x| v(x.set()));
+            v(b);
+        }
+        Choose(bd, b) | SetFilter(bd, b) => {
+            v(bd.set());
+            v(b);
+        }
+        Except(f, ups) => {
+            v(f);
+            for (path, val) in ups {
+                for pe in path {
+                    if let PathElem::Index(i) = pe {
+                        v(i);
+                    }
+                }
+                v(val);
+            }
+        }
+        _ => {}
+    }
+    p
+}
+
+pub fn eval_error_from_compile(e: &CompileError) -> EvalError {
+    EvalError::new(e.msg.clone())
+}

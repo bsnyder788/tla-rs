@@ -1,0 +1,581 @@
+//! Liveness checking (port of `tlc2.tool.liveness`): fairness and temporal
+//! property processing, tableau construction, the behavior graph built during
+//! BFS, SCC-based detection of fair cycles violating a property, and the
+//! lasso-shaped counterexample.
+
+pub mod astlive;
+pub mod expr;
+pub mod graph;
+pub mod level;
+pub mod solution;
+pub mod specproc;
+pub mod tableau;
+mod worker;
+
+use crate::checker::{error_text, Action};
+use crate::compile::Spec;
+use crate::ec;
+use crate::eval::{eval_bool, Ctx, Env, StateView};
+use crate::fp64::Fp64;
+use crate::ir::IrRef;
+use crate::mp;
+use crate::value::{EvalError, VResult, Value};
+use graph::BGraph;
+pub use solution::{OrderOfSolution, TemporalPred};
+use std::sync::Arc;
+
+pub type State = Arc<Vec<Value>>;
+
+/// The parts of the model needed to evaluate and regenerate states.
+pub struct LiveTool {
+    pub spec: Arc<Spec>,
+    pub init: IrRef,
+    pub actions: Vec<Action>,
+    pub constraints: Vec<IrRef>,
+    pub action_constraints: Vec<IrRef>,
+    pub fp: Fp64,
+}
+
+fn complete(st: &[Option<Value>]) -> Option<Vec<Value>> {
+    st.iter().cloned().collect()
+}
+
+impl LiveTool {
+    pub fn fingerprint(&self, s: &[Value]) -> VResult<u64> {
+        let mut fp = self.fp.new_fp();
+        for v in s {
+            fp = v.fingerprint(&self.fp, fp)?;
+        }
+        Ok(fp)
+    }
+
+    fn holds(&self, ir: &IrRef, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
+        let ctx = Ctx::new(&self.spec, StateView::Full(s0), s1.map(StateView::Full).unwrap_or(StateView::None));
+        eval_bool(&ctx, ir, &Env::empty())
+    }
+
+    fn in_model(&self, s: &[Value]) -> VResult<bool> {
+        for c in &self.constraints {
+            if !self.holds(c, s, None)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn in_actions(&self, s0: &[Value], s1: &[Value]) -> VResult<bool> {
+        for c in &self.action_constraints {
+            if !self.holds(c, s0, Some(s1))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn next_states(&self, a: &Action, s: &[Value]) -> VResult<Vec<Vec<Value>>> {
+        let mut out = vec![];
+        let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+            if let Some(x) = complete(st) {
+                out.push(x);
+            }
+            Ok(true)
+        };
+        crate::enumerate::next_states(&self.spec, &a.ir, &a.env, s, &mut sink)?;
+        Ok(out)
+    }
+
+    /// `Tool.getState(fp)`: the initial state with the given fingerprint.
+    fn get_init_state(&self, fp: u64) -> VResult<Option<Vec<Value>>> {
+        let mut cands = vec![];
+        let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+            if let Some(s) = complete(st) {
+                cands.push(s);
+            }
+            Ok(true)
+        };
+        crate::modules::reset_random();
+        crate::modules::set_current_state_fp(None);
+        crate::enumerate::init_states(&self.spec, &self.init, &mut sink)?;
+        for s in cands {
+            if self.fingerprint(&s)? == fp {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `Tool.getState(fp, sinfo)`: a successor of `prev` with the given
+    /// fingerprint, with its action info.
+    fn get_succ_state(&self, fp: u64, prev: &[Value]) -> VResult<Option<(Vec<Value>, String)>> {
+        crate::modules::set_current_state_fp(Some(self.fingerprint(prev)?));
+        for a in &self.actions {
+            for s in self.next_states(a, prev)? {
+                if self.fingerprint(&s)? == fp {
+                    return Ok(Some((s, a.location(&self.spec))));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Port of `tlc2.util.SetOfStates` (open addressing, Java iteration order).
+pub struct SetOfStates {
+    slots: Vec<Option<(u64, State)>>,
+    count: usize,
+    thresh: usize,
+}
+
+impl SetOfStates {
+    pub fn new(size: usize) -> Self {
+        SetOfStates { slots: vec![None; size], count: 0, thresh: size / 2 }
+    }
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+    fn grow(&mut self) {
+        let old = std::mem::take(&mut self.slots);
+        let len = ((2 * old.len() as u64 + 1).min(i32::MAX as u64)) as usize;
+        self.slots = vec![None; len];
+        self.count = 0;
+        self.thresh = len / 2;
+        for (fp, s) in old.into_iter().flatten() {
+            self.put0(fp, s);
+        }
+    }
+    pub fn put(&mut self, fp: u64, s: State) -> bool {
+        if self.count >= self.thresh {
+            self.grow();
+        }
+        self.put0(fp, s)
+    }
+    fn put0(&mut self, fp: u64, s: State) -> bool {
+        let len = self.slots.len();
+        let mut loc = (((fp as i32) & 0x7FFFFFFF) as usize) % len;
+        loop {
+            match &self.slots[loc] {
+                None => {
+                    self.slots[loc] = Some((fp, s));
+                    self.count += 1;
+                    return false;
+                }
+                Some((f, _)) if *f == fp => return true,
+                _ => loc = (loc + 1) % len,
+            }
+        }
+    }
+    pub fn items(&self) -> Vec<(u64, State)> {
+        self.slots.iter().flatten().cloned().collect()
+    }
+}
+
+pub struct LiveCheck {
+    pub tool: LiveTool,
+    pub oss: Vec<OrderOfSolution>,
+    graphs: Vec<BGraph>,
+    /// Implied temporals (properties), for violation attribution.
+    pub checks: Vec<TemporalPred>,
+    /// Fairness is part of the behavior spec.
+    pub has_fairness: bool,
+    /// SPECIFICATION name and its location (for the stuttering warning).
+    pub spec_name: String,
+    pub spec_loc: String,
+    /// Java's `printedLivenessErrorStack`: an early (finite) counterexample
+    /// was printed while building the graph.
+    pub early_error: bool,
+    /// `-lncheck off`: skip the final check.
+    pub check_off: bool,
+}
+
+/// Outcome of the final liveness check.
+pub enum LiveResult {
+    Ok,
+    Violated,
+}
+
+impl LiveCheck {
+    pub fn new(tool: LiveTool, oss: Vec<OrderOfSolution>, checks: Vec<TemporalPred>) -> Self {
+        let graphs = oss.iter().map(|o| BGraph::new(o.tableau.is_some(), o.check_action.len())).collect();
+        LiveCheck {
+            tool,
+            oss,
+            graphs,
+            checks,
+            has_fairness: false,
+            spec_name: String::new(),
+            spec_loc: String::new(),
+            early_error: false,
+            check_off: false,
+        }
+    }
+
+    pub fn num_checkers(&self) -> usize {
+        self.oss.len()
+    }
+
+    /// `LiveCheck.addInitState`.
+    pub fn add_init_state(&mut self, s: &State, fp: u64) -> VResult<()> {
+        let spec = self.tool.spec.clone();
+        for (i, oos) in self.oss.iter().enumerate() {
+            let g = &mut self.graphs[i];
+            match &oos.tableau {
+                None => g.add_init_node(fp, -1),
+                Some(tb) => {
+                    for t in 0..tb.init_cnt {
+                        if tb.nodes[t].is_consistent(&spec, s)? {
+                            g.add_init_node(fp, t as i32);
+                            g.record_node(fp, t as i32);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `LiveCheck.addNextState`: `succs` includes the stuttering step.
+    /// Returns true if an error trace has been printed.
+    pub fn add_next_state(&mut self, s0: &State, fp0: u64, succs: &[(u64, State)]) -> VResult<bool> {
+        let spec = self.tool.spec.clone();
+        for i in 0..self.oss.len() {
+            let oos = &self.oss[i];
+            let mut acts: Vec<Vec<bool>> = Vec::with_capacity(succs.len());
+            for (_, s1) in succs {
+                acts.push(oos.check_action(&spec, s0, s1)?);
+            }
+            let cs = oos.check_state(&spec, s0)?;
+            let printed = if oos.tableau.is_none() {
+                self.add_next_plain(i, fp0, succs, &acts, &cs);
+                false
+            } else {
+                self.add_next_tableau(i, s0, fp0, succs, &acts, &cs)?
+            };
+            if printed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn add_next_plain(&mut self, i: usize, fp0: u64, succs: &[(u64, State)], acts: &[Vec<bool>], cs: &[bool]) {
+        let g = &mut self.graphs[i];
+        let mut node0 = g.get_node(fp0, -1);
+        let s = node0.succ_size();
+        node0.set_check_state(cs);
+        for (sidx, (fp1, _)) in succs.iter().enumerate() {
+            if !g.is_written(*fp1, -1) || !node0.trans_exists(*fp1, -1) {
+                node0.add_transition(*fp1, -1, Some(&acts[sidx]));
+            }
+        }
+        if (s == 0 && node0.succ_size() == 0) || s < node0.succ_size() {
+            g.add_node(fp0, -1, node0);
+        }
+    }
+
+    fn add_next_tableau(
+        &mut self,
+        i: usize,
+        _s0: &State,
+        fp0: u64,
+        succs: &[(u64, State)],
+        acts: &[Vec<bool>],
+        cs: &[bool],
+    ) -> VResult<bool> {
+        let spec = self.tool.spec.clone();
+        let tb_len = self.oss[i].tableau.as_ref().unwrap().nodes.len();
+        let n = succs.len();
+        let mut consistency = vec![false; tb_len * n];
+        for t in 0..tb_len {
+            for (sidx, (_, s1)) in succs.iter().enumerate() {
+                if self.oss[i].tableau.as_ref().unwrap().nodes[t].is_consistent(&spec, s1)? {
+                    consistency[t * n + sidx] = true;
+                }
+            }
+        }
+        let tidxs = self.graphs[i].set_done(fp0);
+        let mut error_node: Option<(u64, i32)> = None;
+        for tidx0 in tidxs {
+            let mut node0 = self.graphs[i].get_node(fp0, tidx0);
+            let s = node0.succ_size();
+            node0.set_check_state(cs);
+            for (sidx, (fp1, s1)) in succs.iter().enumerate() {
+                let is_done = self.graphs[i].is_done(*fp1);
+                let nexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx0 as usize].nexts.clone();
+                for t1 in nexts {
+                    let t1 = t1 as i32;
+                    let recorded = self.graphs[i].is_recorded(*fp1, t1);
+                    if consistency[t1 as usize * n + sidx] && (!recorded || !node0.trans_exists(*fp1, t1)) {
+                        node0.add_transition(*fp1, t1, Some(&acts[sidx]));
+                        if !recorded {
+                            self.graphs[i].record_node(*fp1, t1);
+                            if is_done {
+                                self.add_next_done(i, s1, *fp1, t1, &mut error_node)?;
+                            }
+                        }
+                    }
+                }
+            }
+            if (s == 0 && node0.succ_size() == 0) || s < node0.succ_size() {
+                self.graphs[i].add_node(fp0, tidx0, node0);
+            }
+        }
+        if let Some((efp, et)) = error_node {
+            let prefix = self.graphs[i].get_path(efp, et).ok_or_else(|| {
+                EvalError::new(format!("Couldn't re-create liveness trace (path) starting at: {} and tidx: {}", efp, et))
+            })?;
+            self.print_finite_trace(&prefix)?;
+            self.early_error = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// `TableauLiveChecker.addNextState(tool, s, fp, tnode, oos, dgraph)`:
+    /// a new <<state, tableau>> node for a state that is already done.
+    fn add_next_done(&mut self, i: usize, s: &State, fp: u64, tidx: i32, error_node: &mut Option<(u64, i32)>) -> VResult<()> {
+        let spec = self.tool.spec.clone();
+        let check_state = self.oss[i].check_state(&spec, s)?;
+        let mut node = self.graphs[i].get_node(fp, tidx);
+        let num_succ = node.succ_size();
+        node.set_check_state(&check_state);
+        let tnexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx as usize].nexts.clone();
+        let stut_acts = if !tnexts.is_empty() { Some(self.oss[i].check_action(&spec, s, s)?) } else { None };
+        for &t1 in &tnexts {
+            let t1i = t1 as i32;
+            let recorded = self.graphs[i].is_recorded(fp, t1i);
+            let tb = self.oss[i].tableau.as_ref().unwrap();
+            if tb.nodes[t1].is_consistent(&spec, s)? {
+                if tb.is_accepting(t1) && error_node.is_none() && self.oss[i].has_empty_pem() {
+                    *error_node = Some((fp, tidx));
+                    return Ok(());
+                }
+                if !recorded || !node.trans_exists(fp, t1i) {
+                    node.add_transition(fp, t1i, stut_acts.as_deref());
+                    if !recorded {
+                        self.graphs[i].record_node(fp, t1i);
+                        self.add_next_done(i, s, fp, t1i, error_node)?;
+                    }
+                }
+            }
+        }
+        let actions = self.tool.actions.clone();
+        for a in &actions {
+            for s1 in self.tool.next_states(a, s)? {
+                if self.tool.in_model(&s1)? && self.tool.in_actions(s, &s1)? {
+                    let fp1 = self.tool.fingerprint(&s1)?;
+                    let s1 = Arc::new(s1);
+                    let acts = self.oss[i].check_action(&spec, s, &s1)?;
+                    let is_done = self.graphs[i].is_done(fp1);
+                    for &t1 in &tnexts {
+                        let t1i = t1 as i32;
+                        let recorded = self.graphs[i].is_recorded(fp1, t1i);
+                        let cons = self.oss[i].tableau.as_ref().unwrap().nodes[t1].is_consistent(&spec, &s1)?;
+                        if cons && (!recorded || !node.trans_exists(fp1, t1i)) {
+                            node.add_transition(fp1, t1i, Some(&acts));
+                            if !recorded {
+                                self.graphs[i].record_node(fp1, t1i);
+                                if is_done {
+                                    self.add_next_done(i, &s1, fp1, t1i, error_node)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if num_succ < node.succ_size() {
+            self.graphs[i].add_node(fp, tidx, node);
+        }
+        Ok(())
+    }
+
+    /// `LiveCheck.finalCheck` / `check0(tool, true)`.
+    pub fn final_check(&mut self) -> VResult<LiveResult> {
+        if self.check_off {
+            return Ok(LiveResult::Ok);
+        }
+        let start = std::time::Instant::now();
+        let sum: usize = self.graphs.iter().map(|g| g.size()).sum();
+        let n = self.oss.len();
+        mp::print_message(
+            ec::TLC_CHECKING_TEMPORAL_PROPS,
+            &[
+                "complete".into(),
+                sum.to_string(),
+                if n == 1 { String::new() } else { format!("{} branches of ", n) },
+            ],
+        );
+        let mut graphs = std::mem::take(&mut self.graphs);
+        let mut found = false;
+        let mut res: VResult<()> = Ok(());
+        'outer: for (i, g) in graphs.iter_mut().enumerate() {
+            let oos = &self.oss[i];
+            for pem in &oos.pems {
+                let mut w = worker::Worker { lc: self, oos, pem, dg: g };
+                match w.check_sccs() {
+                    Ok(true) => {
+                        found = true;
+                        break 'outer;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        res = Err(e);
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        self.graphs = graphs;
+        res?;
+        let elapsed = start.elapsed().as_millis() as i64;
+        mp::print_message(ec::TLC_CHECKING_TEMPORAL_PROPS_END, &[crate::driver::format_duration(elapsed)]);
+        Ok(if found { LiveResult::Violated } else { LiveResult::Ok })
+    }
+
+    // ---------------------------------------------------------- traces
+
+    /// Reconstruct states along `fps` (initial state first, consecutive
+    /// duplicates already removed).
+    fn states_for(&self, fps: &[u64]) -> VResult<Vec<(State, String)>> {
+        let mut out: Vec<(State, String)> = vec![];
+        let first = self
+            .tool
+            .get_init_state(fps[0])?
+            .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_INIT, vec![]))?;
+        out.push((Arc::new(first), "<Initial predicate>".into()));
+        for &fp in &fps[1..] {
+            let prev = out.last().unwrap().0.clone();
+            let (s, info) = self
+                .tool
+                .get_succ_state(fp, &prev)?
+                .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
+            out.push((Arc::new(s), info));
+        }
+        Ok(out)
+    }
+
+    /// Prefix (reverse order from `getPath`) to forward list of distinct fps.
+    fn prefix_fps(prefix: &[u64]) -> Vec<u64> {
+        let mut fps = vec![];
+        for &fp in prefix.iter().rev() {
+            if fps.last() != Some(&fp) {
+                fps.push(fp);
+            }
+        }
+        fps
+    }
+
+    /// `Liveness.findViolatedProperties`.
+    fn violated_properties(&self, states: &[State], cycle_pos: usize) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for c in &self.checks {
+            let r = solution::property_expr(&self.tool.spec, c)
+                .and_then(|p| expr::eval_on_lasso(&self.tool.spec, &p, states, cycle_pos, 0));
+            match r {
+                Ok(true) => {}
+                Ok(false) => {
+                    if !out.contains(&c.name) {
+                        out.push(c.name.clone());
+                    }
+                }
+                Err(e) => match e.code {
+                    Some(code) => {
+                        mp::print_error(code, &e.params);
+                    }
+                    None => {
+                        mp::print_error(ec::GENERAL, &[e.msg.clone()]);
+                    }
+                },
+            }
+        }
+        out
+    }
+
+    fn print_states(&self, states: &[(State, String)]) {
+        for (i, (s, info)) in states.iter().enumerate() {
+            let prev = if i == 0 { None } else { Some(&states[i - 1].0[..]) };
+            mp::print_state(
+                ec::TLC_STATE_PRINT2,
+                &[(i + 1).to_string(), info.clone(), crate::checker::trace_state_string(&self.tool.spec, s, prev)],
+            );
+        }
+    }
+
+    /// `TableauLiveChecker.printErrorTrace`: a finite counterexample.
+    fn print_finite_trace(&self, prefix: &[u64]) -> VResult<()> {
+        let fps = Self::prefix_fps(prefix);
+        let states = self.states_for(&fps)?;
+        let ss: Vec<State> = states.iter().map(|x| x.0.clone()).collect();
+        let violated = self.violated_properties(&ss, ss.len() - 1);
+        mp::print_error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &violated);
+        mp::print_error(ec::TLC_COUNTER_EXAMPLE, &[]);
+        self.print_states(&states);
+        Ok(())
+    }
+
+    /// Final part of `LiveWorker.printTrace`.
+    fn print_lasso(&self, prefix: &[u64], mut postfix: Vec<u64>, oos: &OrderOfSolution) -> VResult<()> {
+        let fps = Self::prefix_fps(prefix);
+        let mut states = self.states_for(&fps)?;
+        let cycle_pos = states.len() - 1;
+        let cycle_state = states[cycle_pos].0.clone();
+        let cycle_fp = *fps.last().unwrap();
+        if !postfix.is_empty() {
+            // pack + removeLastIf
+            if postfix.last() == Some(&cycle_fp) {
+                postfix.pop();
+            }
+            for i in (0..postfix.len()).rev() {
+                let prev = states.last().unwrap().0.clone();
+                let (s, info) = self
+                    .tool
+                    .get_succ_state(postfix[i], &prev)?
+                    .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
+                states.push((Arc::new(s), info));
+            }
+        }
+        let ss: Vec<State> = states.iter().map(|x| x.0.clone()).collect();
+        let violated = self.violated_properties(&ss, cycle_pos);
+        mp::print_error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &violated);
+        mp::print_error(ec::TLC_COUNTER_EXAMPLE, &[]);
+        self.print_states(&states);
+        let state_number = cycle_pos + 1;
+        let last = states.last().unwrap().0.clone();
+        let last_fp = self.tool.fingerprint(&last)?;
+        if last_fp == cycle_fp {
+            mp::print_state(ec::TLC_STATE_PRINT3, &[(state_number + 1).to_string()]);
+            if !oos.has_empty_pem_and_box_free_promises() {
+                self.print_stuttering_warning();
+            }
+        } else {
+            let (_, info) = self
+                .tool
+                .get_succ_state(cycle_fp, &last)?
+                .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
+            let _ = cycle_state;
+            mp::print_message(ec::TLC_BACK_TO_STATE, &[state_number.to_string(), info]);
+        }
+        Ok(())
+    }
+
+    /// `Liveness.printStutteringCounterExampleWarning`.
+    fn print_stuttering_warning(&self) {
+        if !self.spec_name.is_empty() && !self.has_fairness {
+            let _ = mp::print_warning(
+                ec::TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY,
+                &[self.spec_name.clone(), self.spec_loc.clone()],
+            );
+        } else if self.spec_name.is_empty() {
+            let _ = mp::print_warning(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY, &[String::new()]);
+        }
+    }
+}
+
+/// Print a liveness-related error and return its code.
+pub fn report_error(e: &EvalError) -> i32 {
+    match e.code {
+        Some(c) => mp::print_error(c, &e.params),
+        None => mp::print_error(ec::GENERAL, &[error_text(e)]),
+    }
+}
+
