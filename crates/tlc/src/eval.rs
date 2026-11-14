@@ -460,11 +460,18 @@ pub fn eval_bool(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<bool> {
     }
 }
 
+#[inline]
 fn expect_bool(v: Value, what: &str) -> VResult<bool> {
     match v {
         Value::Bool(b) => Ok(b),
-        v => Err(gen_err(format!("{} should be a boolean, but instead it is:\n{}", what, ppr(&v)))),
+        v => Err(not_bool_err(v, what)),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn not_bool_err(v: Value, what: &str) -> EvalError {
+    gen_err(format!("{} should be a boolean, but instead it is:\n{}", what, ppr(&v)))
 }
 
 /// Look up a local slot, forcing thunks / LET definitions.
@@ -638,6 +645,16 @@ fn force_set(v: &Value, what: &str) -> VResult<Arc<Vec<Value>>> {
 
 /// Enumerate all bindings of `bounds`, calling `f` with the extended env.
 /// `f` returns Ok(true) to continue, Ok(false) to stop. Returns false if stopped.
+/// Elements of a single bound's set, with the same checks as
+/// `for_each_binding` (non-enumerable bounds, non-set bounds).
+pub(crate) fn bound_elems(ctx: &Ctx, b: &BoundIr, env: &Env) -> VResult<Arc<Vec<Value>>> {
+    let set = eval(ctx, b.set(), env)?;
+    if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
+        return Err(gen_err(msg));
+    }
+    force_set(&set, "The bound of a quantifier")
+}
+
 pub fn for_each_binding(
     ctx: &Ctx,
     bounds: &[BoundIr],
@@ -898,7 +915,87 @@ pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     eval_inner(ctx, ir, env)
 }
 
+/// Hot node kinds, kept small so the (recursive) evaluator's stack frame
+/// stays small; everything else, and every error path, is in `eval_cold`.
+/// Each arm either completes or hands the node to `eval_cold` before
+/// evaluating anything, so no subexpression is evaluated twice.
+#[inline]
 fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    use IrKind::*;
+    match &ir.kind {
+        Lit(v) => Ok(v.clone()),
+        Var(i) => match ctx.s0.get(*i) {
+            Some(v) => Ok(v.clone()),
+            None => eval_cold(ctx, ir, env),
+        },
+        PrimedVar(i) => match ctx.s1.get(*i) {
+            Some(v) => Ok(v.clone()),
+            None => eval_cold(ctx, ir, env),
+        },
+        Local(k) => lookup(ctx, env, *k),
+        Call(id, args) => eval_call(ctx, *id, args, env),
+        Builtin(b, args) => eval_builtin_ir(ctx, ir, *b, args, env),
+        And(items) => {
+            for i in items {
+                if !expect_bool(eval(ctx, i, env)?, "A conjunct of a conjunction")? {
+                    return Ok(FALSE);
+                }
+            }
+            Ok(TRUE)
+        }
+        Or(items) => {
+            for i in items {
+                if expect_bool(eval(ctx, i, env)?, "A disjunct of a disjunction")? {
+                    return Ok(TRUE);
+                }
+            }
+            Ok(FALSE)
+        }
+        Not(a) => Ok(Value::Bool(!expect_bool(eval(ctx, a, env)?, "The argument of ~")?)),
+        Eq(a, b) => Ok(Value::Bool(eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
+        Neq(a, b) => Ok(Value::Bool(!eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
+        In(a, b) => {
+            let x = eval(ctx, a, env)?;
+            let s = eval(ctx, b, env)?;
+            Ok(Value::Bool(s.member(&x)?))
+        }
+        NotIn(a, b) => {
+            let x = eval(ctx, a, env)?;
+            let s = eval(ctx, b, env)?;
+            Ok(Value::Bool(!s.member(&x)?))
+        }
+        If(c, a, b) => {
+            if expect_bool(eval(ctx, c, env)?, "The condition of IF")? {
+                eval(ctx, a, env)
+            } else {
+                eval(ctx, b, env)
+            }
+        }
+        _ => eval_cold(ctx, ir, env),
+    }
+}
+
+/// User-defined operator application.
+#[inline(never)]
+fn eval_call(ctx: &Ctx, id: OpId, args: &[IrRef], env: &Env) -> VResult<Value> {
+    let op = &ctx.spec.ops[id];
+    if op.constant {
+        if let Some(v) = op.cached.get() {
+            return Ok(v.clone());
+        }
+        let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
+        let _ = op.cached.set(v.clone());
+        return Ok(v);
+    }
+    let env2 = bind_args(ctx, args, env)?;
+    match &op.body {
+        Some(b) => eval(ctx, b, &env2),
+        None => Err(gen_err(format!("Operator {} has no body", op.name))),
+    }
+}
+
+#[inline(never)]
+fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     use IrKind::*;
     match &ir.kind {
         Lit(v) => Ok(v.clone()),
@@ -1569,6 +1666,7 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
 
 // ----------------------------------------------------------- builtins
 
+#[inline(never)]
 fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
     // Lazy/short-circuit builtins.
     match b {
@@ -1602,7 +1700,40 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
     if b == Bi::TLCEval && !args[0].uses_state() && env.0.is_none() {
         return crate::modules::tlc_eval_const(eval(ctx, &args[0], env)?);
     }
-    let vals = args.iter().map(|a| eval(ctx, a, env)).collect::<VResult<Vec<_>>>()?;
+    // Fast path: integer arithmetic/comparison on two ints, without
+    // allocating an argument vector. Anything else (non-ints, overflow,
+    // a non-positive modulus) falls back to the general path with the same,
+    // already evaluated arguments, so results and errors are unchanged.
+    let vals = if args.len() == 2
+        && matches!(b, Bi::Plus | Bi::Minus | Bi::Times | Bi::Lt | Bi::Le | Bi::Gt | Bi::Ge | Bi::DotDot | Bi::Mod)
+    {
+        let x = eval(ctx, &args[0], env)?;
+        let y = eval(ctx, &args[1], env)?;
+        if let (Value::Int(i), Value::Int(j)) = (&x, &y) {
+            let (i, j) = (*i, *j);
+            let fast = match b {
+                Bi::Plus => i.checked_add(j).map(Value::Int),
+                Bi::Minus => i.checked_sub(j).map(Value::Int),
+                Bi::Times => i.checked_mul(j).map(Value::Int),
+                Bi::Lt => Some(Value::Bool(i < j)),
+                Bi::Le => Some(Value::Bool(i <= j)),
+                Bi::Gt => Some(Value::Bool(i > j)),
+                Bi::Ge => Some(Value::Bool(i >= j)),
+                Bi::DotDot => Some(Value::Interval(i, j)),
+                Bi::Mod if j > 0 => {
+                    let r = i % j;
+                    Some(Value::Int(if r < 0 { r + j } else { r }))
+                }
+                _ => None,
+            };
+            if let Some(v) = fast {
+                return Ok(v);
+            }
+        }
+        vec![x, y]
+    } else {
+        args.iter().map(|a| eval(ctx, a, env)).collect::<VResult<Vec<_>>>()?
+    };
     crate::modules::eval_builtin(ctx, b, vals).map_err(|mut e| {
         if let Some(rest) = e.msg.strip_prefix(crate::modules::NEEDS_LOCATION) {
             e.msg = format!("{}\n{}", rest, crate::checker::location(ctx.spec, ir));

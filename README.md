@@ -39,7 +39,3 @@ TLA2TOOLS_JAR=/path/to/tla2tools.jar scripts/bench_vs_java.sh 5   # Rust vs Java
 worker, `-fp 0`), reports median wall-clock times and fails if the reported state
 counts differ.
 
-## License
-
-MIT, like the upstream tools (see `LICENSE-tlaplus`). Test models and standard
-modules are copied from the upstream repository.

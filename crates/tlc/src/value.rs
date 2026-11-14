@@ -1065,20 +1065,82 @@ impl Value {
     // ---------------------------------------------------- fingerprints
 
     pub fn fingerprint(&self, fp64: &Fp64, fp: u64) -> VResult<u64> {
+        let mut n = 0;
+        self.fp_acc(fp64, fp, &mut n)
+    }
+
+    /// Fingerprint `self` onto `fp`, adding the number of bytes absorbed to
+    /// `n`. Large explicit composites are served from a per-thread cache of
+    /// `(F(0, v), len)` keyed by their `Arc` (see `Fp64::shift`).
+    fn fp_acc(&self, fp64: &Fp64, fp: u64, n: &mut u64) -> VResult<u64> {
+        let key = match self {
+            // Low bits tag the kind: a Set and a Tuple may share one Arc<Vec>.
+            Value::Set(a) if a.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(a) as *const u8 as usize | 1),
+            Value::Tuple(a) if a.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(a) as *const u8 as usize | 2),
+            Value::Record(r) if r.values.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(r) as *const u8 as usize | 3),
+            Value::Fcn(f) if f.values.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(f) as *const u8 as usize | 4),
+            _ => None,
+        };
+        let Some(key) = key else { return self.fp_raw(fp64, fp, n) };
+        let poly = fp64.irred_poly;
+        let slot = (key >> 4) % FP_CACHE_SIZE;
+        let hit = FP_CACHE.with(|c| {
+            let c = c.borrow();
+            match &c[slot] {
+                Some(e) if e.key == key && e.poly == poly => Some((
+                    e.len,
+                    e.c ^ match &e.table {
+                        Some(t) => Fp64::apply_shift(t, fp),
+                        None => fp64.shift_steps(fp, e.len),
+                    },
+                )),
+                _ => None,
+            }
+        });
+        if let Some((len, out)) = hit {
+            *n += len;
+            return Ok(out);
+        }
+        let mut len = 0;
+        let c = self.fp_raw(fp64, 0, &mut len)?;
+        let table = fp64.shift_table(len);
+        let out = c ^ match &table {
+            Some(t) => Fp64::apply_shift(t, fp),
+            None => fp64.shift_steps(fp, len),
+        };
+        let old = FP_CACHE.with(|cache| {
+            cache.borrow_mut()[slot].replace(FpCacheEntry { key, poly, keep: self.clone(), c, len, table })
+        });
+        drop(old);
+        *n += len;
+        Ok(out)
+    }
+
+    fn fp_raw(&self, fp64: &Fp64, fp: u64, n: &mut u64) -> VResult<u64> {
         Ok(match self {
             Value::Bool(b) => {
+                *n += 2;
                 let fp = fp64.extend_byte(fp, BOOLVALUE);
                 fp64.extend_char(fp, if *b { b't' as u16 } else { b'f' as u16 })
             }
-            Value::Int(i) => fp64.extend_int(fp64.extend_byte(fp, INTVALUE), *i),
+            Value::Int(i) => {
+                *n += 5;
+                fp64.extend_int(fp64.extend_byte(fp, INTVALUE), *i)
+            }
             Value::Str(s) => {
+                let len = java_len(s.as_str());
+                *n += 5 + len as u64;
                 let fp = fp64.extend_byte(fp, STRINGVALUE);
-                let fp = fp64.extend_int(fp, java_len(s.as_str()));
+                let fp = fp64.extend_int(fp, len);
                 fp64.extend_str(fp, s.as_str())
             }
-            Value::Model(m) => fp64.extend_int(fp64.extend_byte(fp, MODELVALUE), m.name.tok() as i32),
+            Value::Model(m) => {
+                *n += 5;
+                fp64.extend_int(fp64.extend_byte(fp, MODELVALUE), m.name.tok() as i32)
+            }
             Value::Interval(lo, hi) => {
                 let sz = if hi >= lo { hi - lo + 1 } else { 0 };
+                *n += 5 + 5 * sz as u64;
                 let mut fp = fp64.extend_byte(fp, SETENUMVALUE);
                 fp = fp64.extend_int(fp, sz);
                 for i in 0..sz {
@@ -1087,57 +1149,73 @@ impl Value {
                 }
                 fp
             }
-            Value::Set(_) | Value::Lazy(_) => {
-                let v = self.to_set_vec()?;
+            Value::Set(v) => {
+                *n += 5;
                 let mut fp = fp64.extend_byte(fp, SETENUMVALUE);
                 fp = fp64.extend_int(fp, v.len() as i32);
                 for e in v.iter() {
-                    fp = e.fingerprint(fp64, fp)?;
+                    fp = e.fp_acc(fp64, fp, n)?;
+                }
+                fp
+            }
+            Value::Lazy(_) => {
+                let v = self.to_set_vec()?;
+                *n += 5;
+                let mut fp = fp64.extend_byte(fp, SETENUMVALUE);
+                fp = fp64.extend_int(fp, v.len() as i32);
+                for e in v.iter() {
+                    fp = e.fp_acc(fp64, fp, n)?;
                 }
                 fp
             }
             Value::Tuple(t) => {
+                *n += 5 + 5 * t.len() as u64;
                 let mut fp = fp64.extend_byte(fp, FCNRCDVALUE);
                 fp = fp64.extend_int(fp, t.len() as i32);
                 for (i, e) in t.iter().enumerate() {
                     fp = fp64.extend_byte(fp, INTVALUE);
                     fp = fp64.extend_int(fp, i as i32 + 1);
-                    fp = e.fingerprint(fp64, fp)?;
+                    fp = e.fp_acc(fp64, fp, n)?;
                 }
                 fp
             }
             Value::Record(r) => {
+                *n += 5;
                 let mut fp = fp64.extend_byte(fp, FCNRCDVALUE);
                 fp = fp64.extend_int(fp, r.names.len() as i32);
-                for (n, v) in r.iter_sorted() {
+                for (name, v) in r.iter_sorted() {
+                    let len = java_len(name.as_str());
+                    *n += 5 + len as u64;
                     fp = fp64.extend_byte(fp, STRINGVALUE);
-                    fp = fp64.extend_int(fp, java_len(n.as_str()));
-                    fp = fp64.extend_str(fp, n.as_str());
-                    fp = v.fingerprint(fp64, fp)?;
+                    fp = fp64.extend_int(fp, len);
+                    fp = fp64.extend_str(fp, name.as_str());
+                    fp = v.fp_acc(fp64, fp, n)?;
                 }
                 fp
             }
             Value::Fcn(f) => {
+                *n += 5;
                 let mut fp = fp64.extend_byte(fp, FCNRCDVALUE);
                 fp = fp64.extend_int(fp, f.values.len() as i32);
                 match &f.domain {
                     FcnDomain::Interval(lo, _) => {
+                        *n += 5 * f.values.len() as u64;
                         for (i, v) in f.values.iter().enumerate() {
                             fp = fp64.extend_byte(fp, INTVALUE);
                             fp = fp64.extend_int(fp, lo.wrapping_add(i as i32));
-                            fp = v.fingerprint(fp64, fp)?;
+                            fp = v.fp_acc(fp64, fp, n)?;
                         }
                     }
                     FcnDomain::Values(d) => {
                         for (k, v) in d.iter().zip(f.values.iter()) {
-                            fp = k.fingerprint(fp64, fp)?;
-                            fp = v.fingerprint(fp64, fp)?;
+                            fp = k.fp_acc(fp64, fp, n)?;
+                            fp = v.fp_acc(fp64, fp, n)?;
                         }
                     }
                 }
                 fp
             }
-            Value::FcnLambda(_) => self.to_explicit_fcn()?.fingerprint(fp64, fp)?,
+            Value::FcnLambda(_) => self.to_explicit_fcn()?.fp_acc(fp64, fp, n)?,
             Value::Op(o) => {
                 return Err(EvalError::new(format!("Attempted to fingerprint the operator {}", o.name())))
             }
@@ -2043,7 +2121,19 @@ pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
         return Ok(None);
     }
     for (i, x) in d.iter().enumerate() {
-        if x.equals(arg)? {
+        // Same-kind keys compare directly; any other pair goes through
+        // `equals` (which raises TLC's errors for incomparable values).
+        let eq = match (x, arg) {
+            (Value::Model(a), Value::Model(b)) if Arc::ptr_eq(a, b) => true,
+            // Interned names are equal iff they are the same IStrData.
+            (Value::Model(a), Value::Model(b)) if a.typ == b.typ || a.typ == 0 || b.typ == 0 => {
+                std::ptr::eq(a.name.0, b.name.0)
+            }
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => a == b,
+            _ => x.equals(arg)?,
+        };
+        if eq {
             return Ok(Some(i));
         }
     }
@@ -2781,4 +2871,26 @@ fn lazy_cache_put(l: &Arc<LazySet>, v: &Arc<Vec<Value>>) {
         c.retain(|_, (w, _)| w.strong_count() > 0);
     }
     c.insert(Arc::as_ptr(l) as usize, (Arc::downgrade(l), v.clone()));
+}
+
+// ------------------------------------------------------ fingerprint cache
+
+/// Composites with at least this many elements use the fingerprint cache.
+const FP_CACHE_MIN: usize = 4;
+const FP_CACHE_SIZE: usize = 4096;
+
+struct FpCacheEntry {
+    key: usize,
+    poly: u64,
+    /// Keeps the value alive so its address cannot be reused while cached.
+    #[allow(dead_code)]
+    keep: Value,
+    c: u64,
+    len: u64,
+    table: Option<crate::fp64::ShiftTable>,
+}
+
+thread_local! {
+    static FP_CACHE: std::cell::RefCell<Vec<Option<FpCacheEntry>>> =
+        std::cell::RefCell::new((0..FP_CACHE_SIZE).map(|_| None).collect());
 }

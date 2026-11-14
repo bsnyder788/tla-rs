@@ -289,9 +289,22 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 Ok(())
             }
+            // Common case `\E x \in S`: iterate the elements directly.
+            Exists(bounds, body) if bounds.len() == 1 && matches!(bounds[0], crate::ir::BoundIr::Names(1, _)) => {
+                let elems = {
+                    let ctx = self.ctx();
+                    crate::eval::bound_elems(&ctx, &bounds[0], env)?
+                };
+                for e in elems.iter() {
+                    let env2 = env.push(e.clone());
+                    self.gen(body, &env2, cont)?;
+                    if self.stopped {
+                        break;
+                    }
+                }
+                Ok(())
+            }
             Exists(bounds, body) => {
-                let ctx_spec = self.spec.clone();
-                let _ = ctx_spec;
                 // Enumerate bindings, then recurse.
                 let mut envs = vec![];
                 {

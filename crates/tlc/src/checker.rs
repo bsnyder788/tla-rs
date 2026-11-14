@@ -237,13 +237,35 @@ pub struct Features {
 }
 
 static FEATURES: std::sync::RwLock<Option<Arc<Features>>> = std::sync::RwLock::new(None);
+/// Bumped by `set_features`; lets `features()` serve a per-thread cache.
+static FEATURES_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Hot-path flags derived from the features: plain state fingerprints (no
+/// symmetry/VIEW) and the presence of `_POSSIBLE` predicates.
+static PLAIN_FP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static HAS_POSSIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    static FEATURES_CACHE: std::cell::RefCell<(u64, Arc<Features>)> = std::cell::RefCell::new((0, Arc::default()));
+}
 
 pub fn set_features(f: Features) {
+    use std::sync::atomic::Ordering::SeqCst;
+    PLAIN_FP.store(f.perms.is_empty() && f.view.is_none(), SeqCst);
+    HAS_POSSIBLE.store(!f.possible.is_empty(), SeqCst);
     *FEATURES.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    FEATURES_GEN.fetch_add(1, SeqCst);
 }
 
 pub fn features() -> Arc<Features> {
-    FEATURES.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+    let g = FEATURES_GEN.load(std::sync::atomic::Ordering::Acquire);
+    FEATURES_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != g {
+            let f = FEATURES.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+            *c = (g, f);
+        }
+        c.1.clone()
+    })
 }
 
 /// `_POSSIBLE` witness counts (`TLCGet("s:_possible")`), in first-seen order.
@@ -255,6 +277,9 @@ pub fn reset_possible_counts() {
 
 /// `_Possible!_Track(pred, name)`: evaluated like a constraint (always TRUE).
 pub(crate) fn track_possible(spec: &Arc<Spec>, s0: &[Value], s1: Option<&[Value]>, action_level: bool) -> VResult<()> {
+    if !HAS_POSSIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
     let f = features();
     for p in f.possible.iter().filter(|p| p.action_level == action_level) {
         let ctx = Ctx::new(spec, StateView::Full(s0), s1.map(StateView::Full).unwrap_or(StateView::None));
@@ -608,6 +633,13 @@ pub fn permute(v: &Value, perm: &[(Value, Value)]) -> VResult<Value> {
 
 /// `TLCStateMut.fingerPrint`: symmetry reduction and VIEW.
 pub fn state_fingerprint(spec: &Arc<Spec>, fp64: &Fp64, s: &[Value]) -> VResult<u64> {
+    if PLAIN_FP.load(std::sync::atomic::Ordering::Relaxed) {
+        let mut fp = fp64.new_fp();
+        for v in s {
+            fp = v.fingerprint(fp64, fp)?;
+        }
+        return Ok(fp);
+    }
     let f = features();
     if f.perms.is_empty() && f.view.is_none() {
         let mut fp = fp64.new_fp();

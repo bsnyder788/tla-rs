@@ -141,10 +141,24 @@ const ONE: u64 = 0x8000000000000000;
 const ZERO: u64 = 0;
 const X63: u64 = 0x1;
 
+/// Table for `Fp64::shift` by a fixed byte count.
+pub type ShiftTable = std::rc::Rc<Box<[[u64; 256]; 8]>>;
+
+thread_local! {
+    /// `shift` tables per (polynomial, byte count).
+    static SHIFT_TABLES: std::cell::RefCell<std::collections::HashMap<(u64, u64), ShiftTable>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 #[derive(Clone)]
 pub struct Fp64 {
     pub irred_poly: u64,
     table: [u64; 256],
+    /// Slicing tables: `slice[k][i]` is `table[i]` extended by `k` further
+    /// zero bytes. They let `extend_int`/`extend_long`/`extend_str` absorb
+    /// 4 or 8 bytes per step instead of one (FP64 is linear over GF(2), like a
+    /// reflected CRC), with results identical to the byte-at-a-time loop.
+    slice: Box<[[u64; 256]; 8]>,
 }
 
 impl Fp64 {
@@ -170,7 +184,114 @@ impl Fp64 {
             }
             *slot = v;
         }
-        Fp64 { irred_poly: poly, table }
+        let mut slice = Box::new([[0u64; 256]; 8]);
+        slice[0] = table;
+        for k in 1..8 {
+            for i in 0..256 {
+                let prev = slice[k - 1][i];
+                slice[k][i] = (prev >> 8) ^ table[(prev & 0xff) as usize];
+            }
+        }
+        Fp64 { irred_poly: poly, table, slice }
+    }
+
+    /// Absorb the 4 bytes of `x` (lowest first), i.e. 4 × `extend_byte`.
+    #[inline(always)]
+    fn extend4(&self, fp: u64, x: u32) -> u64 {
+        let t = &self.slice;
+        let v = fp ^ x as u64;
+        (fp >> 32)
+            ^ t[3][(v & 0xff) as usize]
+            ^ t[2][((v >> 8) & 0xff) as usize]
+            ^ t[1][((v >> 16) & 0xff) as usize]
+            ^ t[0][((v >> 24) & 0xff) as usize]
+    }
+
+    /// Absorb the 8 bytes of `x` (lowest first), i.e. 8 × `extend_byte`.
+    #[inline(always)]
+    fn extend8(&self, fp: u64, x: u64) -> u64 {
+        let t = &self.slice;
+        let v = fp ^ x;
+        t[7][(v & 0xff) as usize]
+            ^ t[6][((v >> 8) & 0xff) as usize]
+            ^ t[5][((v >> 16) & 0xff) as usize]
+            ^ t[4][((v >> 24) & 0xff) as usize]
+            ^ t[3][((v >> 32) & 0xff) as usize]
+            ^ t[2][((v >> 40) & 0xff) as usize]
+            ^ t[1][((v >> 48) & 0xff) as usize]
+            ^ t[0][(v >> 56) as usize]
+    }
+
+    /// `fp` extended by `n` zero bytes. Since FP64 is linear over GF(2),
+    /// `F(fp, bytes) = shift(fp, len(bytes)) ^ F(0, bytes)`, which lets the
+    /// fingerprint contribution of an immutable value be cached.
+    pub fn shift(&self, fp: u64, n: u64) -> u64 {
+        match self.shift_table(n) {
+            Some(t) => Self::apply_shift(&t, fp),
+            None => self.shift_steps(fp, n),
+        }
+    }
+
+    /// Precomputed table for `shift(_, n)` (None when stepping is as cheap or
+    /// the table cache is full).
+    pub fn shift_table(&self, n: u64) -> Option<ShiftTable> {
+        if n <= 32 {
+            return None;
+        }
+        SHIFT_TABLES.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(t) = c.get(&(self.irred_poly, n)) {
+                return Some(t.clone());
+            }
+            if c.len() >= 1024 {
+                return None;
+            }
+            // Images of the 64 basis vectors, combined per byte of `fp`.
+            let mut basis = [0u64; 64];
+            for (b, slot) in basis.iter_mut().enumerate() {
+                *slot = self.shift_steps(1u64 << b, n);
+            }
+            let mut t = Box::new([[0u64; 256]; 8]);
+            for (p, row) in t.iter_mut().enumerate() {
+                for x in 1..256usize {
+                    let low = x.trailing_zeros() as usize;
+                    row[x] = row[x & (x - 1)] ^ basis[8 * p + low];
+                }
+            }
+            let t: ShiftTable = std::rc::Rc::new(t);
+            c.insert((self.irred_poly, n), t.clone());
+            Some(t)
+        })
+    }
+
+    #[inline]
+    pub fn apply_shift(t: &[[u64; 256]; 8], fp: u64) -> u64 {
+        t[0][(fp & 0xff) as usize]
+            ^ t[1][((fp >> 8) & 0xff) as usize]
+            ^ t[2][((fp >> 16) & 0xff) as usize]
+            ^ t[3][((fp >> 24) & 0xff) as usize]
+            ^ t[4][((fp >> 32) & 0xff) as usize]
+            ^ t[5][((fp >> 40) & 0xff) as usize]
+            ^ t[6][((fp >> 48) & 0xff) as usize]
+            ^ t[7][(fp >> 56) as usize]
+    }
+
+    pub fn shift_steps(&self, mut fp: u64, mut n: u64) -> u64 {
+        while n >= 8 {
+            fp = self.extend8(fp, 0);
+            n -= 8;
+        }
+        while n > 0 {
+            fp = self.extend_byte(fp, 0);
+            n -= 1;
+        }
+        fp
+    }
+
+    /// `extend_byte(fp, tag)` followed by `extend_int(.., x)`.
+    #[inline]
+    pub fn extend_tag_int(&self, fp: u64, tag: u8, x: i32) -> u64 {
+        self.extend_int(self.extend_byte(fp, tag), x)
     }
 
     #[inline]
@@ -190,30 +311,25 @@ impl Fp64 {
     }
 
     #[inline]
-    pub fn extend_int(&self, mut fp: u64, x: i32) -> u64 {
-        let mut x = x as u32;
-        for _ in 0..4 {
-            fp = self.extend_byte(fp, (x & 0xff) as u8);
-            x >>= 8;
-        }
-        fp
+    pub fn extend_int(&self, fp: u64, x: i32) -> u64 {
+        self.extend4(fp, x as u32)
     }
 
     #[inline]
-    pub fn extend_long(&self, mut fp: u64, x: u64) -> u64 {
-        let mut x = x;
-        for _ in 0..8 {
-            fp = self.extend_byte(fp, (x & 0xff) as u8);
-            x >>= 8;
-        }
-        fp
+    pub fn extend_long(&self, fp: u64, x: u64) -> u64 {
+        self.extend8(fp, x)
     }
 
     /// `Extend(long, String)`: iterates Java chars (UTF-16 code units).
     pub fn extend_str(&self, mut fp: u64, s: &str) -> u64 {
         if s.is_ascii() {
-            for &b in s.as_bytes() {
-                fp = self.extend_byte(fp, b);
+            let b = s.as_bytes();
+            let mut chunks = b.chunks_exact(8);
+            for c in &mut chunks {
+                fp = self.extend8(fp, u64::from_le_bytes(c.try_into().unwrap()));
+            }
+            for &x in chunks.remainder() {
+                fp = self.extend_byte(fp, x);
             }
             return fp;
         }
@@ -235,6 +351,49 @@ pub fn java_len(s: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The sliced extend functions agree with the byte-at-a-time definition.
+    #[test]
+    fn slicing_matches_bytewise() {
+        for idx in [0usize, 1, 7, 130] {
+            let f = Fp64::new(idx);
+            let bytes = |mut fp: u64, bs: &[u8]| {
+                for &b in bs {
+                    fp = f.extend_byte(fp, b);
+                }
+                fp
+            };
+            let mut seed = 0x9e3779b97f4a7c15u64 ^ idx as u64;
+            for _ in 0..2000 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let fp = seed;
+                let x = (seed >> 17) as i32;
+                assert_eq!(f.extend_int(fp, x), bytes(fp, &(x as u32).to_le_bytes()));
+                assert_eq!(f.extend_long(fp, seed.rotate_left(13)), bytes(fp, &seed.rotate_left(13).to_le_bytes()));
+            }
+            for s in ["", "a", "abcdefg", "abcdefgh", "abcdefghi", "the quick brown fox jumps"] {
+                assert_eq!(f.extend_str(f.new_fp(), s), bytes(f.new_fp(), s.as_bytes()));
+            }
+        }
+    }
+
+    /// `F(fp, bytes) = shift(fp, len) ^ F(0, bytes)`.
+    #[test]
+    fn shift_linearity() {
+        let f = Fp64::new(3);
+        for len in [0usize, 1, 7, 8, 31, 32, 33, 100, 517] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let run = |mut fp: u64| {
+                for &b in &bytes {
+                    fp = f.extend_byte(fp, b);
+                }
+                fp
+            };
+            for fp in [f.new_fp(), 0x0123_4567_89ab_cdef, u64::MAX] {
+                assert_eq!(run(fp), f.shift(fp, len as u64) ^ run(0), "len {}", len);
+            }
+        }
+    }
+
     #[test]
     fn deterministic() {
         let f = Fp64::new(0);
