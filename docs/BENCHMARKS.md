@@ -87,15 +87,32 @@ expressions (`ArgExpr`: `G(x + i, y + i)` etc., 40M states, 28.4 s → 27.3 s),
 neutral on the benchmark specs and VoteProof, whose arguments are almost all
 already-bound locals (no thunk was ever allocated for those).
 
+**Multi-slot environment nodes** (follow-up): a call's arguments are now
+bound as *one* environment node (`EnvNodeOf<[Slot; K]>`, coerced to the
+unsized `EnvNodeOf<[Slot]>`, so it is a single exact-size allocation),
+built directly on top of the operator's definition environment
+(`bind_args_onto`) instead of being bound and then re-pushed node by node. Env
+access goes through a small API (`slot`, `resolved`, `share`, `try_slot`,
+`iter_slots`, `drop_n`). Forwarded arguments are `Slot::Fwd(node, index)`.
+
+| Workload (vs previous build) | before | after | change |
+|---|---:|---:|---:|
+| ArgExpr (expression arguments, 40M states) | 26.1 s | 16.7 s | −36% |
+| Philosophers | 0.79 s | 0.75 s | −5% |
+| TwoPhase / Counter2D | | | ±0% |
+| Hanoi | 0.187 s | 0.193 s | +3.6% |
+| VoteProof | 10.0 s | 10.5 s | +4.8% |
+
+The cost: `Env` became a 16-byte fat pointer and slots grew to 64 bytes, so
+the many single-binding nodes of quantifier-heavy specs (VoteProof, whose
+operator arguments are almost all plain values) got a little more expensive.
+
 ### Where the time goes now
 
-* Allocation of environments: each operator argument still gets its own
-  `Arc` env node, and each quantifier binding pushes one node. Profiles of
-  VoteProof attribute most remaining `malloc` time to `bind_args` (one node
-  per argument) and `bind_names`. Pushing all of a call's arguments as one
-  multi-slot node would turn N allocations into 1, but changes the env
-  representation (`Env` would need a slot offset, and the ~25 places that walk
-  nodes one slot at a time would change).
+* Environment nodes are now 96 bytes (64-byte slots, 16-byte fat `Env`
+  pointers); every quantifier binding still allocates one. Shrinking `Env`
+  back to a thin 8-byte pointer would need a hand-rolled tagged pointer
+  (`unsafe` Clone/Drop) — likely worth a few percent on binding-heavy specs.
 * Function application on small domains, value drops of duplicate
   successors, and the remaining fingerprinting of new values.
 * Only single-worker runs are compared; the Rust port does not yet implement

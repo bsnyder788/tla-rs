@@ -339,7 +339,7 @@ impl<'a> Proc<'a> {
             }
             IrKind::Local(k) => {
                 if env.0.is_some() {
-                    match env.node(*k).resolved() {
+                    match env.resolved(*k) {
                         Slot::Thunk(t) => self.collect_vars(&t.ir, &t.env, out, ok, depth + 1),
                         // A component bound to a value (e.g. an instance
                         // parameter): Java's SubscriptCollector gives up.
@@ -506,11 +506,7 @@ fn bind_lazy(args: &[IrRef], env: &Env) -> Env {
 /// (`CallLocal(k, args)` or a zero-arity `Local(k)`) into its body and
 /// environment, with the arguments bound lazily (Java's `getOpContext`).
 fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef, Env)> {
-    let mut cur = env.0.as_ref();
-    for _ in 0..k {
-        cur = cur?.next.0.as_ref();
-    }
-    match cur?.resolved() {
+    match env.try_slot(k)?.resolved() {
         Slot::Let(defs, j, _) => {
             let d = &defs[*j];
             if d.fcn.is_some() || d.arity != args.len() {

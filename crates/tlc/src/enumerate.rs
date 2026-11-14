@@ -127,7 +127,7 @@ impl<'a, 's> Gen<'a, 's> {
                 let b = self.spec.ops[*id].body.as_ref()?;
                 self.unprimed_var(b, &Env::empty())
             }
-            IrKind::Local(k) => match env.node(*k).resolved() {
+            IrKind::Local(k) => match env.resolved(*k) {
                 Slot::Thunk(t) => self.unprimed_var(&t.ir, &t.env),
                 _ => None,
             },
@@ -160,7 +160,7 @@ impl<'a, 's> Gen<'a, 's> {
                 let b = self.spec.ops[*id].body.as_ref()?;
                 self.target(b, &Env::empty())
             }
-            (IrKind::Local(k), _) => match env.node(*k).resolved() {
+            (IrKind::Local(k), _) => match env.resolved(*k) {
                 Slot::Thunk(t) => self.target(&t.ir, &t.env),
                 // A zero-arity LET definition: look through to its body.
                 Slot::Let(defs, j, _) if defs[*j].arity == 0 && defs[*j].fcn.is_none() => {
@@ -432,23 +432,13 @@ impl<'a, 's> Gen<'a, 's> {
                 }
             }
             CallLocal(k, args) => {
-                if let Slot::Let(defs, j, _) = env.node(*k).resolved() {
+                if let Slot::Let(defs, j, _) = env.resolved(*k) {
                     let n = defs.len();
-                    let mut e = env.drop_n(*k - (n - 1 - j));
-                    let bound = {
+                    let def_env = env.drop_n(*k - (n - 1 - j));
+                    let e = {
                         let ctx = self.ctx();
-                        bind_args(&ctx, args, env)?
+                        crate::eval::bind_args_onto(&ctx, args, env, &def_env, false)?
                     };
-                    let mut nodes = vec![];
-                    let mut cur = bound;
-                    for _ in 0..args.len() {
-                        let nd = cur.0.clone().unwrap();
-                        cur = nd.next.clone();
-                        nodes.push(nd);
-                    }
-                    for nd in nodes.into_iter().rev() {
-                        e = e.push_slot(crate::eval::share_slot(&nd));
-                    }
                     let body = defs[*j].body.clone();
                     return self.gen(&body, &e, cont);
                 }
@@ -460,12 +450,12 @@ impl<'a, 's> Gen<'a, 's> {
             }
             Local(k) => {
                 // An action passed as an operator argument: enumerate through the thunk.
-                if let Slot::Thunk(t) = env.node(*k).resolved() {
+                if let Slot::Thunk(t) = env.resolved(*k) {
                     let (tir, tenv) = (t.ir.clone(), t.env.clone());
                     return self.gen(&tir, &tenv, cont);
                 }
                 // Zero-arity LET definition used as an action.
-                if let Slot::Let(defs, j, _) = env.node(*k).resolved() {
+                if let Slot::Let(defs, j, _) = env.resolved(*k) {
                     if defs[*j].fcn.is_none() {
                         let n = defs.len();
                         let e = env.drop_n(*k - (n - 1 - j));
@@ -769,7 +759,7 @@ impl<'a, 's> Gen<'a, 's> {
                     self.collect_unchanged(b, &Env::empty(), vars, other)?;
                 }
             }
-            IrKind::Local(k) => match env.node(*k).resolved() {
+            IrKind::Local(k) => match env.resolved(*k) {
                 Slot::Thunk(t) => {
                     self.collect_unchanged(&t.ir.clone(), &t.env.clone(), vars, other)?
                 }

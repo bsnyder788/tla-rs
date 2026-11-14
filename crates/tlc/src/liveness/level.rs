@@ -22,11 +22,7 @@ pub struct Leveler<'a> {
 
 /// Get the env slot `k` (0 = innermost) if it exists.
 fn env_slot(env: &Env, k: usize) -> Option<&Slot> {
-    let mut cur = env.0.as_ref()?;
-    for _ in 0..k {
-        cur = cur.next.0.as_ref()?;
-    }
-    Some(cur.resolved())
+    env.try_slot(k).map(|s| s.resolved())
 }
 
 impl<'a> Leveler<'a> {
@@ -82,7 +78,7 @@ impl<'a> Leveler<'a> {
             None => return 0,
         };
         match slot {
-            Slot::Val(_) | Slot::Fwd(_) => 0,
+            Slot::Val(_) | Slot::Fwd(..) => 0,
             Slot::Thunk(t) => {
                 let (ir, tenv) = (t.ir.clone(), t.env.clone());
                 self.level(&ir, &tenv)

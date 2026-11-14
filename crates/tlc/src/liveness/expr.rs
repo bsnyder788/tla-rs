@@ -541,11 +541,10 @@ pub fn contains_box(e: &P) -> bool {
 /// thunk values (which may depend on the state) must not be reused.
 pub fn fresh_env(env: &Env) -> Env {
     let mut slots = vec![];
-    let mut cur = env.0.as_ref();
-    while let Some(n) = cur {
+    for n in env.iter_slots() {
         slots.push(match n.resolved() {
             Slot::Val(v) => Slot::Val(v.clone()),
-            Slot::Fwd(_) => unreachable!("resolved() never yields Fwd"),
+            Slot::Fwd(..) => unreachable!("resolved() never yields Fwd"),
             Slot::Thunk(t) => Slot::Thunk(Thunk {
                 ir: t.ir.clone(),
                 env: fresh_env(&t.env),
@@ -553,7 +552,6 @@ pub fn fresh_env(env: &Env) -> Env {
             }),
             Slot::Let(defs, j, _) => Slot::Let(defs.clone(), *j, OnceLock::new()),
         });
-        cur = n.next.0.as_ref();
     }
     let mut e = Env::empty();
     for s in slots.into_iter().rev() {

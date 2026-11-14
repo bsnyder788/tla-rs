@@ -13,45 +13,38 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Clone, Default, Debug)]
 pub struct Env(pub Option<Arc<EnvNode>>);
 
+/// An environment node holding one or more slots in a single allocation
+/// (`Arc<EnvNodeOf<[Slot; K]>>` coerces to `Arc<EnvNode>`). A call's arguments
+/// are pushed as one node. `slots[len - 1]` is the innermost slot.
 #[derive(Debug)]
-pub struct EnvNode {
-    pub slot: Slot,
+pub struct EnvNodeOf<S: ?Sized> {
     pub next: Env,
+    pub slots: S,
 }
+pub type EnvNode = EnvNodeOf<[Slot]>;
 
 #[derive(Debug)]
 pub enum Slot {
     Val(Value),
     /// A lazily evaluated operator argument (TLC's `LazyValue`), stored inline
-    /// in its environment node (one allocation per argument).
+    /// in its environment node.
     Thunk(Thunk),
     /// j-th definition of a LET group (`defs`).
     Let(Arc<Vec<LetDef>>, usize, OnceLock<Value>),
-    /// The same argument as the `Thunk` node it points to (an argument passed
-    /// straight through to another operator), sharing its cache like a shared
-    /// `LazyValue`. Always points at a `Thunk` node (never at a `Fwd`).
-    Fwd(Arc<EnvNode>),
+    /// The same argument as the `Thunk` slot it points to (node, index): an
+    /// argument passed straight through to another operator, sharing its
+    /// cache like a shared `LazyValue`. Never points at a `Fwd`.
+    Fwd(Arc<EnvNode>, u32),
 }
 
-impl EnvNode {
+impl Slot {
     /// The slot, following a `Fwd` to the argument it shares.
     #[inline]
     pub fn resolved(&self) -> &Slot {
-        match &self.slot {
-            Slot::Fwd(n) => &n.slot,
+        match self {
+            Slot::Fwd(n, i) => &n.slots[*i as usize],
             s => s,
         }
-    }
-}
-
-/// A slot for re-pushing the argument held by `nd` elsewhere (sharing a lazy
-/// argument's cache instead of copying it).
-pub fn share_slot(nd: &Arc<EnvNode>) -> Slot {
-    match &nd.slot {
-        Slot::Val(v) => Slot::Val(v.clone()),
-        Slot::Thunk(_) => Slot::Fwd(nd.clone()),
-        Slot::Fwd(t) => Slot::Fwd(t.clone()),
-        Slot::Let(..) => unreachable!("LET slots are not re-pushed"),
     }
 }
 
@@ -67,33 +60,129 @@ impl Env {
         Env(None)
     }
     #[inline]
-    pub fn push(&self, v: Value) -> Env {
-        Env(Some(Arc::new(EnvNode {
-            slot: Slot::Val(v),
-            next: self.clone(),
-        })))
-    }
-    pub fn push_slot(&self, slot: Slot) -> Env {
-        Env(Some(Arc::new(EnvNode {
-            slot,
-            next: self.clone(),
-        })))
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
     }
     #[inline]
-    pub fn node(&self, k: usize) -> &Arc<EnvNode> {
+    pub fn push(&self, v: Value) -> Env {
+        self.push_slot(Slot::Val(v))
+    }
+    #[inline]
+    pub fn push_slot(&self, slot: Slot) -> Env {
+        let n: Arc<EnvNode> = Arc::new(EnvNodeOf { next: self.clone(), slots: [slot] });
+        Env(Some(n))
+    }
+    /// Push a prepared multi-slot node (its `next` must be `self`).
+    #[inline]
+    pub fn push_node<const K: usize>(&self, node: EnvNodeOf<[Slot; K]>) -> Env {
+        debug_assert!(matches!((&node.next.0, &self.0), (None, None)) || matches!((&node.next.0, &self.0), (Some(a), Some(b)) if Arc::ptr_eq(a, b)));
+        let n: Arc<EnvNode> = Arc::new(node);
+        Env(Some(n))
+    }
+    /// Push `slots` (outermost first) as one node (several nodes for long lists).
+    pub fn push_slots(&self, mut slots: Vec<Slot>) -> Env {
+        let next = self.clone();
+        let n: Arc<EnvNode> = match slots.len() {
+            0 => return next,
+            1 => return next.push_slot(slots.pop().unwrap()),
+            2 => {
+                let b = slots.pop().unwrap();
+                let a = slots.pop().unwrap();
+                Arc::new(EnvNodeOf { next, slots: [a, b] })
+            }
+            3 => {
+                let c = slots.pop().unwrap();
+                let b = slots.pop().unwrap();
+                let a = slots.pop().unwrap();
+                Arc::new(EnvNodeOf { next, slots: [a, b, c] })
+            }
+            4 => {
+                let d = slots.pop().unwrap();
+                let c = slots.pop().unwrap();
+                let b = slots.pop().unwrap();
+                let a = slots.pop().unwrap();
+                Arc::new(EnvNodeOf { next, slots: [a, b, c, d] })
+            }
+            _ => {
+                let rest = slots.split_off(4);
+                return next.push_slots(slots).push_slots(rest);
+            }
+        };
+        Env(Some(n))
+    }
+    /// Node and index of slot `k` (0 = innermost).
+    #[inline]
+    fn locate(&self, mut k: usize) -> (&Arc<EnvNode>, usize) {
         let mut cur = self.0.as_ref().expect("env underflow");
-        for _ in 0..k {
+        loop {
+            let n = cur.slots.len();
+            if k < n {
+                return (cur, n - 1 - k);
+            }
+            k -= n;
             cur = cur.next.0.as_ref().expect("env underflow");
         }
-        cur
     }
-    /// Environment with the top `k` entries dropped.
-    pub fn drop_n(&self, k: usize) -> Env {
-        let mut cur = self.clone();
-        for _ in 0..k {
-            cur = cur.0.as_ref().expect("env underflow").next.clone();
+    /// Slot `k` (0 = innermost), as stored.
+    #[inline]
+    pub fn slot(&self, k: usize) -> &Slot {
+        let (n, i) = self.locate(k);
+        &n.slots[i]
+    }
+    /// Slot `k`, following a `Fwd` to the argument it shares.
+    #[inline]
+    pub fn resolved(&self, k: usize) -> &Slot {
+        self.slot(k).resolved()
+    }
+    /// Slot `k` if it exists.
+    pub fn try_slot(&self, mut k: usize) -> Option<&Slot> {
+        let mut cur = self.0.as_ref()?;
+        loop {
+            let n = cur.slots.len();
+            if k < n {
+                return Some(&cur.slots[n - 1 - k]);
+            }
+            k -= n;
+            cur = cur.next.0.as_ref()?;
         }
-        cur
+    }
+    /// A slot for re-pushing slot `k` elsewhere (sharing a lazy argument's
+    /// cache instead of copying it).
+    pub fn share(&self, k: usize) -> Slot {
+        let (n, i) = self.locate(k);
+        match &n.slots[i] {
+            Slot::Val(v) => Slot::Val(v.clone()),
+            Slot::Thunk(_) => Slot::Fwd(n.clone(), i as u32),
+            Slot::Fwd(t, j) => Slot::Fwd(t.clone(), *j),
+            Slot::Let(..) => unreachable!("LET slots are not re-pushed"),
+        }
+    }
+    /// All slots, innermost first.
+    pub fn iter_slots(&self) -> impl Iterator<Item = &Slot> {
+        let mut cur = self.0.as_ref();
+        let mut i = cur.map(|n| n.slots.len()).unwrap_or(0);
+        std::iter::from_fn(move || loop {
+            let n = cur?;
+            if i > 0 {
+                i -= 1;
+                return Some(&n.slots[i]);
+            }
+            cur = n.next.0.as_ref();
+            i = cur.map(|n| n.slots.len()).unwrap_or(0);
+        })
+    }
+    /// Environment with the top `k` entries dropped. `k` must end on a node
+    /// boundary (it does for every use: LET groups are pushed one slot per
+    /// node, and argument nodes are only ever dropped as a whole).
+    pub fn drop_n(&self, mut k: usize) -> Env {
+        let mut cur = self;
+        while k > 0 {
+            let n = cur.0.as_ref().expect("env underflow");
+            assert!(k >= n.slots.len(), "drop_n into the middle of an env node");
+            k -= n.slots.len();
+            cur = &n.next;
+        }
+        cur.clone()
     }
 }
 
@@ -569,8 +658,7 @@ fn not_bool_err(v: Value, what: &str) -> EvalError {
 
 /// Look up a local slot, forcing thunks / LET definitions.
 pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
-    let node = env.node(k);
-    match node.resolved() {
+    match env.resolved(k) {
         Slot::Val(v) => Ok(v.clone()),
         Slot::Thunk(t) => {
             // Inside a prime the argument must be re-evaluated in the next state.
@@ -587,7 +675,7 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
             }
             Ok(v)
         }
-        Slot::Fwd(_) => unreachable!("resolved() never yields Fwd"),
+        Slot::Fwd(..) => unreachable!("resolved() never yields Fwd"),
         Slot::Let(defs, j, cache) => {
             if !ctx.primed {
                 if let Some(v) = cache.get() {
@@ -913,50 +1001,85 @@ fn bind_names(
 
 /// Bind call arguments lazily (like TLC's LazyValue).
 pub fn bind_args(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
-    let mut out = Env::empty();
-    for a in args {
-        out = match &a.kind {
-            IrKind::Lit(v) => out.push(v.clone()),
-            IrKind::Local(k) => match env.node(*k).resolved() {
-                Slot::Val(v) => out.push(v.clone()),
-                // Keep thunks and LET definitions lazy (they may denote
-                // not-yet-assigned or primed variables); a passed-through
-                // argument shares the original's cache.
-                Slot::Thunk(_) | Slot::Fwd(_) => out.push_slot(share_slot(env.node(*k))),
-                Slot::Let(..) => out.push_slot(Slot::Thunk(Thunk {
-                    ir: a.clone(),
-                    env: env.clone(),
-                    cache: OnceLock::new(),
-                })),
-            },
-            // A state variable argument stays an expression (it may be primed
-            // in the body, e.g. `Foo(a) == a' = ...`); its current value is
-            // pre-cached for unprimed uses.
-            IrKind::Var(i) => {
-                let cache = OnceLock::new();
-                // Once assigned, a variable's value is fixed for the lifetime of
-                // this thunk (also during Init enumeration).
-                if let Some(v) = ctx.s0.get(*i) {
-                    let _ = cache.set(v.clone());
-                }
-                out.push_slot(Slot::Thunk(Thunk {
-                    ir: a.clone(),
-                    env: env.clone(),
-                    cache,
-                }))
-            }
-            IrKind::OpRef(_)
-            | IrKind::BuiltinRef(_)
-            | IrKind::LocalOpRef(_)
-            | IrKind::Lambda(..) => out.push(eval(ctx, a, env)?),
-            _ => out.push_slot(Slot::Thunk(Thunk {
-                ir: a.clone(),
-                env: env.clone(),
-                cache: OnceLock::new(),
-            })),
+    bind_args_onto(ctx, args, env, &Env::empty(), false)
+}
+
+/// Bind call arguments (evaluated in `env`) as one node on top of `base`.
+/// With `nocache`, argument thunks never cache their values.
+pub fn bind_args_onto(ctx: &Ctx, args: &[IrRef], env: &Env, base: &Env, nocache: bool) -> VResult<Env> {
+    let f = |a: &IrRef| arg_slot(ctx, a, env, nocache);
+    // Built directly per arity (left to right), without a temporary buffer.
+    Ok(match args {
+        [] => base.clone(),
+        [a] => base.push_slot(f(a)?),
+        [a, b] => {
+            let (x, y) = (f(a)?, f(b)?);
+            base.push_node(EnvNodeOf { next: base.clone(), slots: [x, y] })
+        }
+        [a, b, c] => {
+            let (x, y, z) = (f(a)?, f(b)?, f(c)?);
+            base.push_node(EnvNodeOf { next: base.clone(), slots: [x, y, z] })
+        }
+        [a, b, c, d] => {
+            let (x, y, z, w) = (f(a)?, f(b)?, f(c)?, f(d)?);
+            base.push_node(EnvNodeOf { next: base.clone(), slots: [x, y, z, w] })
+        }
+        _ => base.push_slots(args.iter().map(f).collect::<VResult<Vec<_>>>()?),
+    })
+}
+
+/// The slot for one call argument (see `bind_args_onto`). Inlined so the
+/// (large) slot is built in place in the new node.
+#[inline(always)]
+fn arg_slot(ctx: &Ctx, a: &IrRef, env: &Env, nocache: bool) -> VResult<Slot> {
+    let thunk = |ir: &IrRef, cache: OnceLock<Value>| -> Slot {
+        let cache = if nocache {
+            let c = OnceLock::new();
+            let _ = c.set(nocache_marker().clone());
+            c
+        } else {
+            cache
         };
+        Slot::Thunk(Thunk { ir: ir.clone(), env: env.clone(), cache })
+    };
+    Ok(match &a.kind {
+        IrKind::Lit(v) => Slot::Val(v.clone()),
+        IrKind::Local(k) => match env.resolved(*k) {
+            Slot::Val(v) => Slot::Val(v.clone()),
+            // Keep thunks and LET definitions lazy (they may denote
+            // not-yet-assigned or primed variables); a passed-through
+            // argument shares the original's cache.
+            Slot::Thunk(t) if nocache => thunk(&t.ir, OnceLock::new()).with_env(t.env.clone()),
+            Slot::Thunk(_) | Slot::Fwd(..) => env.share(*k),
+            Slot::Let(..) => thunk(a, OnceLock::new()),
+        },
+        // A state variable argument stays an expression (it may be primed
+        // in the body, e.g. `Foo(a) == a' = ...`); its current value is
+        // pre-cached for unprimed uses.
+        IrKind::Var(i) => {
+            let cache = OnceLock::new();
+            // Once assigned, a variable's value is fixed for the lifetime of
+            // this thunk (also during Init enumeration).
+            if let Some(v) = ctx.s0.get(*i) {
+                let _ = cache.set(v.clone());
+            }
+            thunk(a, cache)
+        }
+        IrKind::OpRef(_) | IrKind::BuiltinRef(_) | IrKind::LocalOpRef(_) | IrKind::Lambda(..) => {
+            Slot::Val(eval(ctx, a, env)?)
+        }
+        _ => thunk(a, OnceLock::new()),
+    })
+}
+
+impl Slot {
+    /// A thunk slot with its environment replaced.
+    fn with_env(self, e: Env) -> Slot {
+        match self {
+            Slot::Thunk(t) => Slot::Thunk(Thunk { env: e, ..t }),
+            s => s,
+        }
     }
-    Ok(out)
 }
 
 /// Port of `tlc2.tool.CallStack` / `CallStackTool`: when enabled (only while
@@ -1221,8 +1344,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             s1: None,
         }))),
         LocalOpRef(k) => {
-            let node = env.node(*k);
-            match &node.slot {
+            match env.slot(*k) {
                 Slot::Let(defs, j, _) => {
                     let n = defs.len();
                     let def_env = env.drop_n(*k - (n - 1 - j));
@@ -1573,32 +1695,7 @@ fn is_nocache(v: &Value) -> bool {
 /// Like [`bind_args`], for environments that outlive a single state (split
 /// actions, liveness formulas): argument thunks never cache their values.
 pub fn bind_args_nocache(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
-    let bound = bind_args(ctx, args, env)?;
-    // Rebuild, replacing thunks by non-caching copies.
-    let mut nodes = vec![];
-    let mut cur = bound;
-    for _ in 0..args.len() {
-        let nd = cur.0.clone().unwrap();
-        cur = nd.next.clone();
-        nodes.push(nd);
-    }
-    let mut out = Env::empty();
-    for nd in nodes.into_iter().rev() {
-        out = match nd.resolved() {
-            Slot::Thunk(t) => {
-                let c = OnceLock::new();
-                let _ = c.set(nocache_marker().clone());
-                out.push_slot(Slot::Thunk(Thunk {
-                    ir: t.ir.clone(),
-                    env: t.env.clone(),
-                    cache: c,
-                }))
-            }
-            Slot::Val(v) => out.push(v.clone()),
-            Slot::Let(..) | Slot::Fwd(_) => unreachable!(),
-        };
-    }
-    Ok(out)
+    bind_args_onto(ctx, args, env, &Env::empty(), true)
 }
 
 /// Like [`push_let`], but the slots never cache their values.
@@ -1674,10 +1771,9 @@ pub fn pop_enabled_binding() {
 /// state (argument thunks without a cached value, LET definitions)? Closures
 /// capturing such an environment need a state snapshot.
 fn env_needs_state(env: &Env) -> bool {
-    let mut cur = env.0.as_ref();
-    while let Some(n) = cur {
-        match n.resolved() {
-            Slot::Val(_) | Slot::Fwd(_) => {}
+    for slot in env.iter_slots() {
+        match slot.resolved() {
+            Slot::Val(_) | Slot::Fwd(..) => {}
             Slot::Thunk(t) => {
                 let cached = matches!(t.cache.get(), Some(v) if !is_nocache(v));
                 if !cached && (t.ir.uses_state() || t.ir.is_primed()) {
@@ -1691,7 +1787,6 @@ fn env_needs_state(env: &Env) -> bool {
                 }
             }
         }
-        cur = n.next.0.as_ref();
     }
     false
 }
@@ -1705,24 +1800,12 @@ pub fn push_let(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
 }
 
 fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> {
-    let node = env.node(k);
-    match &node.slot {
+    match env.slot(k) {
         Slot::Let(defs, j, _) => {
             let n = defs.len();
             let def_env = env.drop_n(k - (n - 1 - j));
-            let mut e = def_env;
-            let bound = bind_args(ctx, args, env)?;
-            // Re-push bound args (in order) on top of the definition env.
-            let mut vals = vec![];
-            let mut cur = bound;
-            for _ in 0..args.len() {
-                let nd = cur.0.clone().unwrap();
-                vals.push(nd);
-                cur = vals.last().unwrap().next.clone();
-            }
-            for nd in vals.into_iter().rev() {
-                e = e.push_slot(share_slot(&nd));
-            }
+            // The arguments, bound on top of the definition env.
+            let e = bind_args_onto(ctx, args, env, &def_env, false)?;
             eval(ctx, &defs[*j].body, &e)
         }
         _ => {
