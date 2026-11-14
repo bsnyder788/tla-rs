@@ -156,6 +156,8 @@ pub enum LazySet {
     /// A \X B \X ...
     SetOfTuples(Vec<Value>),
     Subset(Value),
+    /// `FiniteSetsExt!kSubset(k, S)` (`KSubsetValue`).
+    KSubset(i32, Value),
     Union(Value),
     Cup(Value, Value),
     Cap(Value, Value),
@@ -359,6 +361,7 @@ impl Value {
                     let ds = d.set_size()?;
                     pow_checked(rs, ds, self)
                 }
+                LazySet::KSubset(k, s) => crate::ksubset::size(*k, s),
                 LazySet::Subset(s) => {
                     let n = s.set_size()?;
                     if n >= 31 {
@@ -454,6 +457,7 @@ impl Value {
                     Ok(false)
                 }
                 LazySet::Subset(_) => Ok(false),
+                LazySet::KSubset(k, s) => crate::ksubset::has_no_elements(*k, s),
                 LazySet::Unnorm(v) => Ok(v.is_empty()),
                 // `elements().nextElement() == null`
                 LazySet::Cup(a, b) => {
@@ -517,6 +521,7 @@ impl Value {
                     all
                 }
                 LazySet::Subset(s) => s.is_finite_set()?,
+                LazySet::KSubset(k, s) => crate::ksubset::is_finite(*k, s)?,
                 LazySet::Union(s) => {
                     if !s.is_enumerable() {
                         return Err(EvalError::new(format!(
@@ -688,6 +693,7 @@ impl Value {
                 LazySet::SetOfRcds(..) => "tlc2.value.impl.SetOfRcdsValue",
                 LazySet::SetOfTuples(..) => "tlc2.value.impl.SetOfTuplesValue",
                 LazySet::Subset(_) => "tlc2.value.impl.SubsetValue",
+                LazySet::KSubset(..) => "tlc2.value.impl.KSubsetValue",
                 LazySet::Union(_) => "tlc2.value.impl.UnionValue",
                 LazySet::Cup(..) => "tlc2.value.impl.SetCupValue",
                 LazySet::Cap(..) => "tlc2.value.impl.SetCapValue",
@@ -1326,6 +1332,18 @@ fn expand_lazy(l: &LazySet) -> bool {
 }
 
 fn write_lazy(out: &mut String, l: &LazySet, whole: &Value) {
+    if let LazySet::KSubset(k, s) = l {
+        // KSubsetValue.toString (swallowing errors).
+        match crate::ksubset::expand(*k, s) {
+            Ok(Some(0)) => out.push_str("{}"),
+            Ok(Some(_)) => match crate::ksubset::to_set_enum(*k, s) {
+                Ok(v) => write_seq(out, "{", "}", &v),
+                Err(_) => crate::ksubset::write_symbolic(out, *k, s),
+            },
+            _ => crate::ksubset::write_symbolic(out, *k, s),
+        }
+        return;
+    }
     if !expand_lazy(l) {
         match l {
             LazySet::SetOfFcns(d, r) => {
@@ -1501,6 +1519,11 @@ impl Value {
                     LazySet::Seq(s) => return s.check_to_string(),
                     LazySet::Subset(s) => {
                         if s.set_size()? >= 7 {
+                            return s.check_to_string();
+                        }
+                    }
+                    LazySet::KSubset(k, s) => {
+                        if crate::ksubset::expand(*k, s)?.is_none() {
                             return s.check_to_string();
                         }
                     }
@@ -1723,6 +1746,18 @@ fn set_equals(a: &Value, b: &Value) -> VResult<bool> {
             }
             return Err(non_eq_err(a, b));
         }
+        // KSubsetValue.equals; SubsetValue.equals(KSubsetValue) delegates to it.
+        if let LazySet::KSubset(k, s) = &**l {
+            if let Some(r) = crate::ksubset::equals(*k, s, b)? {
+                return Ok(r);
+            }
+        } else if let (LazySet::Subset(_), Lazy(m)) = (&**l, b) {
+            if let LazySet::KSubset(k, s) = &**m {
+                if let Some(r) = crate::ksubset::equals(*k, s, a)? {
+                    return Ok(r);
+                }
+            }
+        }
         if let Lazy(m) = b {
             match (&**l, &**m) {
                 // SetOfFcnsValue.equals(SetOfFcnsValue)
@@ -1834,6 +1869,18 @@ fn set_compare(a: &Value, b: &Value) -> VResult<Ordering> {
                 }
             }
             return Err(non_cmp_err(a, b));
+        }
+        // KSubsetValue.compareTo; SubsetValue.compareTo(KSubsetValue) negates it.
+        if let LazySet::KSubset(k, s) = &**l {
+            if let Some(r) = crate::ksubset::compare(*k, s, b)? {
+                return Ok(r);
+            }
+        } else if let (LazySet::Subset(_), Lazy(m)) = (&**l, b) {
+            if let LazySet::KSubset(k, s) = &**m {
+                if let Some(r) = crate::ksubset::compare(*k, s, a)? {
+                    return Ok(r.reverse());
+                }
+            }
         }
         if let (LazySet::Subset(s1), Lazy(m)) = (&**l, b) {
             if let LazySet::Subset(s2) = &**m {
@@ -1977,7 +2024,7 @@ pub fn normalize(v: &mut Vec<Value>) -> VResult<()> {
     Ok(())
 }
 
-fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
+pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
     // FcnRcdValue.selectBinarySearch: normalized domains with at least
     // LINEAR_SEARCH_THRESHOLD (32) elements use Arrays.binarySearch with
     // `domain[mid].compareTo(arg)`, smaller ones a linear `equals` scan.
@@ -2158,6 +2205,10 @@ fn enumerate_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
         // SubsetValue#elementsNormalized already yields normalized order.
         return elements_lazy(l, whole);
     }
+    if let LazySet::KSubset(k, s) = l {
+        // SubsetValue#toSetEnum: KElementEnumerator yields normalized order.
+        return crate::ksubset::to_set_enum(*k, s);
+    }
     let mut v = elements_lazy(l, whole)?;
     normalize(&mut v)?;
     Ok(v)
@@ -2260,6 +2311,7 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             }
             Ok(odometer(&ss, |t| Value::Tuple(Arc::new(t))))
         }
+        LazySet::KSubset(k, s) => crate::ksubset::elements(*k, s),
         LazySet::Subset(s) => {
             s.set_size()?;
             if !s.is_enumerable() || !s.is_finite_set()? {
@@ -2537,6 +2589,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                 }
             }
         },
+        LazySet::KSubset(k, s) => crate::ksubset::member(*k, s, elem),
         LazySet::Subset(s) => {
             if !elem.is_enumerable() {
                 elem.check_to_string()?;

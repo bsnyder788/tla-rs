@@ -135,6 +135,13 @@ impl<'a, 's> Gen<'a, 's> {
             }
             (IrKind::Local(k), _) => match &env.node(*k).slot {
                 Slot::Thunk(t) => self.target(&t.ir, &t.env),
+                // A zero-arity LET definition: look through to its body.
+                Slot::Let(defs, j, _) if defs[*j].arity == 0 && defs[*j].fcn.is_none() => {
+                    let n = defs.len();
+                    let def_env = env.drop_n(*k - (n - 1 - j));
+                    let body = defs[*j].body.clone();
+                    self.target(&body, &def_env)
+                }
                 _ => None,
             },
             _ => None,
@@ -240,7 +247,13 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     fn assign(&mut self, i: usize, v: Value, cont: Option<&Cont>) -> VResult<()> {
-        self.st[i] = Some(state_value(v)?);
+        // Java keeps the value as computed; a set TLC cannot normalize only
+        // fails later, when the state is fingerprinted (outside evaluation).
+        let v = match state_value(v.clone()) {
+            Ok(n) => n,
+            Err(_) => v,
+        };
+        self.st[i] = Some(v);
         let r = self.resume(cont);
         self.st[i] = None;
         r
@@ -252,6 +265,8 @@ impl<'a, 's> Gen<'a, 's> {
             let r = self.gen_inner(ir, env, cont);
             if r.is_ok() {
                 crate::eval::callstack::pop();
+            } else {
+                crate::eval::callstack::freeze();
             }
             return r;
         }
@@ -439,6 +454,23 @@ impl<'a, 's> Gen<'a, 's> {
                     },
                 }
             }
+            // Tool.getInitStates/getNextStates OPCODE_subseteq: `x \subseteq S`
+            // with x unassigned enumerates SUBSET S.
+            Builtin(crate::builtins::Bi::Subseteq, args) if args.len() == 2 && {
+                matches!(self.target(&args[0], env), Some(i) if self.st[i].is_none())
+            } =>
+            {
+                let i = self.target(&args[0], env).unwrap();
+                let rset = self.eval_v(&args[1], env)?;
+                let subsets = Value::Lazy(Arc::new(LazySet::Subset(rset)));
+                for e in subsets.elements()? {
+                    self.assign(i, e, cont)?;
+                    if self.stopped {
+                        break;
+                    }
+                }
+                Ok(())
+            }
             Eq(lhs, rhs) => {
                 if let Some(i) = self.target(lhs, env) {
                     if self.st[i].is_none() {
@@ -559,7 +591,7 @@ impl<'a, 's> Gen<'a, 's> {
         let mut other = vec![];
         self.collect_unchanged(e, env, &mut vars, &mut other)?;
         let mut assigned = vec![];
-        for i in vars {
+        for (i, vexpr) in vars {
             match &self.st[i] {
                 None => {
                     self.st[i] = Some(self.s0[i].clone());
@@ -567,6 +599,11 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 Some(v) => {
                     if !v.equals(&self.s0[i])? {
+                        // Tool.processUnchangedImplVar
+                        let _ = crate::mp::print_warning(
+                            crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
+                            &[self.spec.vars[i].to_string(), crate::checker::location(self.spec, &vexpr)],
+                        );
                         for a in assigned {
                             self.st[a] = None;
                         }
@@ -594,11 +631,11 @@ impl<'a, 's> Gen<'a, 's> {
         &self,
         e: &IrRef,
         env: &Env,
-        vars: &mut Vec<usize>,
+        vars: &mut Vec<(usize, IrRef)>,
         other: &mut Vec<(IrRef, Env)>,
     ) -> VResult<()> {
         match &e.kind {
-            IrKind::Var(i) => vars.push(*i),
+            IrKind::Var(i) => vars.push((*i, e.clone())),
             IrKind::SubstRef(_, inner) => self.collect_unchanged(inner, env, vars, other)?,
             IrKind::Tuple(items) => {
                 for it in items {

@@ -2284,7 +2284,22 @@ impl Parser {
             let top = self.stack().last().cloned();
             let (lab_name, lab_span) = match &top {
                 Some(OsElem { node: SNode::E(e, Shape::GenId(Some(n))), op: None }) => (n.clone(), e.span),
-                Some(OsElem { node: SNode::E(e, Shape::OpAppl(Some(n))), op: None }) => (n.clone(), e.span),
+                Some(OsElem { node: SNode::E(e, Shape::OpAppl(Some(n))), op: None }) => {
+                    // Label parameters are kept in the name: `lab(x,y)`.
+                    let ps: Vec<String> = match &e.kind {
+                        ExprKind::OpApp { args, .. } => args
+                            .iter()
+                            .map(|a| match &a.kind {
+                                ExprKind::OpApp { name, .. } => name.clone(),
+                                ExprKind::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+                                _ => String::new(),
+                            })
+                            .collect(),
+                        _ => vec![],
+                    };
+                    let n = if ps.is_empty() { n.clone() } else { format!("{}({})", n, ps.join(",")) };
+                    (n, e.span)
+                }
                 _ => {
                     let s = sp(&t);
                     return self.err_at(s, format!("`::' at {} does not follow a label.", self.loc(s)));

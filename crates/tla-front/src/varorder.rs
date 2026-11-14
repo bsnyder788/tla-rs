@@ -200,7 +200,7 @@ impl<'a> Sim<'a> {
         if self.in_progress.contains(name) {
             return Rc::new(Ctx::default());
         }
-        match self.ms.get(name) {
+        match self.ms.get_parsed(name) {
             Some(m) => {
                 let m = m.clone();
                 self.module(&m, builtin_keys())
@@ -245,7 +245,11 @@ impl<'a> Sim<'a> {
                     }
                 }
                 Unit::Def(d) => match &d.kind {
-                    DefKind::Op { .. } | DefKind::Fun { .. } => b.put(&d.name, Class::Def, d.local, &me),
+                    DefKind::Op { .. } | DefKind::Fun { .. } => {
+                        if !d.name.starts_with(crate::selectors::SYNTH_PREFIX) {
+                            b.put(&d.name, Class::Def, d.local, &me)
+                        }
+                    }
                     DefKind::Inst { inst, .. } => {
                         let tc = self.ctx_of(&inst.module);
                         for e in &tc.seq {
@@ -307,7 +311,7 @@ impl<'a> Sim<'a> {
 /// (`rootModule.getVariableDecls()`).
 pub fn java_variable_order(ms: &ModuleSet) -> Vec<String> {
     let mut sim = Sim { ms, done: HashMap::new(), in_progress: HashSet::new() };
-    let root = match ms.get(&ms.root) {
+    let root = match ms.get_parsed(&ms.root) {
         Some(r) => r.clone(),
         None => return vec![],
     };

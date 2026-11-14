@@ -246,7 +246,8 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             => {
                 next(&mut i)?;
             }
-            "-nowarning" | "-cleanup" | "-noGenerateSpecTE" | "-noTE" | "-noGenerateSpecTEBin"
+            "-nowarning" => mp::set_warn(false),
+            "-cleanup" | "-noGenerateSpecTE" | "-noTE" | "-noGenerateSpecTEBin"
             | "-generateSpecTE" | "-modelcheck" | "-terse" | "-debug" | "-nooutput" | "-h"
             | "-help" => {}
             "-noTimestamps" => mp::set_no_timestamps(true),
@@ -542,6 +543,24 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
 pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
     let spec = c.spec;
     let p = specproc::process(&spec, &c.names)?;
+    // SpecProcessor.processConstantDefns: `CONSTANT C <- D` evaluates D; a
+    // genuinely non-constant D is reported (GitHub #1109).
+    for (l, r) in c.cfg.get_overrides() {
+        if !spec.consts.iter().any(|k| k == l) {
+            continue;
+        }
+        let Some(&id) = spec.root_ops.get(r) else { continue };
+        let op = &spec.ops[id];
+        let Some(body) = op.body.as_ref() else { continue };
+        if op.nargs != 0 || !body.uses_state() {
+            continue;
+        }
+        let ctx = Ctx::new(&spec, StateView::None, StateView::None);
+        if let Err(e) = crate::eval::eval(&ctx, body, &Env::empty()) {
+            let addendum = if e.eval_exception { String::new() } else { format!(" - specifically: {}", crate::checker::error_text(&e)) };
+            return Err((ec::TLC_CONFIG_SUBSTITUTION_NON_CONSTANT, vec![l.clone(), r.clone(), addendum]));
+        }
+    }
     // TLCStateInfo.toInfo of an initial state (TLCStateMutExt): the last
     // initial predicate's name and location.
     let init_label = match p.init_preds.last() {
@@ -595,6 +614,7 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         check_deadlock,
         fp: Fp64::new(opts.fp_index),
     };
+    crate::eval::runtime().checker.store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(Built {
         model,
         cfg: c.cfg,
@@ -967,9 +987,10 @@ pub fn run(opts: &Options) -> i32 {
         };
         match tla_front::load(&opts.spec, &opts.extra_paths) {
             Err(e) => {
-                let root = opts.spec.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let spec = opts.spec.display().to_string();
+                let root = spec.strip_suffix(".tla").unwrap_or(&spec).to_string();
                 if let Some(out) = tla_front::sany_parse_failure_output(&root, &e) {
-                    mp::println(out.strip_suffix('\n').unwrap_or(&out));
+                    mp::println(&out);
                     return sany_failed(start);
                 }
             }

@@ -37,8 +37,14 @@ Reports SANY error codes and messages for: 4200, 4201, 4202, 4203, 4204, 4205 (p
 ### test-model files SANY rejects at parse time
 `pcal/bug-05-12-10.tla` (module name not an identifier), `suite/test30-true.tla` (`=` for `==`), `suite/test49b.tla`, `suite/test49c.tla` (`\mod` is not an operator).
 
+### SANY output inside TLC (`crates/tlc/src/driver.rs` uses these)
+- `semantic::sany_report(&ModuleSet)`: SANY's per-module `*** Warnings` / `Semantic errors:` blocks (level-checking errors only when there are no other errors, as SANY level-checks only after successful analysis) and the linter's record-field warnings (`Linter.lintRecords`, incl. `isBuiltFromDeclarations` and the same-domain suppression), with field-name locations.
+- `sany_parse_failure_output`: `***Parse Error***`, `Was expecting`, residual stack trace (parser keeps SANY's bpa/epa frame names), `Fatal errors while parsing TLA+ spec in file ...`; also the file-name / module-name mismatch (`File name 'x' does not match ...`), now a load error.
+- Level checks added: operator argument level constraints (`Level error in applying operator I!Foo`), INSTANCE substitution levels against assumptions/theorems (4245), non-constant CASE/HAVE/TAKE/WITNESS for temporal goals (4352/4353).
+- `selectors::rewrite` (run by `load`): subexpression names (`Op(a)!lab(1)!2`, `F!3`, `Thm!:`, `Def!@`, `I(x)!J!Op!<<`, LET definitions, labels with parameters, quantifier bodies `!(a,b)`) become references to synthetic `__sel_<n>` definitions inserted after the head definition; referenced named theorems get a `T == stmt` definition. `ModuleSet::get_parsed` gives the unrewritten modules (used by the semantic analysis and `varorder`). Label parameters are kept in `ExprKind::Label` names as `lab(x,y)`.
+
 ## Missing
 - Full syntax-tree comparison of the corpus tests (needs SANY's concrete tree / the tree-sitter translator); only acceptance is compared.
-- Semantic: exact level checking (level parameters, Leibniz, 4244-4247, 4272/4273), label parameters (4330-4332, 4334, 4335, 4337), resolution of subexpression selectors and labels, proof checks (4350-4354, 4356), LET-level RECURSIVE (4293; the AST drops RECURSIVE inside LET, so forward references inside LET are not reported), PlusCal checksum warnings (4803-4805), `Context`/`SymbolTable` API tests, XML exporter.
+- Semantic: exact level checking (Leibniz 4244, 4246/4247, 4272/4273; label/ASSUME-PROVE scope errors of suite/test210), label parameters (4330-4332, 4334, 4335, 4337), resolution of subexpression selectors and labels, proof checks (4350-4354, 4356), LET-level RECURSIVE (4293; the AST drops RECURSIVE inside LET, so forward references inside LET are not reported), PlusCal checksum warnings (4803-4805), `Context`/`SymbolTable` API tests, XML exporter.
 - Known false positives of the simplified semantic pass on test-model: a few `@` uses and label placements (see `cargo run -p tla-front --example sany_check -- <dir>`).
 - The semantic pass is not wired into `crates/tlc`.

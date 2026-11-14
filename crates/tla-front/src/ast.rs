@@ -344,6 +344,7 @@ pub enum ExprKind {
     /// -+->
     WhilePlus(Expr, Expr),
     Lambda(Vec<String>, Expr),
-    /// lbl(args) :: e
+    /// lbl(args) :: e. The name is `lbl`, or `lbl(x,y)` when the label has
+    /// parameters.
     Label(String, Expr),
 }

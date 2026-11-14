@@ -1060,6 +1060,14 @@ impl Checker {
             let mut code = e.code.unwrap_or(ec::GENERAL);
             match (&err_state, e.eval_exception) {
                 (Some(s), false) => {
+                    // errState.toString() normalizes sets; if that throws, the
+                    // exception escapes ModelChecker to TLC's top-level handler.
+                    if let Err(e2) = s.iter().try_for_each(|v| v.check_to_string()) {
+                        let e2 = EvalError { eval_exception: false, ..e2 };
+                        report_failure(&e2);
+                        self.skip_summary = true;
+                        return Ok(Outcome::Error(ec::GENERAL));
+                    }
                     mp::print_error(ec::TLC_INITIAL_STATE, &[error_text(&e), state_to_string(&spec, s)]);
                 }
                 _ => {
@@ -1480,17 +1488,21 @@ impl Checker {
         // the nested expressions (TLC_NESTED_EXPRESSION).
         let spec = self.m.spec.clone();
         crate::eval::callstack::start();
-        let mut failed = false;
+        let mut failed: Option<EvalError> = None;
         for a in &self.m.actions {
             let mut sink = |_: &[Option<Value>]| -> VResult<bool> { Ok(true) };
-            if next_states(&spec, &a.ir, &a.env, cur, &mut sink).is_err() {
-                failed = true;
+            if let Err(re) = next_states(&spec, &a.ir, &a.env, cur, &mut sink) {
+                failed = Some(re);
                 break;
             }
         }
         let stack = crate::eval::callstack::take(&spec);
-        if failed {
+        let mut code = code;
+        if let Some(re) = failed {
             mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
+            // ModelChecker: an EvalException keeps its error code; any other
+            // exception yields TLC_NESTED_EXPRESSION.
+            code = if re.eval_exception { re.code.unwrap_or(ec::GENERAL) } else { ec::TLC_NESTED_EXPRESSION };
         }
         Ok(Outcome::Error(code))
     }

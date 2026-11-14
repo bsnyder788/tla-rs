@@ -127,6 +127,8 @@ impl<'a> Proc<'a> {
                     if self.lv.op_level(id, vec![]) >= 2 {
                         return Err(perr(ec::TLC_INVARIANT_VIOLATED_LEVEL, &[&self.spec.ops[id].name]));
                     }
+                    // Tool.getInvariants: the Action is the definition's body.
+                    let ir = self.spec.ops[id].body.clone().unwrap_or(ir);
                     self.out.invariants.push(TemporalPred { name: name.clone(), ir, env: Env::empty() });
                 }
                 Def::Val(Value::Bool(true)) => {

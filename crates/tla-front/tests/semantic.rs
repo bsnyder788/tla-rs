@@ -579,25 +579,21 @@ fn corpus_e4351_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof level checks"]
 fn corpus_e4352_have_test() {
     check_corpus("E4352_Have_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof level checks"]
 fn corpus_e4352_take_test() {
     check_corpus("E4352_Take_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof level checks"]
 fn corpus_e4352_witness_test() {
     check_corpus("E4352_Witness_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof level checks"]
 fn corpus_e4353_test() {
     check_corpus("E4353_Test.tla");
 }

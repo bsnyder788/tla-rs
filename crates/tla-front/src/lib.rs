@@ -7,6 +7,7 @@ pub mod ast;
 pub mod intern;
 pub mod lexer;
 pub mod parser;
+pub mod selectors;
 pub mod semantic;
 pub mod varorder;
 
@@ -55,6 +56,9 @@ pub struct FrontError {
     /// For parse errors: SANY's report (`***Parse Error***` ... residual
     /// stack trace), or the lexical error message.
     pub sany_report: Option<String>,
+    /// For fatal front-end errors: the error SANY records (`In module M` /
+    /// `Could not parse module ...`, or the file-name mismatch).
+    pub sany_fatal: Option<String>,
 }
 
 impl std::fmt::Display for FrontError {
@@ -73,17 +77,26 @@ pub struct ModuleSet {
     /// The root file, used for the "monolith spec" fallback (modules defined
     /// after the root module's closing `====` in the same file).
     pub root_file: Option<PathBuf>,
+    /// The modules as parsed, before subexpression names were rewritten
+    /// (`selectors::rewrite`); used by the semantic analysis.
+    pub parsed: HashMap<String, Rc<Module>>,
 }
 
 impl ModuleSet {
     pub fn get(&self, name: &str) -> Option<&Rc<Module>> {
         self.modules.get(name)
     }
+
+    /// The module as parsed (before `selectors::rewrite`).
+    pub fn get_parsed(&self, name: &str) -> Option<&Rc<Module>> {
+        self.parsed.get(name).or_else(|| self.modules.get(name))
+    }
 }
 
 pub fn parse_file(path: &Path) -> Result<Module, FrontError> {
     let src = std::fs::read_to_string(path).map_err(|e| FrontError {
         sany_report: None,
+        sany_fatal: None,
         file: path.display().to_string(),
         msg: format!("Cannot read file: {}", e),
         line: 0,
@@ -95,7 +108,18 @@ pub fn parse_file(path: &Path) -> Result<Module, FrontError> {
 pub fn parse_source(src: &str, file: &str) -> Result<Module, FrontError> {
     parser::parse_module(src, file).map_err(|e| {
         let rep = parser::take_sany_report().unwrap_or_else(|| e.msg.clone());
-        FrontError { file: file.to_string(), msg: e.msg, line: e.line, col: e.col, sany_report: Some(rep) }
+        let path = Path::new(file);
+        let module = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let fatal = format!("In module {}\n\nCould not parse module {} from file {}", module, module, fname);
+        FrontError {
+            file: file.to_string(),
+            msg: e.msg,
+            line: e.line,
+            col: e.col,
+            sany_report: Some(rep),
+            sany_fatal: Some(fatal),
+        }
     })
 }
 
@@ -118,12 +142,14 @@ pub fn library_paths() -> Vec<PathBuf> {
 /// name defined later in the root file itself.
 pub fn load(root_file: &Path, extra_paths: &[PathBuf]) -> Result<ModuleSet, FrontError> {
     let root = parse_file(root_file)?;
+    check_file_name(&root, root_file)?;
     let dir = root_file.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let mut sp = vec![dir];
     sp.extend(extra_paths.iter().cloned());
     sp.extend(library_paths());
     let mut set = load_with(root, sp, Some(root_file.to_path_buf()))?;
     set.root_file = Some(root_file.to_path_buf());
+    selectors::rewrite(&mut set);
     Ok(set)
 }
 
@@ -133,7 +159,14 @@ pub fn load_from(root: Module, search_path: Vec<PathBuf>) -> Result<ModuleSet, F
 
 fn load_with(root: Module, search_path: Vec<PathBuf>, root_file: Option<PathBuf>) -> Result<ModuleSet, FrontError> {
     let mut set =
-        ModuleSet { root: root.name.clone(), modules: HashMap::new(), order: vec![], search_path, root_file };
+        ModuleSet {
+            root: root.name.clone(),
+            modules: HashMap::new(),
+            order: vec![],
+            search_path,
+            root_file,
+            parsed: HashMap::new(),
+        };
     let root = Rc::new(root);
     register(&mut set, root.clone());
     let mut work = vec![root];
@@ -142,7 +175,14 @@ fn load_with(root: Module, search_path: Vec<PathBuf>, root_file: Option<PathBuf>
             if set.modules.contains_key(&dep) {
                 continue;
             }
-            let md = Rc::new(find_module(&set.search_path, set.root_file.as_deref(), &dep, &m.file)?);
+            let md = Rc::new(find_module(&set.search_path, set.root_file.as_deref(), &dep, &m.file).map_err(|mut e| {
+                if e.msg.starts_with("Cannot find source file") {
+                    // SpecObj: "Cannot find source file for module X imported in module M."
+                    let msg = format!("Cannot find source file for module {} imported in module {}.", dep, m.name);
+                    e.sany_fatal = Some(format!("In module {}\n\n{}", m.name, msg));
+                }
+                e
+            })?);
             register(&mut set, md.clone());
             work.push(md);
         }
@@ -210,7 +250,9 @@ fn find_module(search_path: &[PathBuf], root_file: Option<&Path>, name: &str, fr
     for dir in search_path {
         let p = dir.join(format!("{}.tla", name));
         if p.exists() {
-            return parse_file(&p);
+            let m = parse_file(&p)?;
+            check_file_name(&m, &p)?;
+            return Ok(m);
         }
     }
     if let Some((_, src)) = STANDARD_MODULES.iter().find(|(n, _)| *n == name) {
@@ -229,6 +271,7 @@ fn find_module(search_path: &[PathBuf], root_file: Option<&Path>, name: &str, fr
         line: 0,
         col: 0,
         sany_report: None,
+        sany_fatal: None,
     })
 }
 
@@ -236,19 +279,41 @@ fn find_module(search_path: &[PathBuf], root_file: Option<&Path>, name: &str, fr
 /// report followed by `Fatal errors while parsing TLA+ spec in file ...`.
 /// `root` is the root spec's module name.
 pub fn sany_parse_failure_output(root: &str, e: &FrontError) -> Option<String> {
-    let rep = e.sany_report.as_ref()?;
-    let path = Path::new(&e.file);
-    let module = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut fatal = e.sany_fatal.clone()?;
+    // The root file is named as given on the command line.
+    if e.file == format!("{}.tla", root) {
+        if let Some(f) = Path::new(&e.file).file_name().map(|f| f.to_string_lossy().into_owned()) {
+            fatal = fatal.replace(&format!("from file {}", f), &format!("from file {}", e.file));
+        }
+    }
+    let fatal = &fatal;
     let mut out = String::new();
-    out.push_str(rep);
-    out.push('\n');
+    if let Some(rep) = &e.sany_report {
+        out.push_str(rep);
+        out.push('\n');
+    }
     out.push_str(&format!("\nFatal errors while parsing TLA+ spec in file {}\n\n", root));
-    let err = format!("In module {}\n\nCould not parse module {} from file {}", module, module, fname);
-    out.push_str(&err);
+    out.push_str(fatal);
     out.push('\n');
-    out.push_str(&format!("*** Errors: 1\n\n{}\n\n\n", err));
+    out.push_str(&format!("*** Errors: 1\n\n{}\n\n\n", fatal));
     Some(out)
+}
+
+/// `ParseUnit`: the top-level module of a file must be named like the file.
+fn check_file_name(m: &Module, path: &Path) -> Result<(), FrontError> {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if stem == m.name {
+        return Ok(());
+    }
+    let msg = format!("File name '{}' does not match the name '{}' of the top level module it contains.", stem, m.name);
+    Err(FrontError {
+        file: path.display().to_string(),
+        msg: msg.clone(),
+        line: 0,
+        col: 0,
+        sany_report: None,
+        sany_fatal: Some(format!("Unknown location\n\n{}", msg)),
+    })
 }
 
 /// Port of `util/MonolithSpecExtractor.module`: extract the lines from a

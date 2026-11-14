@@ -768,87 +768,132 @@ mod interval_value_test {
 mod k_subset_value_test {
     use super::*;
 
+    fn ksubset(k: i32, s: Value) -> Value {
+        Value::Lazy(Arc::new(LazySet::KSubset(k, s)))
+    }
+
+    fn choose(n: u64, k: u64) -> usize {
+        let mut r: u128 = 1;
+        for i in 1..=k {
+            r = r * (n - k + i) as u128 / i as u128;
+        }
+        r as usize
+    }
+
+    fn check_enumerate(k: i32, n: i32, expected: usize) {
+        let elems = ksubset(k, Value::Interval(1, n)).to_set_vec().unwrap();
+        assert_eq!(expected, elems.len());
+        for e in elems.iter() {
+            assert_eq!(k as usize, e.set_size().unwrap());
+        }
+    }
+
     /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN32
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_enumerate_n32() {
-        // TODO: KSubsetValue(2, 1..32).toSetEnum().size() == 496; every element has size 2.
+        check_enumerate(2, 32, 496);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN33
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_enumerate_n33() {
-        // TODO: KSubsetValue(2, 1..33).toSetEnum().size() == 528; every element has size 2.
+        check_enumerate(2, 33, 528);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN63
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_enumerate_n63() {
-        // TODO: KSubsetValue(2, 1..63).toSetEnum().size() == 1953; every element has size 2.
+        check_enumerate(2, 63, 1953);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testEnumerateN64
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_enumerate_n64() {
-        // TODO: KSubsetValue(2, 1..64).toSetEnum().size() == 2016; every element has size 2;
+        check_enumerate(2, 64, 2016);
         // KSubsetValue(42, 1..64).toSetEnum() throws IllegalArgumentException.
+        let err = ksubset(42, Value::Interval(1, 64)).to_set_vec().unwrap_err();
+        assert_eq!("k=42 and n=64", err.msg);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testNormalization
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_normalization() {
-        // TODO: KSubsetValue(2, {1, 7, 42, 42, 23} unnormalized): size 6; elements() yields
-        // {1,7}, {1,23}, {1,42}, {7,23}, {7,42}, {23,42}, then null.
+        setup();
+        let base = Value::Lazy(Arc::new(LazySet::Unnorm(vec![int(1), int(7), int(42), int(42), int(23)])));
+        let k = ksubset(2, base);
+        assert_eq!(6, k.set_size().unwrap());
+        let expected = ["{1, 7}", "{1, 23}", "{1, 42}", "{7, 23}", "{7, 42}", "{23, 42}"];
+        let elems = k.elements().unwrap();
+        assert_eq!(expected.len(), elems.len());
+        for (e, x) in elems.iter().zip(expected.iter()) {
+            assert_eq!(*x, e.to_string());
+        }
+    }
+
+    fn check_fingerprinting(n: i32, ks: &[i32]) {
+        let f = Fp64::new(0);
+        for &k in ks {
+            let v = ksubset(k, Value::Interval(1, n));
+            let c = choose(n as u64, k as u64);
+            assert_eq!(c, v.set_size().unwrap());
+            v.fingerprint(&f, 0).unwrap();
+            assert_eq!(c, v.set_size().unwrap());
+            assert_eq!(c, v.to_set_vec().unwrap().len());
+        }
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS009
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_k_subset_fingerprinting_s009() {
-        // TODO: for k in {1, 9}, S = 1..9: size == choose(9, k) before/after fingerPrint,
-        // toSetEnum().size() == choose(9, k).
+        check_fingerprinting(9, &[1, 9]);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS032
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_k_subset_fingerprinting_s032() {
-        // TODO: as S009 with k in {1,2,3,4,5,28,29,30,31,32}, S = 1..32.
+        check_fingerprinting(32, &[1, 2, 3, 4, 5, 28, 29, 30, 31, 32]);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS033
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_k_subset_fingerprinting_s033() {
-        // TODO: as S009 with k in {1,2,3,4,5,29,30,31,32,33}, S = 1..33.
+        check_fingerprinting(33, &[1, 2, 3, 4, 5, 29, 30, 31, 32, 33]);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testKSubsetFingerprintingS063
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_k_subset_fingerprinting_s063() {
-        // TODO: as S009 with k in {1,2,3,4,60,61,62,63}, S = 1..63.
+        check_fingerprinting(63, &[1, 2, 3, 4, 60, 61, 62, 63]);
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testInvalidKDenotesEmptySet
+    ///
+    /// The hashCode and elements(RANDOMIZED) assertions have no Rust
+    /// counterpart and are omitted.
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_invalid_k_denotes_empty_set() {
-        // TODO: for k in {-1, 4}, v = KSubsetValue(k, 1..3): size 0, isEmpty, equals {} both
-        // ways, compareTo {} == 0 both ways, same hashCode as {}, elements() and
-        // elements(RANDOMIZED) empty, toSetEnum() == {}, toString() == "{}".
+        let empty = Value::empty_set();
+        for k in [-1, 4] {
+            let v = ksubset(k, Value::Interval(1, 3));
+            assert_eq!(0, v.set_size().unwrap());
+            assert!(v.is_empty_set().unwrap());
+            assert!(v.equals(&empty).unwrap());
+            assert!(empty.equals(&v).unwrap());
+            assert_eq!(Ordering::Equal, v.cmp_tlc(&empty).unwrap());
+            assert_eq!(Ordering::Equal, empty.cmp_tlc(&v).unwrap());
+            assert!(v.elements().unwrap().is_empty());
+            assert!(v.to_set_vec().unwrap().is_empty());
+            assert_eq!("{}", v.to_string());
+        }
     }
 
     /// Java: tlc2.value.impl.KSubsetValueTest#testToStringLargeSwallowsCountError
     #[test]
-    #[ignore = "port: no KSubsetValue (kSubset) value type"]
     fn test_to_string_large_swallows_count_error() {
-        // TODO: KSubsetValue(32, 1..64).toString()
-        //   == "{s \\in SUBSET (1..64) : Cardinality(s) = 32}"
+        assert_eq!(
+            "{s \\in SUBSET (1..64) : Cardinality(s) = 32}",
+            ksubset(32, Value::Interval(1, 64)).to_string()
+        );
     }
 }
 

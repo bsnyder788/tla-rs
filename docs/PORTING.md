@@ -43,6 +43,12 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 * **State counting** follows `Worker.addElement`: every successor increments
   "generated"; constraints are checked before the fingerprint set; invariants only
   on unseen states; implied actions on every transition; deadlock = no successors.
+* **Integers overrides Naturals**: when `Integers` is loaded, Java's
+  `Integers.java` methods replace the `Naturals.java` ones (different error text
+  for `>=`, different `\div` semantics, `tlc2.module.Integers.*` signatures).
+* **@Evaluation overrides** (`EvaluatingValue`, e.g. `TLCGetEval`) wrap *every*
+  exception in `TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE`; `MethodValue` overrides pass
+  `EvalException`s through.
 * **Lazy operator arguments** (TLC `LazyValue`): arguments are thunks; caching is
   disabled while a partial state is being built.
 
@@ -50,7 +56,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 
 - [x] Lexer/parser: port of SANY's grammar incl. Unicode, proofs, subexpression
       selectors; 668/672 test-model files parse (the 4 rejects are rejected by SANY too)
-- [x] Opt-in SANY semantic analysis (`tla_front::semantic`), not yet wired into `tlc`
+- [x] SANY semantic analysis + linter wired into `tlc` (`semantic::sany_report`);
+      remaining gaps listed in `docs/SANY_STATUS.md`
 - [x] Values, FP64 fingerprints, ordering, normalization rules, printing, pretty-printer
 - [x] Standard-module overrides with Java-identical errors (Naturals, Integers,
       Sequences, FiniteSets, TLC, TLCExt (most), Bags, Randomization)
@@ -64,10 +71,22 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 - [ ] Simulation mode (`java.util.Random`/`RandomGenerator` ports done), DFID
 - [ ] Symmetry, VIEW, ALIAS, POSTCONDITION, `-difftrace`, `-continue`
 - [ ] Multiple workers, checkpointing
-- [ ] Error-trace "nested expression" call stacks (`CallStackTool`)
+- [x] Error-trace "nested expression" call stacks (`CallStackTool`, incl. freeze-on-error)
 - [ ] PlusCal translator (`pcal`) — 83 ported tests ignored
 - [ ] Trace-explorer spec generation (TE) — 54 ported tests ignored
 - [ ] Json/TransitiveClosure modules, TLCExt Trace/PickSuccessor/TLCDefer
+
+## Known divergences (not yet ported)
+
+* `isNorm` tracking for sets/functions: Java binary-searches only *normalized*
+  `SetEnumValue`s (e.g. deep-normalized constant definitions) and scans
+  unnormalized ones with `equals`; the port always treats explicit sets as
+  normalized, so error text can differ for incomparable members (`etest15`).
+* A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
+  passed by Java as the numeral itself (see `ModulesOverrides.tla`).
+* EXCEPT on a missing key does not print `TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD`.
+* compile.rs compiles every definition eagerly, so unbounded quantifiers in
+  never-evaluated definitions are rejected (suite test206/219, VoteProof).
 
 ## Benchmarks
 

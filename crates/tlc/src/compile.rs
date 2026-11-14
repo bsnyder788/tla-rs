@@ -296,7 +296,7 @@ impl<'a> Compiler<'a> {
                             Entry::InstDef(self.inst_defs.len() - 1)
                         }
                         _ => {
-                            if let Some(b) = if is_std { override_for(module, &d.name) } else { None } {
+                            if let Some(b) = if is_std || crate::builtins::has_community_overrides(module) { override_for(module, &d.name) } else { None } {
                                 Entry::Bi(b)
                             } else {
                                 let op = self.new_op(d.clone(), id, inst.as_ref().map(|i| i.total).unwrap_or(0));

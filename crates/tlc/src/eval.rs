@@ -105,6 +105,9 @@ pub struct Runtime {
     pub config: Mutex<Option<Value>>,
     /// `TLCGet("spec")` record (TLCGetSet, set by the driver).
     pub spec_info: Mutex<Option<Value>>,
+    /// `TLCGlobals.mainChecker != null`: false while the spec is processed
+    /// (constant definitions), where checker statistics are undefined.
+    pub checker: std::sync::atomic::AtomicBool,
 }
 
 pub fn runtime() -> &'static Runtime {
@@ -120,6 +123,7 @@ pub fn runtime() -> &'static Runtime {
         rng: Mutex::new(0x2545F4914F6CDD1D),
         config: Mutex::new(None),
         spec_info: Mutex::new(None),
+        checker: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -256,15 +260,90 @@ impl FcnFn for LambdaFcn {
         let s0 = self.s0.as_ref().map(|s| StateView::Partial(s)).unwrap_or(StateView::None);
         let s1 = self.s1.as_ref().map(|s| StateView::Partial(s)).unwrap_or(StateView::None);
         let ctx = Ctx::new(&self.spec, s0, s1);
-        if !self.domain.member(arg)? {
-            return Err(gen_err(format!(
-                "Attempted to apply function:\n{}\nto argument {}, which is not in the domain of the function.",
-                fcn_desc(&self.domain),
-                ppr(arg)
-            )));
-        }
+        self.check_arg(arg)?;
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
         eval(&ctx, &self.body, &env)
+    }
+}
+
+impl LambdaFcn {
+    /// `Values.ppr(FcnLambdaValue.toString())`: the expanded function
+    /// (`toFcnRcd`), or the symbolic form if it cannot be computed.
+    fn java_string(&self) -> String {
+        let explicit = (|| -> VResult<Value> {
+            let dom = self.domain.elements()?;
+            let mut vals = Vec::with_capacity(dom.len());
+            for d in dom.iter() {
+                vals.push(self.apply(d)?);
+            }
+            crate::value::make_fcn(dom.to_vec(), vals)
+        })();
+        match explicit {
+            Ok(v) => ppr(&v),
+            Err(_) => fcn_desc(&self.domain),
+        }
+    }
+
+    /// The domain checks of `FcnLambdaValue.apply` (Assert.fail messages).
+    fn check_arg(&self, arg: &Value) -> VResult<()> {
+        let fail = |what: String| -> VResult<()> {
+            Err(EvalError::new(format!("In applying the function\n{},\n{}", self.java_string(), what)))
+        };
+        let total: usize = self.bounds.iter().map(|b| match b {
+            BoundIr::Names(n, _) => *n,
+            BoundIr::Tuple(..) => 1,
+        }).sum();
+        if total == 1 {
+            if !self.domain.member(arg)? {
+                return fail(format!("the first argument is:\n{}\nwhich is not in its domain.\n", ppr(arg)));
+            }
+            if matches!(self.bounds[0], BoundIr::Tuple(..)) && arg.as_seq()?.is_none() {
+                return fail(format!("the first argument is:\n{}\nwhich does not match its formal parameter.\n", ppr(arg)));
+            }
+            return Ok(());
+        }
+        let Some(elems) = arg.as_seq()? else {
+            return fail(format!("the argument list is:\n{}\nwhich does not match its formal parameter.\n", ppr(arg)));
+        };
+        let Value::Lazy(l) = &self.domain else { return Ok(()) };
+        let LazySet::SetOfTuples(sets) = &**l else { return Ok(()) };
+        let mut argn = 0;
+        for b in &self.bounds {
+            match b {
+                BoundIr::Tuple(n, _) => {
+                    let Some(e) = elems.get(argn) else { return Ok(()) };
+                    if !sets[argn].member(e)? {
+                        return fail(format!("the argument number {} is:\n{}\nwhich is not in its domain.\n", argn + 1, ppr(e)));
+                    }
+                    argn += 1;
+                    match e.as_seq()? {
+                        Some(t) if t.len() == *n => {}
+                        _ => {
+                            return fail(format!(
+                                "the argument number {} is:\n{}\nwhich does not match its formal parameter.\n",
+                                argn,
+                                ppr(e)
+                            ))
+                        }
+                    }
+                }
+                BoundIr::Names(n, _) => {
+                    for _ in 0..*n {
+                        let Some(e) = elems.get(argn) else { return Ok(()) };
+                        if !sets[argn].member(e)? {
+                            return fail(format!(
+                                "the argument number {} is:\n{}\nwhich is not in the function's domain {}.\n",
+                                argn + 1,
+                                ppr(e),
+                                self.domain
+                            ));
+                        }
+                        argn += 1;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -684,7 +763,14 @@ pub fn bind_args(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
             IrKind::Lit(v) => out.push(v.clone()),
             IrKind::Local(k) => match &env.node(*k).slot {
                 Slot::Val(v) => out.push(v.clone()),
-                _ => out.push(lookup(ctx, env, *k)?),
+                // Keep thunks and LET definitions lazy (they may denote
+                // not-yet-assigned or primed variables).
+                Slot::Thunk(t) => out.push_slot(Slot::Thunk(t.clone())),
+                Slot::Let(..) => out.push_slot(Slot::Thunk(Arc::new(Thunk {
+                    ir: a.clone(),
+                    env: env.clone(),
+                    cache: OnceLock::new(),
+                }))),
             },
             // A state variable argument stays an expression (it may be primed
             // in the body, e.g. `Foo(a) == a' = ...`); its current value is
@@ -719,6 +805,10 @@ pub mod callstack {
     static ON: AtomicBool = AtomicBool::new(false);
     thread_local! {
         static STACK: RefCell<Vec<IrRef>> = RefCell::new(Vec::new());
+        /// CallStack.frozen: set by the first error; later pops are ignored.
+        /// (Java stops evaluating once the exception propagates; where the
+        /// port swallows an error and continues, pushes are ignored too.)
+        static FROZEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     #[inline]
@@ -727,17 +817,27 @@ pub mod callstack {
     }
     pub fn start() {
         STACK.with(|s| s.borrow_mut().clear());
+        FROZEN.with(|f| f.set(false));
         ON.store(true, Ordering::Relaxed);
     }
     #[inline]
     pub fn push(ir: &IrRef) {
-        STACK.with(|s| s.borrow_mut().push(ir.clone()));
+        if !FROZEN.with(|f| f.get()) {
+            STACK.with(|s| s.borrow_mut().push(ir.clone()));
+        }
     }
     #[inline]
     pub fn pop() {
-        STACK.with(|s| {
-            s.borrow_mut().pop();
-        });
+        if !FROZEN.with(|f| f.get()) {
+            STACK.with(|s| {
+                s.borrow_mut().pop();
+            });
+        }
+    }
+    /// CallStack.freeze (on the first error).
+    #[inline]
+    pub fn freeze() {
+        FROZEN.with(|f| f.set(true));
     }
     /// Stop tracking and render the stack like `CallStack.toString()`.
     pub fn take(spec: &crate::compile::Spec) -> String {
@@ -779,6 +879,8 @@ pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         let r = eval_inner(ctx, ir, env);
         if r.is_ok() {
             callstack::pop();
+        } else {
+            callstack::freeze();
         }
         return r;
     }
@@ -791,17 +893,17 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Lit(v) => Ok(v.clone()),
         Var(i) => match ctx.s0.get(*i) {
             Some(v) => Ok(v.clone()),
-            None => Err(gen_err(format!(
-                "In evaluation, the identifier {} is either undefined or not an operator.",
-                ctx.spec.vars[*i]
-            ))),
+            None => Err(EvalError::assert_code(
+                crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
+                vec![ctx.spec.vars[*i].to_string(), crate::checker::location(ctx.spec, ir)],
+            )),
         },
         PrimedVar(i) => match ctx.s1.get(*i) {
             Some(v) => Ok(v.clone()),
-            None => Err(gen_err(format!(
-                "In evaluation, the identifier {}' is either undefined or not an operator.",
-                ctx.spec.vars[*i]
-            ))),
+            None => Err(EvalError::assert_code(
+                crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
+                vec![ctx.spec.vars[*i].to_string(), crate::checker::location(ctx.spec, ir)],
+            )),
         },
         Prime(e) => {
             let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
@@ -1270,7 +1372,7 @@ pub fn kind_string(v: &Value) -> &'static str {
             LazySet::SetOfFcns(..) => "a set of the form [S -> T]",
             LazySet::SetOfRcds(..) => "a set of the form [d1 : S1, ... , dN : SN]",
             LazySet::SetOfTuples(..) => "a cartesian product",
-            LazySet::Subset(..) => "a set of the form SUBSET S",
+            LazySet::Subset(..) | LazySet::KSubset(..) => "a set of the form SUBSET S",
             LazySet::Diff(..) => "a set of the form S \\ T",
             LazySet::Cap(..) => "a set of the form S \\cap T",
             LazySet::Cup(..) => "a set of the form S \\cup T",
@@ -1404,16 +1506,8 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                     Value::Int(i) if i >= lo && i <= hi => Some((*i - *lo) as usize),
                     _ => None,
                 },
-                FcnDomain::Values(d) => {
-                    let mut r = None;
-                    for (i, x) in d.iter().enumerate() {
-                        if x.equals(k)? {
-                            r = Some(i);
-                            break;
-                        }
-                    }
-                    r
-                }
+                // Tool OPCODE_exc: `result.select(lhs)` (FcnRcdValue.selectBinarySearch).
+                FcnDomain::Values(d) => crate::value::find_in_sorted(d, k)?,
             };
             match idx {
                 Some(i) => {

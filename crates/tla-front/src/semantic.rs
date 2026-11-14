@@ -68,6 +68,7 @@ pub mod code {
     pub const INSTANCE_SUBSTITUTION_SYMBOL_REDEFINED_MULTIPLE_TIMES: u32 = 4241;
     pub const INSTANCE_SUBSTITUTION_ILLEGAL_SYMBOL_REDEFINITION: u32 = 4242;
     pub const INSTANCE_SUBSTITUTION_OPERATOR_CONSTANT_INCORRECT_ARITY: u32 = 4243;
+    pub const INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINTS_EXCEEDED: u32 = 4245;
     pub const FUNCTION_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS: u32 = 4260;
     pub const FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED: u32 = 4261;
     pub const RECORD_CONSTRUCTOR_FIELD_REDEFINITION: u32 = 4262;
@@ -82,6 +83,8 @@ pub mod code {
     pub const LABEL_REDEFINITION: u32 = 4336;
     pub const LAMBDA_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY: u32 = 4274;
     pub const ASSUME_PROVE_USED_WHERE_EXPRESSION_REQUIRED: u32 = 4355;
+    pub const TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE: u32 = 4352;
+    pub const TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE: u32 = 4353;
     pub const USE_OR_HIDE_FACT_NOT_VALID: u32 = 4357;
     pub const ALWAYS_PROPERTY_SENSITIVE_TO_STUTTERING: u32 = 4310;
     pub const EVENTUALLY_PROPERTY_SENSITIVE_TO_STUTTERING: u32 = 4311;
@@ -242,11 +245,19 @@ struct Sym {
     /// Identity of the original definition (module + location).
     origin: String,
     local: bool,
+    /// Linter: the definition is (transitively) built from declarations.
+    decl_built: bool,
+    /// Maximum level allowed for each parameter (SANY's level constraints).
+    param_max: Vec<u8>,
+    /// Maximum level allowed for each name occurring in the body.
+    occ_max: Option<Rc<HashMap<String, u8>>>,
+    /// For `I(p) == INSTANCE M WITH s <- e`: parameter names and substitutions.
+    inst: Option<Rc<(Vec<String>, Vec<(String, Expr)>)>>,
 }
 
 impl Sym {
     fn simple(kind: Kind, arity: usize, level: u8, loc: String, origin: String) -> Sym {
-        Sym { kind, arity, param_arities: vec![0; arity], level, used_params: vec![true; arity], loc, origin, local: false }
+        Sym { kind, arity, param_arities: vec![0; arity], level, used_params: vec![true; arity], loc, origin, local: false, decl_built: false, param_max: vec![3; arity], occ_max: None, inst: None }
     }
 }
 
@@ -258,6 +269,9 @@ struct ModInfo {
     exports: Vec<(String, Sym)>,
     /// All CONSTANT/VARIABLE declarations (including those of extended modules).
     decls: Vec<(String, Sym)>,
+    /// Maximum level of a substitution for a declaration (from the module's
+    /// assumptions and theorems).
+    subst_max: HashMap<String, u8>,
 }
 
 impl ModInfo {
@@ -303,8 +317,12 @@ struct Scope {
     recursive_params: Vec<String>,
     /// Inside a definition or proof step (labels allowed).
     in_def: bool,
+    /// Location to report INSTANCE level errors at (the whole definition).
+    inst_def_span: Option<Span>,
     /// Inside a proof (`@` may refer to the previous step).
     in_proof: bool,
+    /// Level of the goal of the proof being checked.
+    goal_level: u8,
     /// Names of definitions of enclosing LETs (possibly RECURSIVE).
     let_pending: Vec<String>,
     /// Linter: record domains with a component built from declarations,
@@ -381,7 +399,9 @@ pub fn analyze_file(path: &Path, extra_paths: &[PathBuf]) -> Errors {
     let ms = match crate::load(path, extra_paths) {
         Ok(ms) => ms,
         Err(e) => {
-            if let Some(name) = e.msg.strip_prefix("Cannot find source file for module ") {
+            if e.msg.starts_with("File name '") {
+                errors.add(code::MODULE_NAME_DIFFERENT_FROM_FILE_NAME, None, e.msg.clone());
+            } else if let Some(name) = e.msg.strip_prefix("Cannot find source file for module ") {
                 errors.add(code::MODULE_FILE_CANNOT_BE_FOUND, None, format!("Cannot find source file for module {}", name));
             } else {
                 errors.add(code::INTERNAL_ERROR, None, e.to_string());
@@ -472,7 +492,7 @@ impl<'a> Analyzer<'a> {
             );
             return None;
         }
-        let m = match self.ms.get(name) {
+        let m = match self.ms.get_parsed(name) {
             Some(m) => m.clone(),
             None => {
                 self.err(code::MODULE_FILE_CANNOT_BE_FOUND, loc, format!("Cannot find source file for module {}", name));
@@ -500,7 +520,9 @@ impl<'a> Analyzer<'a> {
             except_depth: 0,
             recursive_params: vec![],
             in_def: false,
+            inst_def_span: None,
             in_proof: false,
+            goal_level: 0,
             let_pending: vec![],
             records: vec![],
             file_level: outer_is_none,
@@ -633,13 +655,18 @@ impl<'a> Analyzer<'a> {
                     if let Some(n) = &t.name {
                         let loc = sc.loc(t.span);
                         let k = if matches!(t.stmt, Statement::AssumeProve(_)) { Kind::TheoremAP } else { Kind::Theorem };
-                        let sym = Sym::simple(k, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        let mut sym = Sym::simple(k, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        if let Statement::Expr(e) = &t.stmt {
+                            sym.occ_max = Some(Rc::new(occ_max(e)));
+                        }
                         if self.add_definition(&mut sc, n, sym.clone(), t.span) {
                             named = Some((n.clone(), sym));
                         }
                     }
                     if let Some(p) = &t.proof {
+                        sc.goal_level = lvl;
                         self.proof(&mut sc, p);
+                        sc.goal_level = 0;
                     }
                     sc.locals.truncate(base);
                     if let Some(x) = named {
@@ -650,7 +677,7 @@ impl<'a> Analyzer<'a> {
                 Unit::Module(inner) => {
                     let iloc = sc.loc(inner.span);
                     if m.extends.contains(&inner.name) || nested_names.contains(&inner.name) {
-                        let other = self.ms.get(&inner.name).map(|o| sc.loc(o.span)).unwrap_or_else(|| NULL_LOC.into());
+                        let other = self.ms.get_parsed(&inner.name).map(|o| sc.loc(o.span)).unwrap_or_else(|| NULL_LOC.into());
                         self.err(
                             code::MODULE_REDEFINED,
                             &iloc,
@@ -682,6 +709,37 @@ impl<'a> Analyzer<'a> {
                 &loc,
                 format!("Symbol {} declared in RECURSIVE statement but not defined.", n),
             );
+        }
+        {
+            let mut sm: HashMap<String, u8> = HashMap::new();
+            let mut merge = |o: HashMap<String, u8>| {
+                for (k, v) in o {
+                    let e = sm.entry(k).or_insert(3);
+                    if v < *e {
+                        *e = v;
+                    }
+                }
+            };
+            for u in &m.units {
+                match u {
+                    Unit::Assume(_, e) => merge(occ_max_at(e, 3)),
+                    Unit::TheoremFull(t) => match &t.stmt {
+                        Statement::Expr(e) => merge(occ_max_at(e, 3)),
+                        Statement::AssumeProve(ap) => {
+                            for a in &ap.assumptions {
+                                if let Assumption::Expr(e) = a {
+                                    merge(occ_max_at(e, if ap.boxed { 3 } else { 2 }));
+                                }
+                            }
+                            merge(occ_max_at(&ap.prove, 3));
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            let decl_names: HashSet<&String> = info.decls.iter().map(|(n, _)| n).collect();
+            sm.retain(|k, v| decl_names.contains(k) && *v < 3);
+            info.subst_max = sm;
         }
         if outer_is_none {
             let syms = sc
@@ -867,8 +925,11 @@ impl<'a> Analyzer<'a> {
                 sc.labels.pop();
                 sc.in_def = saved_def;
                 sc.recursive_params = saved_rec;
+                let decl_built = built_from_declarations(sc, body);
                 sc.locals.truncate(base);
                 let used = params.iter().map(|p| occurs(body, p.name())).collect();
+                let occ = occ_max(body);
+                let param_max = params.iter().map(|p| occ.get(p.name()).copied().unwrap_or(3)).collect();
                 Sym {
                     kind: Kind::Def,
                     arity: params.len(),
@@ -878,6 +939,10 @@ impl<'a> Analyzer<'a> {
                     loc: loc.clone(),
                     origin,
                     local: d.local,
+                    decl_built,
+                    param_max,
+                    occ_max: Some(Rc::new(occ)),
+                    inst: None,
                 }
             }
             DefKind::Fun { bounds, body } => {
@@ -899,8 +964,9 @@ impl<'a> Analyzer<'a> {
                 lvl = lvl.max(self.expr(sc, body));
                 sc.labels.pop();
                 sc.in_def = saved_def;
+                let decl_built = built_from_declarations(sc, body);
                 sc.locals.truncate(base);
-                let sym = Sym { level: lvl, ..sym };
+                let sym = Sym { level: lvl, decl_built, ..sym };
                 if added {
                     if top {
                         sc.syms.insert(d.name.clone(), sym.clone());
@@ -918,11 +984,13 @@ impl<'a> Analyzer<'a> {
                     self.add_symbol(sc, p.name(), ps);
                 }
                 let pnames: Vec<String> = params.iter().map(|p| p.name().to_string()).collect();
+                sc.inst_def_span = Some(d.span);
                 self.instance(sc, inst, &pnames);
                 sc.locals.truncate(base);
                 Sym {
                     local: d.local,
                     param_arities: params.iter().map(|p| p.arity()).collect(),
+                    inst: Some(Rc::new((params.iter().map(|p| p.name().to_string()).collect(), inst.subst.clone()))),
                     ..Sym::simple(Kind::ModDef(inst.module.clone()), params.len(), 0, loc.clone(), origin)
                 }
             }
@@ -955,6 +1023,7 @@ impl<'a> Analyzer<'a> {
 
     /// Check an INSTANCE and its substitutions; returns the target's info.
     fn instance(&mut self, sc: &mut Scope, i: &Instance, _params: &[String]) -> Option<Rc<ModInfo>> {
+        let def_span = sc.inst_def_span.take().unwrap_or(i.span);
         let iloc = sc.loc(i.span);
         let ti = self.info_for(&i.module, &iloc)?;
         let mut seen: HashSet<&str> = HashSet::new();
@@ -980,10 +1049,19 @@ impl<'a> Analyzer<'a> {
                     self.expr(sc, e);
                 }
                 Some(d) => {
-                    if d.arity > 0 {
-                        self.op_arg(sc, e, d.arity, n, 0, true);
-                    } else {
-                        self.expr(sc, e);
+                    let l = if d.arity > 0 { self.op_arg(sc, e, d.arity, n, 0, true) } else { self.expr(sc, e) };
+                    if let Some(&m) = ti.subst_max.get(n) {
+                        if l > m {
+                            let loc = sc.loc(def_span);
+                            self.err(
+                                code::INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINTS_EXCEEDED,
+                                &loc,
+                                format!(
+                                    "Level error in instantiating module '{}':\nThe level of the expression or operator substituted for '{}' \nmust be at most {}.",
+                                    i.module, n, m
+                                ),
+                            );
+                        }
                     }
                 }
             }
@@ -1061,6 +1139,12 @@ impl<'a> Analyzer<'a> {
         lvl.max(self.expr(sc, &ap.prove))
     }
 
+    /// From the step's keyword (after the step name and one space) to `end`.
+    fn step_kw_span(s: &ProofStep, end: Span) -> Span {
+        let col = s.span.col + s.name.chars().count() as u32 + 1;
+        Span { line: s.span.line, col, end_line: end.end_line, end_col: end.end_col }
+    }
+
     fn proof(&mut self, sc: &mut Scope, p: &Proof) {
         match &p.kind {
             ProofKind::Obvious | ProofKind::Omitted => {}
@@ -1088,15 +1172,44 @@ impl<'a> Analyzer<'a> {
                             }
                         }
                         StepKind::Have(e) | StepKind::Case(e) => {
-                            self.expr(sc, e);
+                            let l = self.expr(sc, e);
+                            if sc.goal_level == TEMPORAL_LEVEL && l > CONSTANT_LEVEL {
+                                let loc = sc.loc(Self::step_kw_span(s, e.span));
+                                if matches!(s.kind, StepKind::Case(_)) {
+                                    self.err(code::TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE, &loc, "Non-constant CASE for temporal goal.");
+                                } else {
+                                    self.err(
+                                        code::TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE,
+                                        &loc,
+                                        "Non-constant TAKE, WITNESS, or HAVE for temporal goal.",
+                                    );
+                                }
+                            }
                         }
                         StepKind::Witness(es) => {
+                            let mut l = 0;
                             for e in es {
-                                self.expr(sc, e);
+                                l = l.max(self.expr(sc, e));
+                            }
+                            if sc.goal_level == TEMPORAL_LEVEL && l > CONSTANT_LEVEL {
+                                let loc = sc.loc(Self::step_kw_span(s, es.last().unwrap().span));
+                                self.err(
+                                    code::TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE,
+                                    &loc,
+                                    "Non-constant TAKE, WITNESS, or HAVE for temporal goal.",
+                                );
                             }
                         }
                         StepKind::Take(bs) => {
-                            self.bounds(sc, bs);
+                            let l = self.bounds(sc, bs);
+                            if sc.goal_level == TEMPORAL_LEVEL && l > CONSTANT_LEVEL {
+                                let loc = sc.loc(Self::step_kw_span(s, s.span));
+                                self.err(
+                                    code::TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE,
+                                    &loc,
+                                    "Non-constant TAKE, WITNESS, or HAVE for temporal goal.",
+                                );
+                            }
                         }
                         StepKind::Pick(bs, e) => {
                             // The picked names are visible in the formula and
@@ -1113,7 +1226,8 @@ impl<'a> Analyzer<'a> {
                         }
                         StepKind::Assert { stmt, suffices } => {
                             let b = sc.locals.len();
-                            self.statement(sc, stmt);
+                            let gl = self.statement(sc, stmt);
+                            let saved_goal = std::mem::replace(&mut sc.goal_level, gl);
                             if *suffices {
                                 // The declarations of a SUFFICES are visible in
                                 // the rest of the proof but not in its own proof.
@@ -1128,6 +1242,7 @@ impl<'a> Analyzer<'a> {
                                 }
                                 sc.locals.truncate(b);
                             }
+                            sc.goal_level = saved_goal;
                             continue;
                         }
                         StepKind::Qed => {}
@@ -1414,7 +1529,7 @@ impl<'a> Analyzer<'a> {
                     }
                     l = l.max(self.expr(sc, v));
                 }
-                if matches!(e.kind, ExprKind::Record(_)) && sc.file_level {
+                if sc.file_level {
                     // Linter.lintRecords (evaluated when the module is done).
                     let built: Vec<bool> = fs.iter().map(|(_, v)| built_from_declarations(sc, v)).collect();
                     sc.records.push(RecordInfo {
@@ -1528,9 +1643,10 @@ impl<'a> Analyzer<'a> {
                 if !sc.in_def {
                     self.err(code::LABEL_NOT_IN_DEFINITION_OR_PROOF_STEP, &loc, "Label not in definition or proof step.");
                 } else if !name.is_empty() {
-                    let dup = !sc.labels.last_mut().unwrap().insert(name.clone());
+                    let base = name.split('(').next().unwrap_or(name).to_string();
+                    let dup = !sc.labels.last_mut().unwrap().insert(base.clone());
                     if dup {
-                        self.err(code::LABEL_REDEFINITION, &loc, format!("Duplicate label `{}'.", name));
+                        self.err(code::LABEL_REDEFINITION, &loc, format!("Duplicate label `{}'.", base));
                     }
                 }
                 sc.labels.push(HashSet::new());
@@ -1695,13 +1811,19 @@ impl<'a> Analyzer<'a> {
         // Arguments of path components.
         let mut lvl = 0;
         let selector = !path.is_empty();
+        let mut path_levels: Vec<Vec<u8>> = vec![];
         for (_, a) in path {
+            path_levels.push(vec![]);
             for x in a {
                 // Arguments of a subexpression selector may be operators.
                 let bare_op = selector
                     && matches!(&x.kind, ExprKind::OpApp { path: p, name: n, args: xa } if p.is_empty() && xa.is_empty() && sc.lookup(n).is_some());
                 if !bare_op {
-                    lvl = lvl.max(self.expr(sc, x));
+                    let l = self.expr(sc, x);
+                    path_levels.last_mut().unwrap().push(l);
+                    lvl = lvl.max(l);
+                } else {
+                    path_levels.last_mut().unwrap().push(0);
                 }
             }
         }
@@ -1758,7 +1880,12 @@ impl<'a> Analyzer<'a> {
             return lvl;
         }
         if sym.arity != args.len() {
-            let loc = sc.loc(span);
+            // SANY reports the location of the argument list if present.
+            let mut asp = span;
+            if !args.is_empty() && path.is_empty() && span.line == span.end_line {
+                asp.col = span.col + name.chars().count() as u32;
+            }
+            let loc = sc.loc(asp);
             self.err(
                 code::OPERATOR_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
                 &loc,
@@ -1770,29 +1897,275 @@ impl<'a> Analyzer<'a> {
             return lvl.max(sym.level);
         }
         lvl = lvl.max(sym.level);
+        let mut bad_arg: Option<usize> = None;
+        // Arguments of an instance `I(a)!Op`: constraints of the substituted
+        // declarations.
+        if path.len() == 1 {
+            if let Some(Sym { inst: Some(inst), .. }) = sc.lookup(&path[0].0).cloned() {
+                if let Some(occ) = &sym.occ_max {
+                    for (j, pname) in inst.0.iter().enumerate() {
+                        let al = path_levels[0].get(j).copied().unwrap_or(0);
+                        for (d, e) in inst.1.iter() {
+                            if matches!(&e.kind, ExprKind::OpApp { path, name, args } if path.is_empty() && args.is_empty() && name == pname) {
+                                if let Some(&m) = occ.get(d) {
+                                    if al > m && bad_arg.is_none() {
+                                        bad_arg = Some(j);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let npath = path.first().map(|p| p.1.len()).unwrap_or(0);
         for (i, a) in args.iter().enumerate() {
             let k = sym.param_arities.get(i).copied().unwrap_or(0);
             let al = self.op_arg(sc, a, k, &full, i, false);
             if sym.used_params.get(i).copied().unwrap_or(true) {
                 lvl = lvl.max(al);
             }
+            if k == 0 && al > sym.param_max.get(i).copied().unwrap_or(3) && bad_arg.is_none() {
+                bad_arg = Some(npath * (path.len() == 1) as usize + i);
+            }
+        }
+        if let Some(i) = bad_arg {
+            let loc = sc.loc(span);
+            self.err(
+                code::OPERATOR_LEVEL_CONSTRAINTS_EXCEEDED,
+                &loc,
+                format!(
+                    "Level error in applying operator {}:\nThe level of argument {} exceeds the maximum level allowed by the operator.",
+                    full,
+                    i + 1
+                ),
+            );
         }
         lvl
     }
 }
 
+/// Maximum level allowed at each occurrence of a name in `e` (minimum over
+/// occurrences), following the level constraints of the built-in operators.
+fn occ_max(e: &Expr) -> HashMap<String, u8> {
+    occ_max_at(e, 3)
+}
+
+fn occ_max_at(e: &Expr, start: u8) -> HashMap<String, u8> {
+    fn go(e: &Expr, cur: u8, out: &mut HashMap<String, u8>) {
+        use ExprKind::*;
+        let note = |n: &str, out: &mut HashMap<String, u8>| {
+            let v = out.entry(n.to_string()).or_insert(3);
+            if cur < *v {
+                *v = cur;
+            }
+        };
+        let two = cur.min(2);
+        match &e.kind {
+            OpApp { path, name, args } => {
+                if path.is_empty() {
+                    note(name, out);
+                }
+                for (_, a) in path {
+                    a.iter().for_each(|x| go(x, cur, out));
+                }
+                args.iter().for_each(|x| go(x, cur, out));
+            }
+            Op { name, args } => {
+                let c = if matches!(name.as_str(), "=" | "/=" | "\\in" | "\\notin" | "\\subseteq" | "\\" | "\\intersect" | "\\union" | "SUBSET" | "UNION" | "DOMAIN") { two } else { cur };
+                args.iter().for_each(|x| go(x, c, out));
+            }
+            Prime(a) | Unchanged(a) => go(a, cur.min(1), out),
+            Enabled(a) => go(a, two, out),
+            BoxAction(a, v) | AngleAction(a, v) => {
+                go(a, two, out);
+                go(v, cur.min(1), out);
+            }
+            WF(v, a) | SF(v, a) => {
+                go(v, cur.min(1), out);
+                go(a, two, out);
+            }
+            Cdot(a, b) => {
+                go(a, two, out);
+                go(b, two, out);
+            }
+            And(v) | Or(v) => v.iter().for_each(|x| go(x, cur, out)),
+            Not(a) | Always(a) | Eventually(a) | Label(_, a) | Lambda(_, a) | TemporalForall(_, a) | TemporalExists(_, a) => go(a, cur, out),
+            Implies(a, b) | Equiv(a, b) | LeadsTo(a, b) | WhilePlus(a, b) => {
+                go(a, cur, out);
+                go(b, cur, out);
+            }
+            If(a, b, c) => {
+                go(a, cur, out);
+                go(b, cur, out);
+                go(c, cur, out);
+            }
+            Case(arms, o) => {
+                for (a, b) in arms {
+                    go(a, cur, out);
+                    go(b, cur, out);
+                }
+                if let Some(o) = o {
+                    go(o, cur, out);
+                }
+            }
+            Let(defs, b) => {
+                for d in defs {
+                    if let DefKind::Op { body, .. } | DefKind::Fun { body, .. } = &d.kind {
+                        go(body, cur, out);
+                    }
+                }
+                go(b, cur, out);
+            }
+            Forall(bs, b) | Exists(bs, b) => {
+                bs.iter().filter_map(|x| x.set.as_ref()).for_each(|x| go(x, two, out));
+                go(b, cur, out);
+            }
+            Choose(bd, b) | SetFilter(bd, b) => {
+                if let Some(x) = &bd.set {
+                    go(x, two, out);
+                }
+                go(b, two, out);
+            }
+            SetMap(b, bs) | FunDef(bs, b) => {
+                bs.iter().filter_map(|x| x.set.as_ref()).for_each(|x| go(x, two, out));
+                go(b, two, out);
+            }
+            SetEnum(v) | Tuple(v) | Times(v) => v.iter().for_each(|x| go(x, two, out)),
+            FunSet(a, b) => {
+                go(a, two, out);
+                go(b, two, out);
+            }
+            FunApp(f, a) => {
+                go(f, two, out);
+                a.iter().for_each(|x| go(x, two, out));
+            }
+            Record(fs) | RecordSet(fs) => fs.iter().for_each(|(_, x)| go(x, two, out)),
+            Field(r, _) => go(r, two, out),
+            Except(f, upds) => {
+                go(f, two, out);
+                for (p, v) in upds {
+                    for el in p {
+                        if let ExceptPathElem::Index(ix) = el {
+                            ix.iter().for_each(|x| go(x, two, out));
+                        }
+                    }
+                    go(v, two, out);
+                }
+            }
+            Num(_) | Decimal(..) | Str(_) | Bool(_) | At => {}
+        }
+    }
+    let mut out = HashMap::new();
+    go(e, start, &mut out);
+    out
+}
+
 /// Linter.isBuiltFromDeclarations: does `e` directly refer to a CONSTANT,
 /// VARIABLE, parameter or bound variable?
 fn built_from_declarations(sc: &Scope, e: &Expr) -> bool {
+    // A bound identifier or a parameter of a LET definition occurring in `e`
+    // is a FormalParamNode in SANY.
+    if has_binder(e) {
+        return true;
+    }
     let mut found = false;
     walk_names(e, &mut |n| {
+        if matches!(n, "BOOLEAN" | "Int" | "Nat" | "Real") {
+            found = true;
+        }
         if let Some(s) = sc.lookup(n) {
-            if matches!(s.kind, Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound) {
+            if matches!(s.kind, Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound) || s.decl_built {
                 found = true;
             }
         }
     });
     found
+}
+
+fn has_binder(e: &Expr) -> bool {
+    use ExprKind::*;
+    match &e.kind {
+        Forall(..) | Exists(..) | Choose(..) | SetFilter(..) | SetMap(..) | FunDef(..) | Lambda(..)
+        | TemporalForall(..) | TemporalExists(..) => true,
+        Let(defs, b) => {
+            defs.iter().any(|d| match &d.kind {
+                DefKind::Op { params, body } => !params.is_empty() || has_binder(body),
+                DefKind::Fun { .. } => true,
+                DefKind::Inst { .. } => false,
+            }) || has_binder(b)
+        }
+        _ => {
+            let mut any = false;
+            for_children(e, &mut |c| any = any || has_binder(c));
+            any
+        }
+    }
+}
+
+/// Call `f` on each direct subexpression of `e` (LET: only the body).
+pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    for_children(e, f)
+}
+
+fn for_children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    use ExprKind::*;
+    match &e.kind {
+        OpApp { path, args, .. } => {
+            path.iter().for_each(|(_, a)| a.iter().for_each(|x| f(x)));
+            args.iter().for_each(|x| f(x));
+        }
+        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => args.iter().for_each(|x| f(x)),
+        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
+        | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => f(a),
+        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
+        | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => {
+            f(a);
+            f(b)
+        }
+        If(a, b, c) => {
+            f(a);
+            f(b);
+            f(c)
+        }
+        Case(arms, o) => {
+            for (a, b) in arms {
+                f(a);
+                f(b);
+            }
+            if let Some(o) = o {
+                f(o)
+            }
+        }
+        Let(_, b) => f(b),
+        Forall(bs, b) | Exists(bs, b) | SetMap(b, bs) | FunDef(bs, b) => {
+            bs.iter().filter_map(|x| x.set.as_ref()).for_each(|x| f(x));
+            f(b)
+        }
+        Choose(bd, b) | SetFilter(bd, b) => {
+            if let Some(x) = &bd.set {
+                f(x)
+            }
+            f(b)
+        }
+        FunApp(g, a) => {
+            f(g);
+            a.iter().for_each(|x| f(x))
+        }
+        Record(fs) | RecordSet(fs) => fs.iter().for_each(|(_, x)| f(x)),
+        Except(g, upds) => {
+            f(g);
+            for (p, v) in upds {
+                f(v);
+                for el in p {
+                    if let ExceptPathElem::Index(ix) = el {
+                        ix.iter().for_each(|x| f(x));
+                    }
+                }
+            }
+        }
+        Num(_) | Decimal(..) | Str(_) | Bool(_) | At => {}
+    }
 }
 
 fn walk_names(e: &Expr, f: &mut dyn FnMut(&str)) {
@@ -1808,9 +2181,11 @@ fn walk_names(e: &Expr, f: &mut dyn FnMut(&str)) {
             }
             args.iter().for_each(|x| sub(x, f));
         }
-        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => {
+        Op { name, args } => {
+            f(name);
             args.iter().for_each(|x| sub(x, f))
         }
+        And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => args.iter().for_each(|x| sub(x, f)),
         Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
         | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => sub(a, f),
         Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
@@ -1949,7 +2324,7 @@ fn is_library_module(m: &Module) -> bool {
 /// blocks; then, if there are no errors, the linter's warnings.
 pub fn sany_report(ms: &ModuleSet) -> SanyReport {
     let mut a = Analyzer::new(ms);
-    if let Some(root) = ms.get(&ms.root) {
+    if let Some(root) = ms.get_parsed(&ms.root) {
         let root = root.clone();
         a.module(&root, None, &ms.root.clone());
     }
@@ -2000,7 +2375,7 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
     if !failed {
         // Linter.lintRecords for every non-standard module.
         for m in &a.file_order {
-            let Some(md) = ms.get(m) else { continue };
+            let Some(md) = ms.get_parsed(m) else { continue };
             if is_library_module(md) {
                 continue;
             }

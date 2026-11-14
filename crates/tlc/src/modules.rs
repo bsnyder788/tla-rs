@@ -89,24 +89,27 @@ const TOOL_ARGS: &str = "tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[]
 /// `java.lang.reflect.Method#toString` of the Java override backing `b`, or
 /// None if `b` is not implemented by a `MethodValue` (keyword operators and
 /// `@Evaluation` overrides).
-fn java_sig(b: Bi) -> Option<String> {
+fn java_sig(b: Bi, integers: bool) -> Option<String> {
     use Bi::*;
     let m = |ret: &str, class: &str, name: &str, params: &[&str]| {
         Some(format!("public static {} tlc2.module.{}.{}({})", ret, class, name, params.join(",")))
     };
     let bv = "tlc2.value.IBoolValue";
+    // Integers.java overrides the Naturals operators when Integers is loaded.
+    let nat = if integers { "Integers" } else { "Naturals" };
     match b {
-        Plus => m(IV, "Naturals", "Plus", &[IV, IV]),
-        Minus => m(IV, "Naturals", "Minus", &[IV, IV]),
-        Times => m(IV, "Naturals", "Times", &[IV, IV]),
-        Lt => m(bv, "Naturals", "LT", &[V, V]),
-        Le => m(bv, "Naturals", "LE", &[V, V]),
-        Gt => m(bv, "Naturals", "GT", &[V, V]),
-        Ge => m(bv, "Naturals", "GEQ", &[V, V]),
-        DotDot => m("tlc2.value.impl.IntervalValue", "Naturals", "DotDot", &[IV, IV]),
-        Div => m(IV, "Integers", "Divide", &[IV, IV]),
-        Mod => m(IV, "Naturals", "Mod", &[IV, IV]),
-        Exp => m(IV, "Naturals", "Expt", &[IV, IV]),
+        Plus => m(IV, nat, "Plus", &[IV, IV]),
+        Minus => m(IV, nat, "Minus", &[IV, IV]),
+        Times => m(IV, nat, "Times", &[IV, IV]),
+        Lt => m(bv, nat, "LT", &[V, V]),
+        Le => m(bv, nat, "LE", &[V, V]),
+        Gt if integers => m("tlc2.value.impl.BoolValue", nat, "GT", &[V, V]),
+        Gt => m(bv, nat, "GT", &[V, V]),
+        Ge => m(bv, nat, "GEQ", &[V, V]),
+        DotDot => m("tlc2.value.impl.IntervalValue", nat, "DotDot", &[IV, IV]),
+        Div => m(IV, nat, "Divide", &[IV, IV]),
+        Mod => m(IV, nat, "Mod", &[IV, IV]),
+        Exp => m(IV, nat, "Expt", &[IV, IV]),
         Neg => m(IV, "Integers", "Neg", &[IV]),
         Seq => m(V, "Sequences", "Seq", &[V]),
         Len => m(IV, "Sequences", "Len", &[V]),
@@ -148,8 +151,15 @@ fn java_sig(b: Bi) -> Option<String> {
         RandomSubset => m(V, "Randomization", "RandomSubset", &[V, V]),
         RandomSetOfSubsets => m(V, "Randomization", "RandomSetOfSubsets", &[V, V, V]),
         RandomSubsetSet => m(V, "Randomization", "RandomSubsetSet", &[V, V, V]),
+        KSubset => Some(format!("public static {} tlc2.overrides.FiniteSetsExt.kSubset({},{})", V, V, V)),
         _ => None,
     }
+}
+
+/// Java registers the Integers overrides after the Naturals ones, so they
+/// win for operators defined in Naturals whenever Integers is loaded.
+fn integers_loaded(ctx: &Ctx) -> bool {
+    ctx.spec.module_names.iter().any(|m| m == "Integers")
 }
 
 /// `MethodValue.eval`: pass `EvalException`s through, wrap everything else.
@@ -403,6 +413,14 @@ fn optimal_m_and_a(size: i32) -> (i64, i64) {
 /// radix, without enumerating the product.
 fn random_subset_product(k: i32, s: &Value) -> VResult<Option<Value>> {
     let Value::Lazy(l) = s else { return Ok(None) };
+    if !matches!(&**l, LazySet::SetOfTuples(_) | LazySet::SetOfRcds(..) | LazySet::SetOfFcns(..)) {
+        return Ok(None);
+    }
+    // SetOfFcnsOrRcdsValue.elements(k): an empty set has no element to pick, and
+    // its constituents need not be enumerable (e.g. [Nat -> {}], Nat \X {}).
+    if s.is_empty_set()? {
+        return Ok(Some(Value::empty_set()));
+    }
     // (constituents, element builder)
     let (consts, build): (Vec<Arc<Vec<Value>>>, Box<dyn Fn(Vec<Value>) -> Value>) = match &**l {
         LazySet::SetOfTuples(sets) => {
@@ -578,7 +596,9 @@ fn bool_of(v: &Value) -> Option<bool> {
 pub fn eval_builtin(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
     let b = if b == Bi::TLCEvalCtx { Bi::TLCEval } else { b };
     // Only build the Java signature (for MethodValue error wrapping) on error.
-    eval_builtin0(ctx, b, a).map_err(|e| match java_sig(b) {
+    eval_builtin0(ctx, b, a).map_err(|e| match java_sig(b, integers_loaded(ctx)) {
+        // EvaluatingValue (@Evaluation, e.g. TLCGetEval) wraps every exception.
+        Some(sig) if b == Bi::TLCGet => wrap_override(&sig, EvalError { eval_exception: false, ..e }),
         Some(sig) => wrap_override(&sig, e),
         None => e,
     })
@@ -594,7 +614,7 @@ pub fn tlc_eval_const(v: Value) -> VResult<Value> {
             _ => v.clone(),
         })
     })();
-    r.map_err(|e| match java_sig(Bi::TLCEval) {
+    r.map_err(|e| match java_sig(Bi::TLCEval, false) {
         Some(sig) => wrap_override(&sig, e),
         None => e,
     })
@@ -764,10 +784,12 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             Value::Int(x.checked_neg().ok_or_else(|| overflow("--2147483648".into()))?)
         }
         Lt | Le | Gt | Ge => {
-            // Naturals.java (GEQ reports its operator as ">").
+            // Naturals.GEQ reports its operator as ">"; Integers.GEQ (which
+            // overrides it whenever Integers is part of the spec) as ">=".
             let op = match b {
                 Lt => "<",
                 Le => "<=",
+                Ge if integers_loaded(ctx) => ">=",
                 _ => ">",
             };
             let x = match a[0] {
@@ -789,6 +811,11 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             let (x, y) = (mh_int(&a[0])?, mh_int(&a[1])?);
             if y == 0 {
                 return Err(EvalError::code(ec::TLC_MODULE_DIVISION_BY_ZERO, vec![]));
+            }
+            if !integers_loaded(ctx) {
+                // Naturals.Divide (no overflow check; floors only negative quotients).
+                let q = x.wrapping_div(y);
+                return Ok(Value::Int(if q < 0 && q.wrapping_mul(y) != x { q - 1 } else { q }));
             }
             if x == i32::MIN && y == -1 {
                 return Err(overflow("-2147483648 \\div -1".into()));
@@ -1295,6 +1322,17 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 }
             }
         }
+        // tlc2.overrides.FiniteSetsExt.kSubset
+        KSubset => {
+            let k = match a[0] {
+                Value::Int(k) => k,
+                _ => return Err(arg_err("first", "kSubset", "natural number", &a[0])),
+            };
+            if !a[1].is_set() {
+                return Err(arg_err("second", "kSubset", "set", &a[1]));
+            }
+            Value::Lazy(Arc::new(LazySet::KSubset(k, a[1].clone())))
+        }
         RandomSetOfSubsets | RandomSubsetSet => {
             let op = if b == RandomSetOfSubsets { "RandomSetOfSubsets" } else { "RandomSubsetSetProbability" };
             let picks = match a[0] {
@@ -1476,6 +1514,9 @@ fn tlc_get(k: &Value) -> VResult<Value> {
     };
     match k {
         Value::Int(i) if *i >= 0 => get_register(*i).ok_or_else(|| undefined(i.to_string())),
+        Value::Str(s) if !r.checker.load(Relaxed) && matches!(s.as_str(), "diameter" | "distinct" | "generated" | "queue" | "config") => {
+            Err(undefined(s.to_string()))
+        }
         Value::Str(s) => match s.as_str() {
             "level" => to_int(r.level.load(Relaxed)),
             "diameter" => to_int(r.diameter.load(Relaxed)),

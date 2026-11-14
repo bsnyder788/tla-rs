@@ -12,6 +12,7 @@ pub mod eval;
 pub mod fp64;
 pub mod ir;
 pub mod jrandom;
+pub mod ksubset;
 pub mod livecheck1;
 pub mod liveness;
 pub mod modules;

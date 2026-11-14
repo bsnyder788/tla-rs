@@ -87,6 +87,8 @@ pub enum Bi {
     RandomSubset,
     RandomSetOfSubsets,
     RandomSubsetSet,
+    // FiniteSetsExt (CommunityModules: tlc2.overrides.FiniteSetsExt)
+    KSubset,
 }
 
 impl Bi {
@@ -180,8 +182,15 @@ impl Bi {
             RandomSubset => "RandomSubset",
             RandomSetOfSubsets => "RandomSetOfSubsets",
             RandomSubsetSet => "RandomSubsetSet",
+            KSubset => "kSubset",
         }
     }
+}
+
+/// Non-standard modules with Java overrides on TLC's (test) classpath, i.e.
+/// the CommunityModules' `tlc2.overrides.*` that this port implements.
+pub fn has_community_overrides(module: &str) -> bool {
+    module == "FiniteSetsExt"
 }
 
 /// TLC overrides for definitions in standard modules (`tlc2.module.*`,
@@ -254,6 +263,7 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         ("Randomization", "RandomSubset") => RandomSubset,
         ("Randomization", "RandomSetOfSubsets") => RandomSetOfSubsets,
         ("Randomization", "RandomSubsetSet") => RandomSubsetSet,
+        ("FiniteSetsExt", "kSubset") => KSubset,
         _ => return None,
     })
 }
