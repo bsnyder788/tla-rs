@@ -42,11 +42,7 @@ fn complete(st: &[Option<Value>]) -> Option<Vec<Value>> {
 
 impl LiveTool {
     pub fn fingerprint(&self, s: &[Value]) -> VResult<u64> {
-        let mut fp = self.fp.new_fp();
-        for v in s {
-            fp = v.fingerprint(&self.fp, fp)?;
-        }
-        Ok(fp)
+        crate::checker::state_fingerprint(&self.spec, &self.fp, s)
     }
 
     fn holds(&self, ir: &IrRef, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
@@ -442,7 +438,7 @@ impl LiveCheck {
             .tool
             .get_init_state(fps[0])?
             .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_INIT, vec![]))?;
-        out.push((Arc::new(first), "<Initial predicate>".into()));
+        out.push((Arc::new(first), crate::checker::init_label()));
         for &fp in &fps[1..] {
             let prev = out.last().unwrap().0.clone();
             let (s, info) = self
@@ -466,7 +462,7 @@ impl LiveCheck {
     }
 
     /// `Liveness.findViolatedProperties`.
-    fn violated_properties(&self, states: &[State], cycle_pos: usize) -> Vec<String> {
+    pub(crate) fn violated_properties(&self, states: &[State], cycle_pos: usize) -> Vec<String> {
         let mut out: Vec<String> = vec![];
         for c in &self.checks {
             let r = solution::property_expr(&self.tool.spec, c)
@@ -491,13 +487,17 @@ impl LiveCheck {
         out
     }
 
-    fn print_states(&self, states: &[(State, String)]) {
+    /// Print trace states; the ALIAS of state `i` is evaluated on the step to
+    /// state `i+1`, and on the step to `last_succ` for the final state.
+    fn print_states(&self, states: &[(State, String)], last_succ: &State) {
+        let spec = &self.tool.spec;
+        let mut prev: Option<crate::checker::Shown> = None;
         for (i, (s, info)) in states.iter().enumerate() {
-            let prev = if i == 0 { None } else { Some(&states[i - 1].0[..]) };
-            mp::print_state(
-                ec::TLC_STATE_PRINT2,
-                &[(i + 1).to_string(), info.clone(), crate::checker::trace_state_string(&self.tool.spec, s, prev)],
-            );
+            let succ = if i + 1 < states.len() { &states[i + 1].0 } else { last_succ };
+            let prefix: Vec<State> = states[..=i].iter().map(|x| x.0.clone()).collect();
+            let shown = crate::checker::eval_alias_trace(spec, s, succ, i + 1, &prefix);
+            crate::checker::print_shown(spec, i + 1, info, &shown, prev.as_ref());
+            prev = Some(shown);
         }
     }
 
@@ -509,7 +509,8 @@ impl LiveCheck {
         let violated = self.violated_properties(&ss, ss.len() - 1);
         mp::print_error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &violated);
         mp::print_error(ec::TLC_COUNTER_EXAMPLE, &[]);
-        self.print_states(&states);
+        let last = states.last().unwrap().0.clone();
+        self.print_states(&states, &last);
         Ok(())
     }
 
@@ -538,7 +539,7 @@ impl LiveCheck {
         let violated = self.violated_properties(&ss, cycle_pos);
         mp::print_error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &violated);
         mp::print_error(ec::TLC_COUNTER_EXAMPLE, &[]);
-        self.print_states(&states);
+        self.print_states(&states, &cycle_state);
         let state_number = cycle_pos + 1;
         let last = states.last().unwrap().0.clone();
         let last_fp = self.tool.fingerprint(&last)?;

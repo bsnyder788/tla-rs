@@ -101,6 +101,10 @@ pub struct Runtime {
     pub diameter: std::sync::atomic::AtomicI64,
     pub start: std::time::Instant,
     pub rng: Mutex<u64>,
+    /// `TLCGet("config")` record (AbstractChecker.createConfig).
+    pub config: Mutex<Option<Value>>,
+    /// `TLCGet("spec")` record (TLCGetSet, set by the driver).
+    pub spec_info: Mutex<Option<Value>>,
 }
 
 pub fn runtime() -> &'static Runtime {
@@ -114,6 +118,8 @@ pub fn runtime() -> &'static Runtime {
         diameter: 0.into(),
         start: std::time::Instant::now(),
         rng: Mutex::new(0x2545F4914F6CDD1D),
+        config: Mutex::new(None),
+        spec_info: Mutex::new(None),
     })
 }
 
@@ -131,8 +137,11 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Errors raised by the evaluator (Tool) are EvalExceptions in Java.
 fn gen_err(msg: impl Into<String>) -> EvalError {
-    EvalError::new(msg)
+    let mut e = EvalError::new(msg);
+    e.eval_exception = true;
+    e
 }
 
 
@@ -374,9 +383,12 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
     match &node.slot {
         Slot::Val(v) => Ok(v.clone()),
         Slot::Thunk(t) => {
-            if let Some(v) = t.cache.get() {
-                if !is_nocache(v) {
-                    return Ok(v.clone());
+            // Inside a prime the argument must be re-evaluated in the next state.
+            if !ctx.primed {
+                if let Some(v) = t.cache.get() {
+                    if !is_nocache(v) {
+                        return Ok(v.clone());
+                    }
                 }
             }
             let v = eval(ctx, &t.ir, &t.env)?;
@@ -386,9 +398,11 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
             Ok(v)
         }
         Slot::Let(defs, j, cache) => {
-            if let Some(v) = cache.get() {
-                if !is_nocache(v) {
-                    return Ok(v.clone());
+            if !ctx.primed {
+                if let Some(v) = cache.get() {
+                    if !is_nocache(v) {
+                        return Ok(v.clone());
+                    }
                 }
             }
             let n = defs.len();
@@ -408,7 +422,7 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
 
 fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VResult<Value> {
     let domain = fcn_domain(ctx, bounds, env)?;
-    let st = body.uses_state();
+    let st = body.uses_state() || env_needs_state(env);
     Ok(Value::FcnLambda(Arc::new(LambdaFcn {
         spec: ctx.spec.clone(),
         domain,
@@ -488,7 +502,8 @@ fn fcn_domain(ctx: &Ctx, bounds: &[BoundIr], env: &Env) -> VResult<Value> {
             BoundIr::Tuple(..) => sets.push(s),
         }
     }
-    if sets.len() == 1 && matches!(bounds[0], BoundIr::Names(1, _)) {
+    // A single bound (`x \in S` or `<<a, b>> \in S`) has domain S itself.
+    if sets.len() == 1 && matches!(bounds[0], BoundIr::Names(1, _) | BoundIr::Tuple(..)) {
         return Ok(sets.pop().unwrap());
     }
     Ok(Value::Lazy(Arc::new(LazySet::SetOfTuples(sets))))
@@ -542,6 +557,10 @@ pub fn for_each_binding(
     if bounds.is_empty() {
         return f(env);
     }
+    let nvars: usize = bounds.iter().map(|b| if let BoundIr::Names(n, _) = b { *n } else { 1 }).sum();
+    if nvars > 1 {
+        return for_each_binding_multi(ctx, bounds, env, f);
+    }
     let b = &bounds[0];
     let set = eval(ctx, b.set(), env)?;
     if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
@@ -567,6 +586,72 @@ pub fn for_each_binding(
                 }
             }
             Ok(true)
+        }
+    }
+}
+
+/// Several bound variables (`\E x, y \in S, <<a, b>> \in T : ...`): like
+/// TLC's `ContextEnumerator`, all domains are evaluated first and the
+/// *first* variable varies fastest.
+fn for_each_binding_multi(
+    ctx: &Ctx,
+    bounds: &[BoundIr],
+    env: &Env,
+    f: &mut dyn FnMut(&Env) -> VResult<bool>,
+) -> VResult<bool> {
+    // (domain, tuple arity or 0 for a plain name)
+    let mut doms: Vec<(Arc<Vec<Value>>, usize)> = vec![];
+    for b in bounds {
+        let set = eval(ctx, b.set(), env)?;
+        if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
+            return Err(gen_err(msg));
+        }
+        let elems = force_set(&set, "The bound of a quantifier")?;
+        match b {
+            BoundIr::Names(n, _) => {
+                for _ in 0..*n {
+                    doms.push((elems.clone(), 0));
+                }
+            }
+            BoundIr::Tuple(n, _) => doms.push((elems, *n)),
+        }
+    }
+    if doms.iter().any(|(d, _)| d.is_empty()) {
+        return Ok(true);
+    }
+    let mut idx = vec![0usize; doms.len()];
+    loop {
+        let mut env2 = env.clone();
+        for (k, (d, arity)) in doms.iter().enumerate() {
+            let e = &d[idx[k]];
+            if *arity == 0 {
+                env2 = env2.push(e.clone());
+            } else {
+                let t = e
+                    .as_seq()?
+                    .ok_or_else(|| gen_err(format!("Attempted to bind a tuple pattern to non-tuple {}", ppr(e))))?;
+                if t.len() != *arity {
+                    return Err(gen_err(format!("Tuple pattern of length {} bound to {}", arity, ppr(e))));
+                }
+                for v in t.iter() {
+                    env2 = env2.push(v.clone());
+                }
+            }
+        }
+        if !f(&env2)? {
+            return Ok(false);
+        }
+        let mut k = 0;
+        loop {
+            idx[k] += 1;
+            if idx[k] < doms[k].0.len() {
+                break;
+            }
+            idx[k] = 0;
+            k += 1;
+            if k == doms.len() {
+                return Ok(true);
+            }
         }
     }
 }
@@ -601,10 +686,18 @@ pub fn bind_args(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
                 Slot::Val(v) => out.push(v.clone()),
                 _ => out.push(lookup(ctx, env, *k)?),
             },
-            IrKind::Var(i) => match ctx.s0.get(*i) {
-                Some(v) => out.push(v.clone()),
-                None => out.push_slot(Slot::Thunk(Arc::new(Thunk { ir: a.clone(), env: env.clone(), cache: OnceLock::new() }))),
-            },
+            // A state variable argument stays an expression (it may be primed
+            // in the body, e.g. `Foo(a) == a' = ...`); its current value is
+            // pre-cached for unprimed uses.
+            IrKind::Var(i) => {
+                let cache = OnceLock::new();
+                // Once assigned, a variable's value is fixed for the lifetime of
+                // this thunk (also during Init enumeration).
+                if let Some(v) = ctx.s0.get(*i) {
+                    let _ = cache.set(v.clone());
+                }
+                out.push_slot(Slot::Thunk(Arc::new(Thunk { ir: a.clone(), env: env.clone(), cache })))
+            }
             IrKind::OpRef(_) | IrKind::BuiltinRef(_) | IrKind::LocalOpRef(_) | IrKind::Lambda(..) => {
                 out.push(eval(ctx, a, env)?)
             }
@@ -716,6 +809,18 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Local(k) => lookup(ctx, env, *k),
         Closed(e, cenv) => eval(ctx, e, cenv),
+        SubstPrime(name, e) => match enabled_binding(name) {
+            Some(v) => Ok(v),
+            None => eval(ctx, e, env),
+        },
+        SubstRef(name, e) => {
+            if ctx.primed {
+                if let Some(v) = enabled_binding(name) {
+                    return Ok(v);
+                }
+            }
+            eval(ctx, e, env)
+        }
         Call(id, args) => {
             let op = &ctx.spec.ops[*id];
             if op.constant {
@@ -888,13 +993,10 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             })?;
             match found {
                 Some(v) => Ok(v),
-                None => {
-                    let set = eval(ctx, b.set(), env)?;
-                    Err(gen_err(format!(
-                        "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\nS: {}",
-                        ppr(&set)
-                    )))
-                }
+                None => Err(gen_err(format!(
+                    "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.\n{}",
+                    crate::checker::location(ctx.spec, ir)
+                ))),
             }
         }
         ChooseUnbounded(_) => Err(gen_err(
@@ -912,47 +1014,54 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     ppr(&set)
                 )));
             }
-            if !set.is_finite_set()? {
-                return Ok(Value::Lazy(Arc::new(LazySet::Pred(
-                    set,
-                    Arc::new(FilterPred {
-                        spec: ctx.spec.clone(),
-                        body: p.clone(),
-                        tuple: match b {
-                            BoundIr::Tuple(n, _) => Some(*n),
-                            _ => None,
-                        },
-                        env: env.clone(),
-                        s0: ctx.s0.snapshot(),
-                        s1: ctx.s1.snapshot(),
-                    }),
-                ))));
-            }
-            // TLC filters in the set's enumeration order (SetPredValue).
-            let mut out = vec![];
-            for x in set.elements()? {
-                let e = match b {
-                    BoundIr::Names(..) => env.push(x.clone()),
-                    BoundIr::Tuple(n, _) => {
-                        let t = x
-                            .as_seq()?
-                            .ok_or_else(|| gen_err(format!("Attempted to bind a tuple pattern to non-tuple {}", ppr(&x))))?;
-                        if t.len() != *n {
-                            return Err(gen_err(format!("Tuple pattern of length {} bound to {}", n, ppr(&x))));
+            // Tool OPCODE_sso: a Reducible S (enumerated set / interval) is
+            // filtered eagerly in S's enumeration order; anything else becomes a
+            // lazy SetPredValue (membership evaluates P only for that element).
+            let reducible = match &set {
+                Value::Set(_) | Value::Interval(..) => true,
+                Value::Lazy(l) => matches!(&**l, LazySet::Unnorm(_)),
+                _ => false,
+            };
+            if reducible {
+                let mut out = vec![];
+                for x in set.elements()? {
+                    let e = match b {
+                        BoundIr::Names(..) => env.push(x.clone()),
+                        BoundIr::Tuple(n, _) => {
+                            let t = x.as_seq()?.ok_or_else(|| {
+                                gen_err(format!("Attempted to bind a tuple pattern to non-tuple {}", ppr(&x)))
+                            })?;
+                            if t.len() != *n {
+                                return Err(gen_err(format!("Tuple pattern of length {} bound to {}", n, ppr(&x))));
+                            }
+                            let mut e = env.clone();
+                            for v in t.iter() {
+                                e = e.push(v.clone());
+                            }
+                            e
                         }
-                        let mut e = env.clone();
-                        for v in t.iter() {
-                            e = e.push(v.clone());
-                        }
-                        e
+                    };
+                    if expect_bool(eval(ctx, p, &e)?, "The predicate of a set filter")? {
+                        out.push(x);
                     }
-                };
-                if expect_bool(eval(ctx, p, &e)?, "The predicate of a set filter")? {
-                    out.push(x);
                 }
+                return Value::set_from(out);
             }
-            return Value::set_from(out);
-
+            let st = p.uses_state() || env_needs_state(env);
+            Ok(Value::Lazy(Arc::new(LazySet::Pred(
+                set,
+                Arc::new(FilterPred {
+                    spec: ctx.spec.clone(),
+                    body: p.clone(),
+                    tuple: match b {
+                        BoundIr::Tuple(n, _) => Some(*n),
+                        _ => None,
+                    },
+                    env: env.clone(),
+                    s0: if st { ctx.s0.snapshot() } else { None },
+                    s1: if st { ctx.s1.snapshot() } else { None },
+                }),
+            ))))
         }
         SetMap(body, bounds) => {
             let mut out = vec![];
@@ -988,6 +1097,14 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 return eval(ctx, body, &e);
             }
             let fv = eval(ctx, f, env)?;
+            if !fv.is_fcn_like() {
+                // Tool.evalAppl OPCODE_fa
+                return Err(gen_err(format!(
+                    "A non-function ({}) was applied as a function.\n{}",
+                    kind_string(&fv),
+                    crate::checker::location(ctx.spec, ir)
+                )));
+            }
             fv.apply(&arg)
         }
         Record(names, vals) => {
@@ -1132,6 +1249,82 @@ pub fn push_let_nocache(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
         e = e.push_slot(Slot::Let(defs.clone(), j, c));
     }
     e
+}
+
+/// `Value.getKindString()` (Value.ValueImage).
+pub fn kind_string(v: &Value) -> &'static str {
+    match v {
+        Value::Bool(_) => "a Boolean value",
+        Value::Int(_) => "an integer",
+        Value::Str(_) => "a string",
+        Value::Model(_) => "a model value",
+        Value::Set(_) => "a set of the form {e1, ... ,eN}",
+        Value::Interval(..) => "a set of the form i..j",
+        Value::Tuple(_) => "a tuple",
+        Value::Record(_) => "a record",
+        Value::Fcn(_) => "a function  of the form (d1 :> e1 @@ ... @@ dN :> eN)",
+        Value::FcnLambda(_) => "a function of the form  [x \\in S |-> expr]",
+        Value::Op(_) => "an operator",
+        Value::Lazy(l) => match &**l {
+            LazySet::Pred(..) => "a set of the form {x \\in S : expr}",
+            LazySet::SetOfFcns(..) => "a set of the form [S -> T]",
+            LazySet::SetOfRcds(..) => "a set of the form [d1 : S1, ... , dN : SN]",
+            LazySet::SetOfTuples(..) => "a cartesian product",
+            LazySet::Subset(..) => "a set of the form SUBSET S",
+            LazySet::Diff(..) => "a set of the form S \\ T",
+            LazySet::Cap(..) => "a set of the form S \\cap T",
+            LazySet::Cup(..) => "a set of the form S \\cup T",
+            LazySet::Union(..) => "a set of the form UNION  S",
+            LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet => "a special set constant",
+            _ => "a set of the form {e1, ... ,eN}",
+        },
+    }
+}
+
+thread_local! {
+    /// Name-keyed next-state bindings of substituted INSTANCE variables while
+    /// computing ENABLED (Java's TLCStateFun binds by variable name).
+    static ENABLED_NAMES: std::cell::RefCell<Vec<(String, Value)>> = std::cell::RefCell::new(Vec::new());
+}
+
+pub fn enabled_binding(name: &str) -> Option<Value> {
+    ENABLED_NAMES.with(|m| m.borrow().iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.clone()))
+}
+
+pub fn push_enabled_binding(name: &str, v: Value) {
+    ENABLED_NAMES.with(|m| m.borrow_mut().push((name.to_string(), v)));
+}
+
+pub fn pop_enabled_binding() {
+    ENABLED_NAMES.with(|m| {
+        m.borrow_mut().pop();
+    });
+}
+
+/// Does a captured environment contain lazily evaluated entries that read the
+/// state (argument thunks without a cached value, LET definitions)? Closures
+/// capturing such an environment need a state snapshot.
+fn env_needs_state(env: &Env) -> bool {
+    let mut cur = env.0.as_ref();
+    while let Some(n) = cur {
+        match &n.slot {
+            Slot::Val(_) => {}
+            Slot::Thunk(t) => {
+                let cached = matches!(t.cache.get(), Some(v) if !is_nocache(v));
+                if !cached && (t.ir.uses_state() || t.ir.is_primed()) {
+                    return true;
+                }
+            }
+            Slot::Let(defs, j, _) => {
+                let d = &defs[*j];
+                if d.body.uses_state() || d.body.is_primed() {
+                    return true;
+                }
+            }
+        }
+        cur = n.next.0.as_ref();
+    }
+    false
 }
 
 pub fn push_let(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {

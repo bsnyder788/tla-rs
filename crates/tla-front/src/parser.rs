@@ -381,6 +381,23 @@ enum Bracket {
     Operand(Expr, Shape),
 }
 
+thread_local! {
+    /// Parenthesized expressions: node address -> span including the parens.
+    static OUTER_SPANS: std::cell::RefCell<std::collections::HashMap<usize, Span>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn set_outer_span(e: &Expr, s: Span) {
+    OUTER_SPANS.with(|m| {
+        m.borrow_mut().insert(Rc::as_ptr(e) as usize, s);
+    });
+}
+
+/// The extent of `e` as an operand (includes surrounding parentheses).
+fn outer_span(e: &Expr) -> Span {
+    OUTER_SPANS.with(|m| m.borrow().get(&(Rc::as_ptr(e) as usize)).copied().unwrap_or(e.span))
+}
+
 pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
@@ -397,6 +414,8 @@ pub struct Parser {
     proof_levels: Vec<i32>,
     expecting: String,
     deferred: Vec<ParseError>,
+    /// SANY's message stack (`bpa`/`epa`): productions being parsed.
+    frames: Vec<(&'static str, u32, u32)>,
 }
 
 const MAX_PROOF_DEPTH: i32 = 100;
@@ -416,6 +435,7 @@ impl Parser {
             proof_levels: vec![-1; MAX_PROOF_DEPTH as usize],
             expecting: String::new(),
             deferred: vec![],
+            frames: vec![],
         }
     }
 
@@ -469,7 +489,7 @@ impl Parser {
             msg.push_str(&format!("Was expecting \"{}\"\n", self.expecting));
         }
         msg.push_str(&format!(
-            "Encountered \"{}\" at line {}, column {} and token \"{}\"",
+            "Encountered \"{}\" at line {}, column {} and token \"{}\" ",
             img, t.line, t.col, prev
         ));
         Err(ParseError { msg, line: t.line, col: t.col })
@@ -521,6 +541,27 @@ impl Parser {
 
     fn bpa(&mut self) {
         self.expecting.clear();
+    }
+
+    fn enter(&mut self, name: &'static str) {
+        let t = self.tok(0);
+        let (l, c) = (t.line, t.col);
+        self.frames.push((name, l, c));
+        self.expecting.clear();
+    }
+
+    fn leave(&mut self) {
+        self.frames.pop();
+        self.expecting.clear();
+    }
+
+    /// SANY's "Residual stack trace" (innermost first, at most 5 frames).
+    fn residual(&self) -> String {
+        let mut s = String::new();
+        for (n, l, c) in self.frames.iter().rev().take(5) {
+            s.push_str(&format!("{} starting at line {}, column {}.\n", n, l, c));
+        }
+        s
     }
 
     // -------------------------------------------------------- belchDEF
@@ -642,9 +683,19 @@ impl Parser {
     }
 
     fn module(&mut self) -> PResult<Module> {
+        self.enter("Module definition");
+        let r = self.module_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn module_inner(&mut self) -> PResult<Module> {
         self.bpa();
         self.expecting = "---- MODULE".into();
         let start = sp(self.tok(0));
+        self.enter("Begin module");
         if !matches!(self.tok(0).tok, Tok::BeginModule) {
             self.expecting = "---- MODULE (beginning of module)".into();
             return self.unexpected();
@@ -660,6 +711,7 @@ impl Parser {
             return self.unexpected();
         }
         self.advance();
+        self.leave();
         self.expecting = "EXTENDS clause or module body".into();
         let mut extends = Vec::new();
         if is_kw(self.tok(0), "EXTENDS") {
@@ -686,6 +738,15 @@ impl Parser {
     }
 
     fn body(&mut self) -> PResult<Vec<Unit>> {
+        self.enter("Module body");
+        let r = self.body_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn body_inner(&mut self) -> PResult<Vec<Unit>> {
         self.bpa();
         let mut units = Vec::new();
         loop {
@@ -723,6 +784,15 @@ impl Parser {
     }
 
     fn variable_declaration(&mut self) -> PResult<Unit> {
+        self.enter("variable declaration");
+        let r = self.variable_declaration_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn variable_declaration_inner(&mut self) -> PResult<Unit> {
         self.bpa();
         self.advance();
         let mut vs = Vec::new();
@@ -741,6 +811,15 @@ impl Parser {
     }
 
     fn param_declaration(&mut self) -> PResult<Unit> {
+        self.enter("Parameter declaration");
+        let r = self.param_declaration_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn param_declaration_inner(&mut self) -> PResult<Unit> {
         self.bpa();
         self.advance();
         let mut cs = Vec::new();
@@ -868,6 +947,15 @@ impl Parser {
     }
 
     pub fn operator_or_function_definition(&mut self) -> PResult<OpDef> {
+        self.enter("Definition");
+        let r = self.operator_or_function_definition_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn operator_or_function_definition_inner(&mut self) -> PResult<OpDef> {
         self.bpa();
         self.expecting = "LOCAL, Identifier or Operator Symbol".into();
         let start = sp(self.tok(0));
@@ -995,6 +1083,15 @@ impl Parser {
     }
 
     fn instantiation(&mut self, local: bool) -> PResult<Instance> {
+        self.enter("NonLocalInstance");
+        let r = self.instantiation_inner(local);
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn instantiation_inner(&mut self, local: bool) -> PResult<Instance> {
         self.bpa();
         let t = self.expect_kw("INSTANCE")?;
         self.expecting = "Module identifier".into();
@@ -1015,6 +1112,15 @@ impl Parser {
     }
 
     fn substitution(&mut self) -> PResult<(String, Expr)> {
+        self.enter("Substitution");
+        let r = self.substitution_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn substitution_inner(&mut self) -> PResult<(String, Expr)> {
         self.bpa();
         let t = self.tok(0).clone();
         let name = if is_ident(&t) {
@@ -1033,6 +1139,15 @@ impl Parser {
     }
 
     fn assumption(&mut self) -> PResult<Unit> {
+        self.enter("Assumption");
+        let r = self.assumption_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn assumption_inner(&mut self) -> PResult<Unit> {
         self.bpa();
         self.advance();
         let mut name = None;
@@ -1059,6 +1174,15 @@ impl Parser {
     // ----------------------------------------------------------- proofs
 
     fn theorem(&mut self) -> PResult<Theorem> {
+        self.enter("Theorem");
+        let r = self.theorem_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn theorem_inner(&mut self) -> PResult<Theorem> {
         self.bpa();
         let kw = self.advance();
         let start = sp(&kw);
@@ -1082,6 +1206,15 @@ impl Parser {
     }
 
     fn assume_prove(&mut self) -> PResult<AssumeProve> {
+        self.enter("Assume-Prove");
+        let r = self.assume_prove_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn assume_prove_inner(&mut self) -> PResult<AssumeProve> {
         self.bpa();
         let start = sp(self.tok(0));
         if is_ident(self.tok(0)) {
@@ -1301,6 +1434,15 @@ impl Parser {
     }
 
     pub fn proof(&mut self) -> PResult<Proof> {
+        self.enter("Proof");
+        let r = self.proof_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn proof_inner(&mut self) -> PResult<Proof> {
         self.push_proof_level()?;
         self.bpa();
         let start = sp(self.tok(0));
@@ -1355,6 +1497,15 @@ impl Parser {
     }
 
     fn qed_step(&mut self) -> PResult<ProofStep> {
+        self.enter("QED step");
+        let r = self.qed_step_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn qed_step_inner(&mut self) -> PResult<ProofStep> {
         self.bpa();
         let (name, start) = self.step_start("QED step's")?;
         self.expecting = "QED".into();
@@ -1364,6 +1515,15 @@ impl Parser {
     }
 
     fn step(&mut self) -> PResult<ProofStep> {
+        self.enter("Step");
+        let r = self.step_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn step_inner(&mut self) -> PResult<ProofStep> {
         self.bpa();
         let (name, start) = self.step_start("step's")?;
         self.expecting = "proof step".into();
@@ -1501,6 +1661,15 @@ impl Parser {
     }
 
     fn use_or_hide_or_by(&mut self) -> PResult<UseOrHide> {
+        self.enter("UseOrHideOrBy");
+        let r = self.use_or_hide_or_by_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn use_or_hide_or_by_inner(&mut self) -> PResult<UseOrHide> {
         self.bpa();
         let start = sp(self.tok(0));
         let mut only = false;
@@ -1604,14 +1773,23 @@ impl Parser {
     }
 
     pub fn expression(&mut self) -> PResult<(Expr, Shape)> {
-        self.bpa();
-        self.os.push(vec![]);
+        self.enter("Expression");
         let r = self.expression_inner();
-        self.os.pop();
+        if r.is_ok() {
+            self.leave();
+        }
         r
     }
 
     fn expression_inner(&mut self) -> PResult<(Expr, Shape)> {
+        self.bpa();
+        self.os.push(vec![]);
+        let r = self.expression_body();
+        self.os.pop();
+        r
+    }
+
+    fn expression_body(&mut self) -> PResult<(Expr, Shape)> {
         self.prefix_ops()?;
         let t = self.tok(0).clone();
         if is_open_start(&t) && self.above(t.col) {
@@ -1921,7 +2099,7 @@ impl Parser {
             SNode::Op(nm, _) => nm.clone(),
             _ => String::new(),
         };
-        let span = l.span.join(r.span);
+        let span = outer_span(&l).join(outer_span(&r));
         let (e, shape) = if op.fix == Fix::Nfix {
             if ls == Shape::Times {
                 if let ExprKind::Times(v) = &l.kind {
@@ -1954,7 +2132,7 @@ impl Parser {
             SNode::Op(nm, s) => (nm.clone(), *s),
             _ => (String::new(), a.span),
         };
-        let span = osp.join(a.span);
+        let span = osp.join(outer_span(&a));
         let e = build_prefix(&name, a, span);
         st[n - 2] = OsElem { node: SNode::E(e, Shape::Prefix), op: None };
     }
@@ -1969,9 +2147,9 @@ impl Parser {
         let operand = std::mem::replace(&mut st[i - 1].node, SNode::Void);
         let (a, _) = Self::take_expr(operand);
         let (e, shape) = match op_el.node {
-            SNode::Fcn(args, s) => (mk(ExprKind::FunApp(a.clone(), args), a.span.join(s)), Shape::FcnAppl),
+            SNode::Fcn(args, s) => (mk(ExprKind::FunApp(a.clone(), args), outer_span(&a).join(s)), Shape::FcnAppl),
             SNode::Op(nm, s) => {
-                let span = a.span.join(s);
+                let span = outer_span(&a).join(s);
                 let e = if nm == "'" { mk(ExprKind::Prime(a), span) } else { mk(ExprKind::Op { name: nm, args: vec![a] }, span) };
                 (e, Shape::Postfix)
             }
@@ -1999,7 +2177,7 @@ impl Parser {
         }
         let node = std::mem::replace(&mut self.stack()[index].node, SNode::Void);
         let (l, _) = Self::take_expr(node);
-        let span = l.span.join(fspan);
+        let span = outer_span(&l).join(fspan);
         let e = mk(ExprKind::Field(l, field), span);
         self.stack()[index] = OsElem { node: SNode::E(e, Shape::Other), op: None };
         Ok(())
@@ -2031,6 +2209,15 @@ impl Parser {
     /// One ExtendableExpr; returns true if it ended with an infix operator
     /// whose right operand is another ExtendableExpr.
     fn extendable_expr_step(&mut self) -> PResult<bool> {
+        self.enter("ExtendableExpr");
+        let r = self.extendable_expr_step_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn extendable_expr_step_inner(&mut self) -> PResult<bool> {
         self.bpa();
         let t = self.tok(0).clone();
         if bullet_kind(&t).is_some() && self.pre_in_empty_top() {
@@ -2147,6 +2334,15 @@ impl Parser {
     }
 
     fn op_args(&mut self) -> PResult<Vec<(Expr, Shape)>> {
+        self.enter("Optional Arguments");
+        let r = self.op_args_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn op_args_inner(&mut self) -> PResult<Vec<(Expr, Shape)>> {
         self.bpa();
         self.expect_sym("(")?;
         let mut args = vec![self.op_or_expr()?];
@@ -2184,6 +2380,15 @@ impl Parser {
     }
 
     fn lambda(&mut self) -> PResult<(Expr, Shape)> {
+        self.enter("Lambda");
+        let r = self.lambda_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn lambda_inner(&mut self) -> PResult<(Expr, Shape)> {
         self.bpa();
         let t = self.advance();
         self.expecting = "Identifier".into();
@@ -2200,6 +2405,15 @@ impl Parser {
     }
 
     fn primitive_exp(&mut self) -> PResult<(Expr, Shape)> {
+        self.enter("Primitive expression");
+        let r = self.primitive_exp_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn primitive_exp_inner(&mut self) -> PResult<(Expr, Shape)> {
         self.bpa();
         let t = self.tok(0).clone();
         let start = sp(&t);
@@ -2318,7 +2532,9 @@ impl Parser {
             let (e, _) = self.expression()?;
             self.expect_sym(")")?;
             // Like SANY's semantic tree, a parenthesized expression keeps the
-            // location of the inner expression.
+            // location of the inner expression; as an operand of an enclosing
+            // expression its extent includes the parentheses.
+            set_outer_span(&e, sp(&t).join(self.prev_span()));
             return Ok((e, Shape::Paren));
         }
         if is_sym(&t, "{") {
@@ -2355,6 +2571,15 @@ impl Parser {
     }
 
     fn quant_bound(&mut self) -> PResult<Bound> {
+        self.enter("Quant Bound");
+        let r = self.quant_bound_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn quant_bound_inner(&mut self) -> PResult<Bound> {
         self.bpa();
         let pat = if is_sym(self.tok(0), "<<") {
             BoundPat::Tuple(self.identifier_tuple()?)
@@ -2443,6 +2668,15 @@ impl Parser {
     }
 
     fn brace_cases(&mut self) -> PResult<(Expr, Shape)> {
+        self.enter("Some { } form");
+        let r = self.brace_cases_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn brace_cases_inner(&mut self) -> PResult<(Expr, Shape)> {
         self.bpa();
         let start = sp(&self.expect_sym("{")?);
         let mut items: Vec<Expr> = vec![];
@@ -2518,6 +2752,15 @@ impl Parser {
     }
 
     fn sbracket_cases(&mut self) -> PResult<Bracket> {
+        self.enter("Some [] Form");
+        let r = self.sbracket_cases_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn sbracket_cases_inner(&mut self) -> PResult<Bracket> {
         self.bpa();
         let start = sp(&self.expect_sym("[")?);
         if self.match_fcn_const() {
@@ -2630,6 +2873,15 @@ impl Parser {
     }
 
     fn tuple_or_action(&mut self) -> PResult<(Expr, Shape)> {
+        self.enter("Some << -- >> or >>_ Form");
+        let r = self.tuple_or_action_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn tuple_or_action_inner(&mut self) -> PResult<(Expr, Shape)> {
         self.bpa();
         let start = sp(&self.expect_sym("<<")?);
         let mut items = vec![];
@@ -2719,6 +2971,15 @@ impl Parser {
     }
 
     fn fairness_expr(&mut self) -> PResult<(Expr, Shape)> {
+        self.enter("Fairness Expression");
+        let r = self.fairness_expr_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn fairness_expr_inner(&mut self) -> PResult<(Expr, Shape)> {
         self.bpa();
         let t = self.advance();
         let start = sp(&t);
@@ -2909,6 +3170,15 @@ impl Parser {
     }
 
     fn junctions(&mut self) -> PResult<Expr> {
+        self.enter("AND-OR Junction");
+        let r = self.junctions_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn junctions_inner(&mut self) -> PResult<Expr> {
         self.bpa();
         let t = self.tok(0).clone();
         let conj = bullet_kind(&t).unwrap();
@@ -2938,6 +3208,15 @@ impl Parser {
     }
 
     fn junc_item(&mut self) -> PResult<Expr> {
+        self.enter("Junction Item");
+        let r = self.junc_item_inner();
+        if r.is_ok() {
+            self.leave();
+        }
+        r
+    }
+
+    fn junc_item_inner(&mut self) -> PResult<Expr> {
         self.bpa();
         let bullet = self.advance();
         let bcol = bullet.col;
@@ -3031,9 +3310,36 @@ fn build_op_app(name: &str, mut args: Vec<Expr>, span: Span) -> Expr {
 }
 
 pub fn parse_module(src: &str, file: &str) -> Result<Module, ParseError> {
+    LAST_SANY_REPORT.with(|c| *c.borrow_mut() = None);
     let toks = crate::lexer::tokenize(src).map_err(|e| ParseError { msg: e.msg, line: e.line, col: e.col })?;
+    OUTER_SPANS.with(|m| m.borrow_mut().clear());
     let mut p = Parser::new(toks, file);
-    p.parse_compilation_unit()
+    let r = p.parse_compilation_unit();
+    OUTER_SPANS.with(|m| m.borrow_mut().clear());
+    if let Err(e) = &r {
+        // SANY's msgStackToString.
+        let mut rep = String::from("***Parse Error***\n");
+        if !p.expecting.is_empty() && !e.msg.starts_with("Was expecting") {
+            rep.push_str(&format!("Was expecting \"{}\"\n", p.expecting));
+        }
+        rep.push_str(&e.msg);
+        rep.push_str("\n\nResidual stack trace follows:\n");
+        rep.push_str(&p.residual());
+        LAST_SANY_REPORT.with(|c| *c.borrow_mut() = Some(rep));
+    } else {
+        LAST_SANY_REPORT.with(|c| *c.borrow_mut() = None);
+    }
+    r
+}
+
+thread_local! {
+    /// SANY's "***Parse Error***" report of the last failed `parse_module`.
+    static LAST_SANY_REPORT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Take the SANY-format report of the last parse error (see `parse_module`).
+pub fn take_sany_report() -> Option<String> {
+    LAST_SANY_REPORT.with(|c| c.borrow_mut().take())
 }
 
 fn fragment_parser(src: &str) -> Result<Parser, ParseError> {

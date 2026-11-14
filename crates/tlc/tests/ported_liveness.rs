@@ -339,7 +339,7 @@ fn choose_tableau_symmetry_test_a() {
     expected_trace.push("arr = (a :> \"done\" @@ b :> \"busy\")".to_string());
     expected_trace.push("arr = (a :> \"ready\" @@ b :> \"busy\")".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<Init line 5, col 9 to line 5, col 37 of module ChooseTableauSymmetry>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Init line 5, col 9 to line 5, col 37 of module ChooseTableauSymmetry>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.push("<Ready(a) line 7, col 13 to line 8, col 47 of module ChooseTableauSymmetry>".to_string());
     expected_actions.push("<Ready(b) line 7, col 13 to line 8, col 47 of module ChooseTableauSymmetry>".to_string());
     expected_actions.push("<Busy(a) line 10, col 12 to line 11, col 46 of module ChooseTableauSymmetry>".to_string());
@@ -1879,7 +1879,7 @@ fn unsymmetric_model_checker_test_a() {
     expected_trace.push("x = a".to_string());
     expected_trace.push("x = 1".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<Init line 5, col 10 to line 5, col 16 of module Unsymmetric>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Init line 5, col 10 to line 5, col 16 of module Unsymmetric>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.push("<NextA line 17, col 13 to line 19, col 36 of module Unsymmetric>".to_string());
     t.assert_trace_with(&t.recorder.get_records(ec::TLC_STATE_PRINT2), &expected_trace, Some(&expected_actions));
     t.assert_back_to_state(Some(1), None);

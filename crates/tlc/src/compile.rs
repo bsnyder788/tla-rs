@@ -38,6 +38,10 @@ pub struct OpInfo {
     /// (SpecProcessor.processConstantDefns); the value is memoized here.
     pub constant: bool,
     pub cached: std::sync::OnceLock<Value>,
+    /// Defined in an INSTANCE with substitutions: (action name `M!Op`,
+    /// location of the INSTANCE, its module). Java's getActions does not
+    /// split through such a SubstInNode.
+    pub inst_action: Option<(String, Span, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +67,11 @@ struct InstInfo {
     /// For LET-level instances: length of the scope at the LET; operators of
     /// this instance are expanded inline at their use sites.
     let_scope: Option<usize>,
+    /// Name prefix of definitions of a named instance (`M` for `M!Op`).
+    label: Option<String>,
+    /// Location of the INSTANCE (Java's SubstInNode location) and its module.
+    def_span: Span,
+    def_module: u32,
 }
 
 struct Ctx {
@@ -87,6 +96,8 @@ struct InstDefInfo {
     /// Instance ctx created on first use.
     created: Option<usize>,
     let_scope: Option<usize>,
+    name: String,
+    def_span: Span,
 }
 
 #[derive(Clone)]
@@ -279,6 +290,8 @@ impl<'a> Compiler<'a> {
                                 inst: i.clone(),
                                 created: None,
                                 let_scope: None,
+                                name: d.name.clone(),
+                                def_span: d.span,
                             });
                             Entry::InstDef(self.inst_defs.len() - 1)
                         }
@@ -294,7 +307,7 @@ impl<'a> Compiler<'a> {
                     ns.insert(d.name.clone(), (entry, d.local));
                 }
                 Unit::Instance(i) => {
-                    let c = self.make_instance(id, &ns_snapshot(&ns), i, vec![], inst.as_ref().map(|x| x.total).unwrap_or(0), None)?;
+                    let c = self.make_instance(id, &ns_snapshot(&ns), i, vec![], inst.as_ref().map(|x| x.total).unwrap_or(0), None, None, i.span)?;
                     let entries: Vec<(String, Entry)> = self.ctxs[c]
                         .ns
                         .iter()
@@ -340,13 +353,38 @@ impl<'a> Compiler<'a> {
             primed: true,
             constant: false,
             cached: std::sync::OnceLock::new(),
+            inst_action: None,
         });
+        if let Some(info) = &self.ctxs[ctx].inst {
+            if self.module_has_decls(&self.ctxs[ctx].module.name.clone()) {
+                let name = match &info.label {
+                    Some(l) => format!("{}!{}", l, self.ops.last().unwrap().name),
+                    None => self.ops.last().unwrap().name.clone(),
+                };
+                self.ops.last_mut().unwrap().inst_action = Some((name, info.def_span, info.def_module));
+            }
+        }
         self.op_src.push((d, ctx));
         let id = self.ops.len() - 1;
         if !self.is_inline_ctx(ctx) {
             self.work.push(id);
         }
         id
+    }
+
+    /// Does a module (with its extensions) declare CONSTANTs or VARIABLEs, i.e.
+    /// does instantiating it produce a non-empty substitution?
+    fn module_has_decls(&self, module: &str) -> bool {
+        fn go(ms: &ModuleSet, m: &str, seen: &mut Vec<String>) -> bool {
+            if seen.iter().any(|x| x == m) {
+                return false;
+            }
+            seen.push(m.to_string());
+            let Some(md) = ms.get(m) else { return false };
+            md.units.iter().any(|u| matches!(u, Unit::Variables(_) | Unit::Constants(_)))
+                || md.extends.iter().any(|e| go(ms, e, seen))
+        }
+        go(self.ms, module, &mut vec![])
     }
 
     fn is_inline_ctx(&self, ctx: usize) -> bool {
@@ -403,9 +441,21 @@ impl<'a> Compiler<'a> {
         own_params: Vec<String>,
         parent_total: usize,
         let_scope: Option<usize>,
+        label: Option<String>,
+        def_span: Span,
     ) -> CResult<usize> {
         let subst: HashMap<String, ast::Expr> = i.subst.iter().cloned().collect();
-        let info = Rc::new(InstInfo { parent, total: parent_total + own_params.len(), own_params, subst, let_scope });
+        let def_module = self.ctxs[parent].mod_idx;
+        let info = Rc::new(InstInfo {
+            parent,
+            total: parent_total + own_params.len(),
+            own_params,
+            subst,
+            let_scope,
+            label,
+            def_span,
+            def_module,
+        });
         let key = self.next_inst_key;
         self.next_inst_key += 1;
         self.ctx_for(&i.module, Some(info), key)
@@ -492,6 +542,13 @@ impl<'a> Compiler<'a> {
     /// Compile an expression given as a name of a root-level operator or a
     /// standalone expression (used for cfg INIT/NEXT/INVARIANT/...).
     pub fn compile_all_ops(&mut self) -> CResult<()> {
+        self.drain()
+    }
+
+    /// Compile every definition of the root module and its extensions (like
+    /// SANY, which analyses all definitions, referenced or not).
+    pub fn check_all(&mut self) -> CResult<()> {
+        self.ensure_root()?;
         self.drain()
     }
 
@@ -662,6 +719,8 @@ impl<'a> Compiler<'a> {
                                 inst: inst.clone(),
                                 created: None,
                                 let_scope: Some(base + defs.len()),
+                                name: d.name.clone(),
+                                def_span: d.span,
                             });
                             let idx = self.inst_defs.len() - 1;
                             let pos = base + lets.len();
@@ -798,10 +857,33 @@ impl<'a> Compiler<'a> {
             },
             ExprKind::Times(v) => IrKind::Times(self.exprs(ctx, scope, v)?),
             ExprKind::Prime(a) => {
+                let subst_name = match &a.kind {
+                    ExprKind::OpApp { path, name, args }
+                        if path.is_empty()
+                            && args.is_empty()
+                            && Self::lookup_scope(scope, name).is_none()
+                            && matches!(self.ctxs[ctx].ns.get(name.as_str()), Some((Entry::Subst, _))) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
                 let a = self.expr(ctx, scope, a)?;
-                match &a.kind {
+                // Look through the name wrapper to keep `x'` a PrimedVar where possible.
+                let a = match &a.kind {
+                    IrKind::SubstRef(_, inner) if subst_name.is_some() => inner.clone(),
+                    _ => a,
+                };
+                let k = match &a.kind {
                     IrKind::Var(i) => IrKind::PrimedVar(*i),
                     _ => IrKind::Prime(a),
+                };
+                match subst_name {
+                    Some(n) => {
+                        let inner = self.mk(ctx, k, sp);
+                        IrKind::SubstPrime(n, inner)
+                    }
+                    None => k,
                 }
             }
             ExprKind::Unchanged(a) => IrKind::Unchanged(self.expr(ctx, scope, a)?),
@@ -930,7 +1012,7 @@ impl<'a> Compiler<'a> {
                     }
                     _ => {
                         return err(
-                            format!("Unknown instance or operator {} in {}!{}", pname, pname, name),
+                            format!("Unknown operator: `{}!{}'.", path.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("!"), name),
                             &self.mname(ctx),
                             sp,
                         )
@@ -991,6 +1073,11 @@ impl<'a> Compiler<'a> {
             None if name == "BOOLEAN" && args.is_empty() => Entry::Bi(Bi::Boolean),
             None if name == "STRING" && args.is_empty() => Entry::Bi(Bi::StringSet),
             None => {
+                if args.is_empty() && !via_path {
+                    if let Some(k) = self.keyword_op_value(ctx, name, sp) {
+                        return Ok(self.mk(ctx, k, sp));
+                    }
+                }
                 return err(format!("Unknown operator: `{}'.", name), &self.mname(ctx), sp);
             }
         };
@@ -1033,13 +1120,12 @@ impl<'a> Compiler<'a> {
                     if args.len() != own {
                         return err(
                             format!(
-                                "The operator {} requires {} arguments, but is given {}.",
+                                "The operator {} requires {} arguments.",
                                 name,
-                                own,
-                                args.len()
+                                own
                             ),
                             &self.mname(ctx),
-                            sp,
+                            Span { col: sp.col + name.chars().count() as u32, ..sp },
                         );
                     }
                     let mut all = if via_path {
@@ -1061,7 +1147,11 @@ impl<'a> Compiler<'a> {
                 return err(format!("Instance {} used as an expression", name), &self.mname(ctx), sp)
             }
             Entry::Subst => {
-                return self.subst_ref(cur, scope, name, args, sp);
+                let r = self.subst_ref(cur, scope, name, args, sp)?;
+                if args.is_empty() {
+                    return Ok(self.mk(ctx, IrKind::SubstRef(name.to_string(), r), sp));
+                }
+                return Ok(r);
             }
         };
         Ok(self.mk(ctx, kind, sp))
@@ -1091,6 +1181,43 @@ impl<'a> Compiler<'a> {
             None
         }
         go(self.ms, &self.ctxs[ctx].module.name, name, &mut vec![])
+    }
+
+    /// A built-in (keyword) operator used as an operator argument, e.g.
+    /// `F(=>)` or `G(SUBSET)`: compiled as `LAMBDA a, b : a => b`.
+    fn keyword_op_value(&self, ctx: usize, name: &str, sp: Span) -> Option<IrKind> {
+        let l = |k: usize| self.mk(ctx, IrKind::Local(k), sp);
+        // Binary operators: params a (Local 1), b (Local 0).
+        let bin = |f: &dyn Fn(IrRef, IrRef) -> IrKind| Some(IrKind::Lambda(2, self.mk(ctx, f(l(1), l(0)), sp)));
+        let un = |f: &dyn Fn(IrRef) -> IrKind| Some(IrKind::Lambda(1, self.mk(ctx, f(l(0)), sp)));
+        match name {
+            "=>" => bin(&|a, b| IrKind::Implies(a, b)),
+            "<=>" | "\\equiv" => bin(&|a, b| IrKind::Equiv(a, b)),
+            "/\\" | "\\land" => bin(&|a, b| IrKind::And(vec![a, b])),
+            "\\/" | "\\lor" => bin(&|a, b| IrKind::Or(vec![a, b])),
+            "=" => bin(&|a, b| IrKind::Eq(a, b)),
+            "/=" | "#" => bin(&|a, b| IrKind::Neq(a, b)),
+            "\\in" => bin(&|a, b| IrKind::In(a, b)),
+            "\\notin" => bin(&|a, b| IrKind::NotIn(a, b)),
+            "\\union" | "\\cup" => bin(&|a, b| IrKind::Builtin(Bi::Cup, vec![a, b])),
+            "\\intersect" | "\\cap" => bin(&|a, b| IrKind::Builtin(Bi::Cap, vec![a, b])),
+            "\\" => bin(&|a, b| IrKind::Builtin(Bi::SetMinus, vec![a, b])),
+            "\\subseteq" => bin(&|a, b| IrKind::Builtin(Bi::Subseteq, vec![a, b])),
+            "~" | "\\lnot" | "\\neg" => un(&|a| IrKind::Not(a)),
+            "SUBSET" => un(&|a| IrKind::Builtin(Bi::Subset, vec![a])),
+            "UNION" => un(&|a| IrKind::Builtin(Bi::Union, vec![a])),
+            "DOMAIN" => un(&|a| IrKind::Builtin(Bi::Domain, vec![a])),
+            "\\cdot" => bin(&|a, b| IrKind::Cdot(a, b)),
+            "~>" => bin(&|a, b| IrKind::LeadsTo(a, b)),
+            "<>" => un(&|a| IrKind::Eventually(a)),
+            "[]" => un(&|a| IrKind::Always(a)),
+            "ENABLED" => un(&|a| IrKind::Enabled(a)),
+            "UNCHANGED" => un(&|a| IrKind::Unchanged(a)),
+            "'" => un(&|a| IrKind::Prime(a)),
+            // TLC cannot evaluate -+->; passing it around is fine.
+            "-+->" => bin(&|_, _| IrKind::ChooseUnbounded(self.mk(ctx, IrKind::Lit(Value::Bool(true)), sp))),
+            _ => None,
+        }
     }
 
     fn consts_name(&self, i: usize) -> String {
@@ -1176,7 +1303,9 @@ impl<'a> Compiler<'a> {
         let params = self.inst_defs[i].params.clone();
         let total = self.ctxs[parent].prefix();
         let let_scope = self.inst_defs[i].let_scope;
-        let c = self.make_instance(parent, &HashMap::new(), &inst, params, total, let_scope)?;
+        let label = Some(self.inst_defs[i].name.clone());
+        let def_span = self.inst_defs[i].def_span;
+        let c = self.make_instance(parent, &HashMap::new(), &inst, params, total, let_scope, label, def_span)?;
         self.inst_defs[i].created = Some(c);
         Ok(c)
     }
@@ -1298,13 +1427,14 @@ fn mark_state(ir: &IrRef, ops: &[bool]) -> bool {
 fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
     use IrKind::*;
     match &ir.kind {
-        Var(_) | PrimedVar(_) | Prime(_) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..)
+        Var(_) | PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..)
         | Always(_) | Eventually(_) | LeadsTo(..) | WF(..) | SF(..) | TemporalExists(..)
         | TemporalForall(..) | Cdot(..) => true,
         Call(id, args) => ops.get(*id).copied().unwrap_or(true) || args.iter().any(|a| uses_state(a, ops)),
         // TLCGet is annotated minLevel = 1 (@Evaluation in TLCGetSet.java): it
         // is never part of a precomputed constant definition.
         Builtin(Bi::TLCGet, _) => true,
+        Builtin(Bi::Trace, _) => true,
         RecFcn(id) | OpRef(id) => ops.get(*id).copied().unwrap_or(true),
         _ => {
             let mut any = false;
@@ -1325,7 +1455,7 @@ pub fn for_children(ir: &IrRef, f: &mut dyn FnMut(&IrRef)) {
             a.iter().for_each(|x| f(x));
         }
         Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a)
-        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) => f(a),
+        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) | SubstPrime(_, a) | SubstRef(_, a) => f(a),
         Implies(a, b) | Equiv(a, b) | Eq(a, b) | Neq(a, b) | In(a, b) | NotIn(a, b) | FunSet(a, b)
         | FunApp(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b) | SF(a, b)
         | Cdot(a, b) => {
@@ -1384,7 +1514,7 @@ pub fn primed(ir: &IrRef, ops: &[bool]) -> bool {
     use IrKind::*;
     let p = match &ir.kind {
         Lit(_) | Var(_) | Local(_) | OpRef(_) | BuiltinRef(_) | LocalOpRef(_) => false,
-        PrimedVar(_) | Prime(_) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..) => {
+        PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..) => {
             // still visit children to set their flags
             visit_children(ir, ops);
             true
@@ -1421,7 +1551,7 @@ fn visit_children(ir: &IrRef, ops: &[bool]) -> bool {
             a.iter().for_each(&mut v);
         }
         Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a)
-        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) => v(a),
+        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) | SubstPrime(_, a) | SubstRef(_, a) => v(a),
         Implies(a, b) | Equiv(a, b) | Eq(a, b) | Neq(a, b) | In(a, b) | NotIn(a, b) | FunSet(a, b)
         | FunApp(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b) | SF(a, b)
         | Cdot(a, b) => {

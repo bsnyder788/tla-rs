@@ -303,12 +303,18 @@ struct Scope {
     recursive_params: Vec<String>,
     /// Inside a definition or proof step (labels allowed).
     in_def: bool,
+    /// Inside a proof (`@` may refer to the previous step).
+    in_proof: bool,
     /// Names of definitions of enclosing LETs (possibly RECURSIVE).
     let_pending: Vec<String>,
     /// Linter: record domains with a component built from declarations,
     /// and pending field-name clash warnings (domain, location, message).
-    rec_ok_domains: Vec<Vec<String>>,
-    rec_warnings: Vec<(Vec<String>, String, String)>,
+    /// Records of the module, in SANY's `addRecord` order (for the linter).
+    records: Vec<RecordInfo>,
+    /// Records are linted only in file (non-nested) modules.
+    file_level: bool,
+    /// Source file of the module (to locate field names).
+    file: Rc<str>,
     /// Label names per nesting level (for 4336).
     labels: Vec<HashSet<String>>,
 }
@@ -332,9 +338,30 @@ impl Scope {
     }
 }
 
+struct RecordInfo {
+    fields: Vec<String>,
+    field_locs: Vec<String>,
+    /// Per field: is its value built from a declaration?
+    built: Vec<bool>,
+}
+
+struct ModLint {
+    records: Vec<RecordInfo>,
+    /// Final module-level symbols (name -> location).
+    syms: HashMap<String, String>,
+    extends: Vec<String>,
+}
+
 pub struct Analyzer<'a> {
     ms: &'a ModuleSet,
     pub errors: Errors,
+    /// File module in which each message (by index) was reported.
+    msg_module: Vec<String>,
+    cur_file: Vec<String>,
+    /// File modules in the order their analysis completed.
+    file_order: Vec<String>,
+    lint: HashMap<String, ModLint>,
+    tokens: HashMap<String, Vec<crate::lexer::Token>>,
     infos: HashMap<String, Rc<ModInfo>>,
     in_progress: Vec<String>,
     /// Nested modules: name -> outer file module name.
@@ -343,12 +370,7 @@ pub struct Analyzer<'a> {
 
 /// Run semantic analysis on the root module of a loaded module set.
 pub fn analyze(ms: &ModuleSet) -> Errors {
-    let mut a = Analyzer::new(ms);
-    if let Some(root) = ms.get(&ms.root) {
-        let root = root.clone();
-        a.module(&root, None, &ms.root.clone());
-    }
-    a.errors
+    sany_report(ms).errors
 }
 
 /// Load `path` (like `crate::load`) and analyze it, reporting module loading
@@ -377,20 +399,61 @@ pub fn analyze_file(path: &Path, extra_paths: &[PathBuf]) -> Errors {
             return errors;
         }
     }
-    let mut a = Analyzer::new(&ms);
-    a.errors = errors;
-    let root = ms.get(&ms.root).unwrap().clone();
-    a.module(&root, None, &ms.root.clone());
-    a.errors
+    let rep = sany_report(&ms);
+    for m in rep.errors.messages() {
+        errors.add(m.code, Some(&m.location), m.message.clone());
+    }
+    errors
 }
 
 impl<'a> Analyzer<'a> {
     fn new(ms: &'a ModuleSet) -> Self {
-        Analyzer { ms, errors: Errors::new(), infos: HashMap::new(), in_progress: vec![], nested_file: HashMap::new() }
+        Analyzer {
+            ms,
+            errors: Errors::new(),
+            msg_module: vec![],
+            cur_file: vec![],
+            file_order: vec![],
+            lint: HashMap::new(),
+            tokens: HashMap::new(),
+            infos: HashMap::new(),
+            in_progress: vec![],
+            nested_file: HashMap::new(),
+        }
     }
 
     fn err(&mut self, c: u32, loc: &str, msg: impl Into<String>) {
+        let before = self.errors.num_messages();
         self.errors.add(c, Some(loc), msg);
+        if self.errors.num_messages() > before {
+            self.msg_module.push(self.cur_file.last().cloned().unwrap_or_default());
+        }
+    }
+
+    /// Location of the field name `name` of a record constructor (the last
+    /// such identifier before the field's value).
+    fn field_loc(&mut self, sc: &Scope, rec: Span, val: Span, name: &str) -> String {
+        let file = sc.file.to_string();
+        let toks = self.tokens.entry(file.clone()).or_insert_with(|| {
+            let src = std::fs::read_to_string(&file)
+                .ok()
+                .or_else(|| crate::STANDARD_MODULES.iter().find(|(n, _)| format!("{}.tla", n) == file).map(|(_, s)| s.to_string()));
+            src.and_then(|s| crate::lexer::tokenize(&s).ok()).unwrap_or_default()
+        });
+        let before = |t: &crate::lexer::Token, l: u32, c: u32| (t.line, t.col) < (l, c);
+        let mut found = None;
+        for t in toks.iter() {
+            if before(t, rec.line, rec.col) {
+                continue;
+            }
+            if !before(t, val.line, val.col) {
+                break;
+            }
+            if t.image == name {
+                found = Some(Span { line: t.line, col: t.col, end_line: t.end_line, end_col: t.end_col });
+            }
+        }
+        sc.loc(found.unwrap_or(val))
     }
 
     /// The analyzed info of module `name` (loading it as a file module if
@@ -424,6 +487,10 @@ impl<'a> Analyzer<'a> {
         if let Some(i) = self.infos.get(&m.name) {
             return i.clone();
         }
+        let outer_is_none = outer.is_none();
+        if outer_is_none {
+            self.cur_file.push(m.name.clone());
+        }
         self.in_progress.push(m.name.clone());
         let mut sc = Scope {
             module: m.name.clone(),
@@ -433,9 +500,11 @@ impl<'a> Analyzer<'a> {
             except_depth: 0,
             recursive_params: vec![],
             in_def: false,
+            in_proof: false,
             let_pending: vec![],
-            rec_ok_domains: vec![],
-            rec_warnings: vec![],
+            records: vec![],
+            file_level: outer_is_none,
+            file: m.file.clone(),
             labels: vec![HashSet::new()],
         };
         let mut info = ModInfo::default();
@@ -524,7 +593,9 @@ impl<'a> Analyzer<'a> {
                     }
                 }
                 Unit::Assume(name, e) => {
+                    let saved_def = std::mem::replace(&mut sc.in_def, name.is_some());
                     let lvl = self.expr(&mut sc, e);
+                    sc.in_def = saved_def;
                     if lvl > CONSTANT_LEVEL {
                         let loc = sc.loc(e.span);
                         self.err(
@@ -553,7 +624,10 @@ impl<'a> Analyzer<'a> {
                 }
                 Unit::TheoremFull(t) => {
                     let base = sc.locals.len();
+                    // Labels are allowed in the statement of a named theorem.
+                    let saved_def = std::mem::replace(&mut sc.in_def, t.name.is_some());
                     let lvl = self.statement(&mut sc, &t.stmt);
+                    sc.in_def = saved_def;
                     // The theorem's name is visible in its own proof.
                     let mut named = None;
                     if let Some(n) = &t.name {
@@ -609,10 +683,19 @@ impl<'a> Analyzer<'a> {
                 format!("Symbol {} declared in RECURSIVE statement but not defined.", n),
             );
         }
-        for (dom, loc, msg) in std::mem::take(&mut sc.rec_warnings) {
-            if !sc.rec_ok_domains.contains(&dom) {
-                self.err(code::RECORD_CONSTRUCTOR_FIELD_NAME_CLASH, &loc, msg);
-            }
+        if outer_is_none {
+            let syms = sc
+                .syms
+                .iter()
+                .filter(|(_, s)| s.kind != Kind::BuiltIn)
+                .map(|(n, s)| (n.clone(), s.loc.clone()))
+                .collect();
+            self.lint.insert(
+                m.name.clone(),
+                ModLint { records: std::mem::take(&mut sc.records), syms, extends: m.extends.clone() },
+            );
+            self.file_order.push(m.name.clone());
+            self.cur_file.pop();
         }
         self.in_progress.pop();
         let info = Rc::new(info);
@@ -741,7 +824,7 @@ impl<'a> Analyzer<'a> {
                 false
             }
             Some(c) if c.kind == (Kind::Recursive { defined: false }) => {
-                if c.arity != s.arity || matches!(s.kind, Kind::FunDef(_)) {
+                if c.arity != s.arity {
                     self.err(
                         code::RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH,
                         &loc,
@@ -798,7 +881,14 @@ impl<'a> Analyzer<'a> {
                 }
             }
             DefKind::Fun { bounds, body } => {
-                let nvars: usize = bounds.iter().map(|b| b.names().len()).sum();
+                // A tuple pattern `<<k, l>> \in S` is one parameter.
+                let nvars: usize = bounds
+                    .iter()
+                    .map(|b| match &b.pat {
+                        BoundPat::Names(v) => v.len(),
+                        BoundPat::Tuple(_) => 1,
+                    })
+                    .sum();
                 let sym = Sym { local: d.local, ..Sym::simple(Kind::FunDef(nvars), 0, 0, loc.clone(), origin) };
                 // A function definition is visible in its own body.
                 let added = if top { self.add_definition(sc, &d.name, sym.clone(), d.span) } else { self.add_local_def(sc, &d.name, sym.clone(), d.span) };
@@ -978,6 +1068,7 @@ impl<'a> Analyzer<'a> {
             ProofKind::Steps { steps, .. } => {
                 let base = sc.locals.len();
                 let saved_def = std::mem::replace(&mut sc.in_def, true);
+                let saved_proof = std::mem::replace(&mut sc.in_proof, true);
                 for s in steps {
                     match &s.kind {
                         StepKind::UseOrHide(u) => self.use_or_hide(sc, u),
@@ -1008,21 +1099,33 @@ impl<'a> Analyzer<'a> {
                             self.bounds(sc, bs);
                         }
                         StepKind::Pick(bs, e) => {
+                            // The picked names are visible in the formula and
+                            // in later steps, but not in the step's own proof.
                             let b = sc.locals.len();
                             self.bounds(sc, bs);
                             self.expr(sc, e);
-                            // The picked names stay visible in later steps.
-                            let _ = b;
+                            let names: Vec<_> = sc.locals.drain(b..).collect();
+                            if let Some(pf) = &s.proof {
+                                self.proof(sc, pf);
+                            }
+                            sc.locals.extend(names);
+                            continue;
                         }
                         StepKind::Assert { stmt, suffices } => {
                             let b = sc.locals.len();
                             self.statement(sc, stmt);
-                            if let Some(pf) = &s.proof {
-                                self.proof(sc, pf);
-                            }
-                            // Declarations of a SUFFICES ASSUME/PROVE stay
-                            // visible in the rest of the proof.
-                            if !*suffices {
+                            if *suffices {
+                                // The declarations of a SUFFICES are visible in
+                                // the rest of the proof but not in its own proof.
+                                let names: Vec<_> = sc.locals.drain(b..).collect();
+                                if let Some(pf) = &s.proof {
+                                    self.proof(sc, pf);
+                                }
+                                sc.locals.extend(names);
+                            } else {
+                                if let Some(pf) = &s.proof {
+                                    self.proof(sc, pf);
+                                }
                                 sc.locals.truncate(b);
                             }
                             continue;
@@ -1034,6 +1137,7 @@ impl<'a> Analyzer<'a> {
                     }
                 }
                 sc.in_def = saved_def;
+                sc.in_proof = saved_proof;
                 sc.locals.truncate(base);
             }
         }
@@ -1303,33 +1407,21 @@ impl<'a> Analyzer<'a> {
             }
             ExprKind::Record(fs) | ExprKind::RecordSet(fs) => {
                 let mut l = 0;
+                let floc: Vec<String> = fs.iter().map(|(n, v)| self.field_loc(sc, span, v.span, n)).collect();
                 for (i, (n, v)) in fs.iter().enumerate() {
                     if fs[..i].iter().any(|(m, _)| m == n) {
-                        let loc = sc.loc(v.span);
-                        self.err(code::RECORD_CONSTRUCTOR_FIELD_REDEFINITION, &loc, "Non-unique fields in constructor.");
-                    }
-                    let built_from_decls = fs.iter().any(|(_, v)| built_from_declarations(sc, v));
-                    let mut domain: Vec<String> = fs.iter().map(|(n, _)| n.clone()).collect();
-                    domain.sort();
-                    if i == 0 && built_from_decls && matches!(e.kind, ExprKind::Record(_)) {
-                        sc.rec_ok_domains.push(domain.clone());
-                    }
-                    if matches!(e.kind, ExprKind::Record(_)) && !built_from_decls {
-                        if let Some(s) = sc.syms.get(n) {
-                            if s.kind != Kind::BuiltIn {
-                                let (loc, sloc) = (sc.loc(span), s.loc.clone());
-                                sc.rec_warnings.push((
-                                    domain.clone(),
-                                    loc,
-                                    format!(
-                                        "The field name \"{0}\" in the record constructor is identical to the existing definition or declaration\nnamed {0}, located at {1}.\nThe field in the record will not take the value of the {0} definition or declaration.\nIn TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.\nTherefore, DOMAIN [{0} |-> ...] = {{\"{0}\"}} holds true.",
-                                        n, sloc
-                                    ),
-                                ));
-                            }
-                        }
+                        self.err(code::RECORD_CONSTRUCTOR_FIELD_REDEFINITION, &floc[i], "Non-unique fields in constructor.");
                     }
                     l = l.max(self.expr(sc, v));
+                }
+                if matches!(e.kind, ExprKind::Record(_)) && sc.file_level {
+                    // Linter.lintRecords (evaluated when the module is done).
+                    let built: Vec<bool> = fs.iter().map(|(_, v)| built_from_declarations(sc, v)).collect();
+                    sc.records.push(RecordInfo {
+                        fields: fs.iter().map(|(n, _)| n.clone()).collect(),
+                        field_locs: floc,
+                        built,
+                    });
                 }
                 l
             }
@@ -1349,7 +1441,7 @@ impl<'a> Analyzer<'a> {
                 l
             }
             ExprKind::At => {
-                if sc.except_depth == 0 {
+                if sc.except_depth == 0 && !sc.in_proof {
                     let loc = sc.loc(span);
                     self.err(code::FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED, &loc, "@ used where its meaning is not defined.");
                 }
@@ -1602,9 +1694,15 @@ impl<'a> Analyzer<'a> {
     fn op_app(&mut self, sc: &mut Scope, path: &[(String, Vec<Expr>)], name: &str, args: &[Expr], span: Span) -> u8 {
         // Arguments of path components.
         let mut lvl = 0;
+        let selector = !path.is_empty();
         for (_, a) in path {
             for x in a {
-                lvl = lvl.max(self.expr(sc, x));
+                // Arguments of a subexpression selector may be operators.
+                let bare_op = selector
+                    && matches!(&x.kind, ExprKind::OpApp { path: p, name: n, args: xa } if p.is_empty() && xa.is_empty() && sc.lookup(n).is_some());
+                if !bare_op {
+                    lvl = lvl.max(self.expr(sc, x));
+                }
             }
         }
         if name.starts_with('<') && path.is_empty() {
@@ -1817,4 +1915,131 @@ fn occurs(e: &Expr, name: &str) -> bool {
                 })
         }
     }
+}
+
+// ------------------------------------------------------------ SANY report
+
+/// Codes reported by SANY's level checker, which runs only after a module's
+/// semantic analysis succeeded.
+fn is_level_code(c: u32) -> bool {
+    matches!(c, 4205 | 4206 | 4244..=4247 | 4272 | 4273 | 4290 | 4310..=4315 | 4352..=4354 | 4356)
+}
+
+/// The result of running SANY's semantic phase as TLC does.
+pub struct SanyReport {
+    /// Exactly what SANY prints after the "Semantic processing of module"
+    /// lines: warning and error blocks and the linter's warnings.
+    pub output: String,
+    /// Whether semantic analysis failed (TLC then reports
+    /// "Parsing or semantic analysis failed.").
+    pub failed: bool,
+    pub errors: Errors,
+}
+
+fn is_library_module(m: &Module) -> bool {
+    if crate::is_standard_module(&m.name) && !Path::new(&*m.file).exists() {
+        return true;
+    }
+    let f = Path::new(&*m.file);
+    crate::library_paths().iter().any(|d| f.starts_with(d))
+}
+
+/// Run the semantic analysis and produce SANY's output (as printed inside
+/// TLC): per module, the cumulative `*** Warnings` / `Semantic errors`
+/// blocks; then, if there are no errors, the linter's warnings.
+pub fn sany_report(ms: &ModuleSet) -> SanyReport {
+    let mut a = Analyzer::new(ms);
+    if let Some(root) = ms.get(&ms.root) {
+        let root = root.clone();
+        a.module(&root, None, &ms.root.clone());
+    }
+    let msgs: Vec<(ErrorDetails, String)> = a
+        .errors
+        .messages()
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, m)| (m, a.msg_module.get(i).cloned().unwrap_or_else(|| ms.root.clone())))
+        .collect();
+    let mut order = a.file_order.clone();
+    for (_, m) in &msgs {
+        if !order.contains(m) {
+            order.push(m.clone());
+        }
+    }
+    let mut out = String::new();
+    let mut shown = Errors::new();
+    for m in &order {
+        let mine: Vec<&ErrorDetails> = msgs.iter().filter(|(_, mm)| mm == m).map(|(d, _)| d).collect();
+        for d in mine.iter().filter(|d| !is_level_code(d.code)) {
+            shown.add(d.code, Some(&d.location), d.message.clone());
+        }
+        if shown.is_success() {
+            for d in mine.iter().filter(|d| is_level_code(d.code)) {
+                shown.add(d.code, Some(&d.location), d.message.clone());
+            }
+        }
+        if shown.num_messages() > 0 {
+            let ws = shown.warning_details();
+            if !ws.is_empty() {
+                out.push_str(&format!("*** Warnings: {}\n\n", ws.len()));
+                for w in ws {
+                    out.push_str(&format!("{}\n\n\n\n", w));
+                }
+            }
+            let es = shown.error_details();
+            if !es.is_empty() {
+                out.push_str(&format!("Semantic errors:\n\n*** Errors: {}\n\n", es.len()));
+                for e in es {
+                    out.push_str(&format!("{}\n\n\n", e));
+                }
+            }
+        }
+    }
+    let failed = shown.is_failure();
+    if !failed {
+        // Linter.lintRecords for every non-standard module.
+        for m in &a.file_order {
+            let Some(md) = ms.get(m) else { continue };
+            if is_library_module(md) {
+                continue;
+            }
+            let Some(ml) = a.lint.get(m) else { continue };
+            // Records of the module and of all modules it extends.
+            let mut mods = vec![m.clone()];
+            let mut i = 0;
+            while i < mods.len() {
+                if let Some(l) = a.lint.get(&mods[i]) {
+                    for e in &l.extends {
+                        if !mods.contains(e) {
+                            mods.push(e.clone());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let all: Vec<&RecordInfo> = mods.iter().filter_map(|n| a.lint.get(n)).flat_map(|l| l.records.iter()).collect();
+            let same_domain =
+                |r1: &RecordInfo, r2: &RecordInfo| r1.fields.len() == r2.fields.len() && r1.fields.iter().all(|f| r2.fields.contains(f));
+            for r in &ml.records {
+                for (i, f) in r.fields.iter().enumerate() {
+                    let Some(sloc) = ml.syms.get(f) else { continue };
+                    if r.built[i] || r.built.iter().any(|b| *b) {
+                        continue;
+                    }
+                    if all.iter().filter(|r2| same_domain(r2, r)).any(|r2| r2.built.iter().any(|b| *b)) {
+                        continue;
+                    }
+                    let msg = format!(
+                        "The field name \"{0}\" in the record constructor is identical to the existing definition or declaration\nnamed {0}, located at {1}.\nThe field in the record will not take the value of the {0} definition or declaration.\nIn TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.\nTherefore, DOMAIN [{0} |-> ...] = {{\"{0}\"}} holds true.",
+                        f, sloc
+                    );
+                    let d = ErrorDetails { code: code::RECORD_CONSTRUCTOR_FIELD_NAME_CLASH, location: r.field_locs[i].clone(), message: msg };
+                    out.push_str(&format!("{}\n\n\n\n", d));
+                    shown.add(d.code, Some(&d.location), d.message.clone());
+                }
+            }
+        }
+    }
+    SanyReport { output: out, failed, errors: shown }
 }

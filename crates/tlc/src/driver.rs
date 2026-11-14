@@ -35,6 +35,39 @@ pub struct Options {
     pub mode: RunMode,
     /// `-seed` (random seed for RandomElement & co.).
     pub seed: Option<i64>,
+    /// Simulation (`-simulate`/`-generate`, `-depth`, `-aril`) and `-dfid` parameters.
+    pub sim: SimArgs,
+    /// `-continue`: continue after invariant violations.
+    pub cont: bool,
+    /// `-debugger`: TLC runs with its extended state (action-labelled initial states).
+    pub debugger: Option<u16>,
+    /// `-view`: print states through the VIEW.
+    pub use_view: bool,
+    /// `-inv expr` / `-invlevel n`: additional invariants.
+    pub invs: Vec<String>,
+    /// `-postCondition Module!Op`.
+    pub post_conditions: Vec<(String, String)>,
+    /// `-checkpoint n` (minutes).
+    pub checkpoint: Option<i64>,
+    /// `-metadir dir`.
+    pub metadir: Option<String>,
+}
+
+/// Simulation / DFID command-line parameters (see `TLC.handleParameters`).
+#[derive(Clone, Debug)]
+pub struct SimArgs {
+    pub depth: i32,
+    pub aril: i64,
+    pub num: i64,
+    pub file: Option<String>,
+    pub generate: bool,
+    pub dfid_max: i32,
+}
+
+impl Default for SimArgs {
+    fn default() -> Self {
+        SimArgs { depth: 100, aril: 0, num: i64::MAX, file: None, generate: false, dfid_max: -1 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +92,14 @@ impl Options {
             diff_trace: false,
             mode: RunMode::ModelCheck,
             seed: None,
+            sim: SimArgs::default(),
+            cont: false,
+            debugger: None,
+            use_view: false,
+            invs: vec![],
+            post_conditions: vec![],
+            checkpoint: None,
+            metadir: None,
         }
     }
 }
@@ -97,24 +138,92 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             "-difftrace" => opts.diff_trace = true,
             "-simulate" | "-generate" => {
                 opts.mode = RunMode::Simulate;
+                opts.sim.generate |= a == "-generate";
                 // Optional "num=..,file=..,stats=..,sched=.." argument.
                 if let Some(n) = args.get(i + 1) {
                     if ["stats=", "file=", "num=", "sched"].iter().any(|k| n.contains(k)) {
                         i += 1;
+                        for arg in n.split(',') {
+                            if let Some(v) = arg.strip_prefix("num=") {
+                                opts.sim.num = v.parse().map_err(|_| format!("Error: bad num= {}", v))?;
+                            } else if let Some(v) = arg.strip_prefix("file=") {
+                                opts.sim.file = Some(v.to_string());
+                            }
+                        }
+                        if opts.sim.num == i64::MAX && opts.sim.file.is_some() {
+                            return Err("Error: You need to specify a 'num' argument when using the 'file' argument, for example: '\"num=5,file=test.txt\"'.".into());
+                        }
                     }
                 }
+            }
+            "-depth" => {
+                let v = next(&mut i)?;
+                opts.sim.depth =
+                    v.parse().map_err(|_| format!("Error: An integer for trace length required. But encountered {}", v))?;
+            }
+            "-aril" => {
+                let v = next(&mut i)?;
+                opts.sim.aril = v.parse().map_err(|_| format!("Error: An integer for aril required. But encountered {}", v))?;
             }
             "-dfid" => {
                 let v = next(&mut i)?;
-                v.parse::<i32>().map_err(|_| format!("Error: expect a nonnegative integer for -dfid option."))?;
+                let d = v.parse::<i32>().map_err(|_| format!("Error: expect a nonnegative integer for -dfid option."))?;
+                if d < 0 {
+                    return Err("Error: expect a nonnegative integer for -dfid option.".into());
+                }
+                opts.sim.dfid_max = d;
                 opts.mode = RunMode::Dfid;
             }
             "-debugger" => {
+                opts.debugger = Some(4712);
                 if let Some(n) = args.get(i + 1) {
                     if ["port=", "nosuspend", "nohalt", "suspend", "halt"].iter().any(|k| n.contains(k)) {
+                        if let Some(p) = n.split("port=").nth(1) {
+                            let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+                            if let Ok(port) = digits.parse() {
+                                opts.debugger = Some(port);
+                            }
+                        }
                         i += 1;
                     }
                 }
+            }
+            "-continue" => opts.cont = true,
+            "-view" => opts.use_view = true,
+            "-inv" => {
+                let e = next(&mut i)?;
+                opts.invs.push(e);
+            }
+            "-invlevel" => {
+                let v = next(&mut i)?;
+                v.parse::<i32>().map_err(|_| format!("Error: An integer for -invlevel required. But encountered {}", v))?;
+                // Java: "LET _T == INSTANCE TLC _N == INSTANCE Naturals IN
+                // _N!<(_T!TLCGet(\"level\"), n)"; built directly as IR.
+                opts.invs.push(format!("\u{1}invlevel:{}", v));
+            }
+            a if a.eq_ignore_ascii_case("-postCondition") => {
+                let mb = next(&mut i)?;
+                let parts: Vec<&str> = mb.split('!').collect();
+                if !mb.contains('!') {
+                    return Err(format!("Module!Operator for postCondition required. Encountered: {}", mb));
+                }
+                if parts.len() != 2 {
+                    return Err(format!(
+                        "Module!Operator for postCondition must be of the form module!operator. Encountered: {}",
+                        mb
+                    ));
+                }
+                opts.post_conditions.push((parts[0].to_string(), parts[1].to_string()));
+            }
+            "-checkpoint" => {
+                let v = next(&mut i)?;
+                let n = v
+                    .parse::<i64>()
+                    .map_err(|_| format!("Error: An integer for checkpoint interval is required. But encountered {}", v))?;
+                if n < 0 {
+                    return Err("Error: expect a nonnegative integer for -checkpoint option.".into());
+                }
+                opts.checkpoint = Some(n);
             }
             "-dump" => {
                 let n = next(&mut i)?;
@@ -130,14 +239,15 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 let v = next(&mut i)?;
                 opts.seed = Some(v.parse::<i64>().map_err(|_| format!("Error: seed must be a number. But encountered {}", v))?);
             }
-            "-inv" | "-invlevel" | "-postCondition" | "-postcondition" | "-metadir" | "-fpmem"
-            | "-fpbits" | "-checkpoint" | "-coverage" | "-depth" | "-maxSetSize" | "-userFile" | "-gzip"
-            | "-aril" | "-recover" | "-teSpecOutDir" | "-view" | "-suppressMessages" | "-messagesAsErrors"
+            "-metadir" => opts.metadir = Some(next(&mut i)?),
+            "-fpmem"
+            | "-fpbits" | "-coverage" | "-maxSetSize" | "-userFile" | "-gzip"
+            | "-recover" | "-teSpecOutDir" | "-suppressMessages" | "-messagesAsErrors"
             => {
                 next(&mut i)?;
             }
             "-nowarning" | "-cleanup" | "-noGenerateSpecTE" | "-noTE" | "-noGenerateSpecTEBin"
-            | "-generateSpecTE" | "-modelcheck" | "-terse" | "-continue" | "-debug" | "-nooutput" | "-h"
+            | "-generateSpecTE" | "-modelcheck" | "-terse" | "-debug" | "-nooutput" | "-h"
             | "-help" => {}
             "-noTimestamps" => mp::set_no_timestamps(true),
             s if s.starts_with('-') => return Err(format!("Error: unrecognized option: {}", s)),
@@ -185,6 +295,9 @@ pub struct Built {
     pub implied_temporals: Vec<TemporalPred>,
     pub spec_name: String,
     pub spec_loc: String,
+    pub extra: ExtraNames,
+    /// Label of initial states when TLC runs with `-debugger`.
+    pub init_label: String,
 }
 
 /// Parsed and compiled spec with the configuration names resolved.
@@ -194,9 +307,41 @@ pub struct Compiled {
     pub names: ConfigNames,
     pub constraints: Vec<IrRef>,
     pub action_constraints: Vec<IrRef>,
+    pub extra: ExtraNames,
+}
+
+/// ALIAS, VIEW, SYMMETRY, POSTCONDITION, _POSSIBLE and command-line invariants.
+#[derive(Default, Clone)]
+pub struct ExtraNames {
+    pub alias: Option<IrRef>,
+    pub view: Option<IrRef>,
+    pub symmetry: Option<(String, IrRef)>,
+    pub post_conditions: Vec<(String, IrRef)>,
+    pub possible: Vec<(String, IrRef)>,
+    /// A `-inv` expression that failed to parse.
+    pub inv_error: Option<String>,
 }
 
 /// Parse the spec and config and compile everything (SANY's part).
+/// Internal marker code: a semantic error found while compiling, reported in
+/// SANY's format (params: [location, message]).
+pub const SANY_SEMANTIC_ERROR: i32 = -4200;
+
+fn sany_error(e: crate::compile::CompileError) -> (i32, Vec<String>) {
+    if e.span.line == 0 {
+        return (ec::GENERAL, vec![e.msg]);
+    }
+    let loc = format!(
+        "line {}, col {} to line {}, col {} of module {}",
+        e.span.line,
+        e.span.col,
+        e.span.end_line,
+        e.span.end_col.saturating_sub(1),
+        e.module
+    );
+    (SANY_SEMANTIC_ERROR, vec![loc, e.msg])
+}
+
 pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     let general = |m: String| (ec::GENERAL, vec![m]);
     let spec_path = &opts.spec;
@@ -236,6 +381,15 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             ov.mod_subst.insert((m.clone(), l.clone()), r.clone());
         }
     }
+    // SANY semantic errors in any definition (referenced or not).
+    {
+        let mut check = Compiler::new(&ms, ov.clone());
+        if let Err(e) = check.check_all() {
+            if e.msg.starts_with("The operator ") || e.msg.starts_with("Unknown operator") {
+                return Err(sany_error(e));
+            }
+        }
+    }
     let mut comp = Compiler::new(&ms, ov);
     let name_expr = |comp: &mut Compiler, name: &str| -> Result<IrRef, (i32, Vec<String>)> {
         let e = tla_front::parser::parse_expr(name).map_err(|e| general(e.msg))?;
@@ -271,7 +425,84 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     } else {
         Some((cfg.get_next().to_string(), name_ref(&mut comp, cfg.get_next())))
     };
-    let invariants = cfg.get_invariants().iter().map(|n| (n.clone(), name_ref(&mut comp, n))).collect();
+    let mut invariants: Vec<(String, NameRef)> =
+        cfg.get_invariants().iter().map(|n| (n.clone(), name_ref(&mut comp, n))).collect();
+    // ALIAS, VIEW, SYMMETRY, POSTCONDITION, _POSSIBLE (Spec.getAliasSpec & co.).
+    let mut extra = ExtraNames::default();
+    {
+        let mut def = |comp: &mut Compiler, kind: &str, name: &str| -> Result<IrRef, (i32, Vec<String>)> {
+            match name_ref(comp, name) {
+                NameRef::Ir(ir) => Ok(ir),
+                NameRef::Undefined => Err((ec::TLC_CONFIG_SPECIFIED_NOT_DEFINED, vec![kind.into(), name.into()])),
+                NameRef::Error(m) => Err(general(m)),
+            }
+        };
+        if !cfg.get_alias().is_empty() {
+            extra.alias = Some(def(&mut comp, "alias", cfg.get_alias())?);
+        }
+        if !cfg.get_view().is_empty() {
+            extra.view = Some(def(&mut comp, "view function", cfg.get_view())?);
+        }
+        if !cfg.get_symmetry().is_empty() {
+            let n = cfg.get_symmetry().to_string();
+            extra.symmetry = Some((n.clone(), def(&mut comp, "symmetry function", &n)?));
+        }
+        for n in cfg.get_post_conditions() {
+            extra.post_conditions.push((n.clone(), def(&mut comp, "post condition", n)?));
+        }
+        for (_m, op) in &opts.post_conditions {
+            extra.post_conditions.push((op.clone(), def(&mut comp, "post condition", op)?));
+        }
+        for n in cfg.get_possible() {
+            extra.possible.push((n.clone(), def(&mut comp, "possible", n)?));
+        }
+        for (k, e) in opts.invs.iter().enumerate() {
+            let name = format!(
+                "__DebuggerExpr__{}",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+                    as u64
+                    + k as u64
+            );
+            if let Some(n) = e.strip_prefix("\u{1}invlevel:") {
+                let mk = |k: IrKind| {
+                    let ir = Ir::new(k, Default::default(), 0);
+                    ir.primed.store(false, std::sync::atomic::Ordering::Relaxed);
+                    ir
+                };
+                let lvl = mk(IrKind::Builtin(
+                    crate::builtins::Bi::TLCGet,
+                    vec![mk(IrKind::Lit(Value::str("level")))],
+                ));
+                let ir = mk(IrKind::Builtin(
+                    crate::builtins::Bi::Lt,
+                    vec![lvl, mk(IrKind::Lit(Value::Int(n.parse().unwrap_or(0))))],
+                ));
+                invariants.push((name, NameRef::Ir(ir)));
+                continue;
+            }
+            match tla_front::parser::parse_expr(e) {
+                Ok(ast) => match comp.root_expr(&ast) {
+                    Ok(ir) => invariants.push((name, NameRef::Ir(ir))),
+                    Err(_) => {
+                        extra.inv_error.get_or_insert_with(|| {
+                            format!(
+                                "Parsing or semantic analysis failed.Unknown location\nSemantic error while parsing breakpoint expression \"{}\"",
+                                e
+                            )
+                        });
+                    }
+                },
+                Err(_) => {
+                    extra.inv_error.get_or_insert_with(|| {
+                        format!(
+                            "Parsing or semantic analysis failed.Syntax error while parsing breakpoint expression \"{}\"",
+                            e
+                        )
+                    });
+                }
+            }
+        }
+    }
     let properties = cfg.get_properties().iter().map(|n| (n.clone(), name_ref(&mut comp, n))).collect();
     let mut constraints = vec![];
     for c in cfg.get_constraints() {
@@ -281,7 +512,7 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     for c in cfg.get_action_constraints() {
         action_constraints.push(name_expr(&mut comp, c)?);
     }
-    let spec = comp.finish().map_err(|e| general(e.msg))?;
+    let spec = comp.finish().map_err(sany_error)?;
     let mut var_locs = std::collections::HashMap::new();
     for mname in &ms.order {
         if let Some(m) = ms.modules.get(mname) {
@@ -304,13 +535,25 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
         }
     }
     let names = ConfigNames { spec: names_spec, init, next, invariants, properties, var_locs };
-    Ok(Compiled { spec: Arc::new(spec), cfg, names, constraints, action_constraints })
+    Ok(Compiled { spec: Arc::new(spec), cfg, names, constraints, action_constraints, extra })
 }
 
 /// Process the configuration (SpecProcessor.processConfig) and build the model.
 pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
     let spec = c.spec;
     let p = specproc::process(&spec, &c.names)?;
+    // TLCStateInfo.toInfo of an initial state (TLCStateMutExt): the last
+    // initial predicate's name and location.
+    let init_label = match p.init_preds.last() {
+        Some((ir, _)) => match &ir.kind {
+            IrKind::Call(id, args) if args.is_empty() && spec.ops[*id].body.is_some() => {
+                let op = &spec.ops[*id];
+                format!("<{} {}>", op.name, location(&spec, op.body.as_ref().unwrap()))
+            }
+            _ => format!("<Initial predicate {}>", location(&spec, ir)),
+        },
+        None => "<Initial predicate>".into(),
+    };
     let init_ir = if p.init_preds.is_empty() {
         // No initial predicate: TLC generates no initial states (Tool.getInitStates).
         let f = Ir::new(IrKind::Lit(Value::Bool(false)), Default::default(), 0);
@@ -359,6 +602,8 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         implied_temporals: p.implied_temporals,
         spec_name,
         spec_loc,
+        extra: c.extra,
+        init_label,
     })
 }
 
@@ -378,13 +623,267 @@ fn and_of(mut v: Vec<IrRef>) -> IrRef {
     ir
 }
 
+/// Location of the body of a zero-arity definition `ir` refers to (or of `ir`).
+fn def_body_location(spec: &Spec, ir: &IrRef) -> String {
+    match &ir.kind {
+        IrKind::Call(id, args) if args.is_empty() => match &spec.ops[*id].body {
+            Some(b) => location(spec, b),
+            None => location(spec, ir),
+        },
+        _ => location(spec, ir),
+    }
+}
+
+/// `Tool.getSymmetryPerms`: the permutation group generated by the
+/// SYMMETRY set (plus the TLC_SYMMETRY_SET_TOO_SMALL warning).
+fn symmetry_perms(spec: &Arc<Spec>, cfg: &ModelConfig, name: &str, ir: &IrRef) -> Result<Vec<Vec<(Value, Value)>>, (i32, Vec<String>)> {
+    let ctx = Ctx::new(spec, StateView::None, StateView::None);
+    let gen_err = |m: &str| (ec::GENERAL, vec![m.to_string()]);
+    let fcns = crate::eval::eval(&ctx, ir, &Env::empty()).map_err(|e| (e.code.unwrap_or(ec::GENERAL), if e.code.is_some() { e.params.clone() } else { vec![e.msg.clone()] }))?;
+    let elems = match &fcns {
+        Value::Set(_) | Value::Interval(..) => fcns.to_set_vec().map_err(|e| gen_err(&e.msg))?,
+        _ => return Err(gen_err(&format!("The symmetry operator must specify a set of functions.\n{}", def_body_location(spec, ir)))),
+    };
+    let mut gens: Vec<Vec<(Value, Value)>> = vec![];
+    for f in elems.iter() {
+        let (dom, vals) = match f.to_fcn_parts() {
+            Ok(Some(p)) => p,
+            _ => return Err(gen_err("The symmetry values must be function records.")),
+        };
+        let mut perm = vec![];
+        for (d, r) in dom.into_iter().zip(vals) {
+            match (&d, &r) {
+                (Value::Model(a), Value::Model(b)) => {
+                    if a.name != b.name {
+                        perm.push((d.clone(), r.clone()));
+                    }
+                }
+                _ => return Err(gen_err("Symmetry function must have model values as domain and range.")),
+            }
+        }
+        gens.push(perm);
+    }
+    // Arguments of the body (e.g. Permutations(A) \cup Permutations(B)).
+    let body = match &ir.kind {
+        IrKind::Call(id, a) if a.is_empty() => spec.ops[*id].body.clone().unwrap_or_else(|| ir.clone()),
+        _ => ir.clone(),
+    };
+    let args: Vec<IrRef> = match &body.kind {
+        IrKind::Builtin(_, a) | IrKind::Call(_, a) => a.clone(),
+        _ => vec![],
+    };
+    let arg_name = |a: &IrRef| -> String {
+        let inner = match &a.kind {
+            IrKind::Builtin(crate::builtins::Bi::Permutations, x) if x.len() == 1 => x[0].clone(),
+            _ => a.clone(),
+        };
+        let n = match &inner.kind {
+            IrKind::Call(id, x) if x.is_empty() => spec.ops[*id].name.clone(),
+            _ => def_body_location(spec, &inner),
+        };
+        cfg.get_overriden_spec_name_for_config_name(&n).map(|s| s.to_string()).unwrap_or(n)
+    };
+    let mut offenders: Vec<String> = vec![];
+    let nontrivial: Vec<&Vec<(Value, Value)>> = gens.iter().filter(|p| !p.is_empty()).collect();
+    if args.len() >= elems.len() {
+        for a in &args {
+            offenders.push(arg_name(a));
+        }
+    } else {
+        let members: Vec<&Value> = nontrivial.iter().flat_map(|p| p.iter().map(|(d, _)| d)).collect();
+        for a in &args {
+            let set = match &a.kind {
+                IrKind::Builtin(crate::builtins::Bi::Permutations, x) if x.len() == 1 => {
+                    crate::eval::eval(&ctx, &x[0], &Env::empty()).ok()
+                }
+                _ => None,
+            };
+            if let Some(sv) = set {
+                let found = sv
+                    .to_set_vec()
+                    .map(|v| v.iter().any(|e| matches!(e, Value::Model(_)) && members.iter().any(|m| m.equals(e).unwrap_or(false))))
+                    .unwrap_or(false);
+                if !found {
+                    offenders.push(arg_name(a));
+                }
+            }
+        }
+    }
+    if !offenders.is_empty() {
+        let many = offenders.len() > 1;
+        let _ = mp::print_warning(
+            ec::TLC_SYMMETRY_SET_TOO_SMALL,
+            &[
+                if many { "s" } else { "" }.into(),
+                offenders.join(", and "),
+                if many { "have" } else { "has" }.into(),
+                if many { "" } else { "s" }.into(),
+            ],
+        );
+        if args.len() >= elems.len() {
+            return Ok(vec![]);
+        }
+    }
+    let _ = name;
+    // Close the generators under composition (MVPerms.permutationSubgroup).
+    let key = |p: &Vec<(Value, Value)>| -> String {
+        let mut v: Vec<String> = p.iter().map(|(a, b)| format!("{}>{}", a, b)).collect();
+        v.sort();
+        v.join(",")
+    };
+    let apply = |p: &Vec<(Value, Value)>, x: &Value| -> Value {
+        p.iter().find(|(a, _)| a.equals(x).unwrap_or(false)).map(|(_, b)| b.clone()).unwrap_or_else(|| x.clone())
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut group: Vec<Vec<(Value, Value)>> = vec![];
+    for g in nontrivial {
+        if seen.insert(key(g)) {
+            group.push(g.clone());
+        }
+    }
+    let ngen = group.len();
+    let mut from = 0;
+    loop {
+        let to = group.len();
+        for i in 0..ngen {
+            for j in from..to {
+                let (p1, p2) = (group[i].clone(), group[j].clone());
+                let mut dom: Vec<Value> = p1.iter().map(|x| x.0.clone()).collect();
+                for (a, _) in &p2 {
+                    if !dom.iter().any(|d| d.equals(a).unwrap_or(false)) {
+                        dom.push(a.clone());
+                    }
+                }
+                let mut comp = vec![];
+                for d in dom {
+                    let r = apply(&p1, &apply(&p2, &d));
+                    if !r.equals(&d).unwrap_or(false) {
+                        comp.push((d, r));
+                    }
+                }
+                if !comp.is_empty() && seen.insert(key(&comp)) {
+                    group.push(comp);
+                }
+            }
+        }
+        if group.len() == to {
+            break;
+        }
+        from = to;
+    }
+    Ok(group)
+}
+
+/// `RecordValue(Location)`.
+fn location_record(spec: &Spec, ir: &Ir) -> Value {
+    let sp = ir.span;
+    let i = |n: u32| Value::Int(n as i32);
+    Value::record(vec![
+        (crate::value::intern("beginLine"), i(sp.line)),
+        (crate::value::intern("beginColumn"), i(sp.col)),
+        (crate::value::intern("endLine"), i(sp.end_line)),
+        (crate::value::intern("endColumn"), i(sp.end_col.saturating_sub(1))),
+        (
+            crate::value::intern("module"),
+            Value::str(spec.module_names.get(ir.module as usize).map(|s| s.as_str()).unwrap_or("?")),
+        ),
+    ])
+}
+
+/// `RecordValue(Action)`: [name |-> .., location |-> ..].
+fn action_record(spec: &Spec, name: Option<&str>, ir: &Ir) -> Value {
+    Value::record(vec![
+        (crate::value::intern("name"), Value::str(name.unwrap_or("UnnamedAction"))),
+        (crate::value::intern("location"), location_record(spec, ir)),
+    ])
+}
+
+/// The `TLCGet("spec")` record (TLCGetSet.TLCGetStringValue).
+fn spec_info_value(built: &Built) -> Value {
+    let m = &built.model;
+    let spec = &m.spec;
+    let set = |v: Vec<Value>| Value::set_from(v).unwrap_or_else(|_| Value::empty_set());
+    let body = |ir: &IrRef| -> IrRef {
+        match &ir.kind {
+            IrKind::Call(id, a) if a.is_empty() => spec.ops[*id].body.clone().unwrap_or_else(|| ir.clone()),
+            _ => ir.clone(),
+        }
+    };
+    let named = |v: &[(String, IrRef, Env)]| set(v.iter().map(|(n, ir, _)| action_record(spec, Some(n), &body(ir))).collect());
+    let temporal = |v: &[TemporalPred], named: bool| {
+        set(v.iter().map(|t| action_record(spec, if named { Some(&t.name) } else { None }, &t.ir)).collect())
+    };
+    let inits = match &m.init.kind {
+        IrKind::And(items) => items.clone(),
+        _ => vec![m.init.clone()],
+    };
+    let k = crate::value::intern;
+    Value::record(vec![
+        (k("inits"), set(inits.iter().map(|ir| match &ir.kind {
+            IrKind::Call(id, a) if a.is_empty() => action_record(spec, Some(&spec.ops[*id].name), &body(ir)),
+            _ => action_record(spec, None, ir),
+        }).collect())),
+        (k("actions"), set(m.actions.iter().map(|a| action_record(spec, a.name.as_deref(), &a.ir)).collect())),
+        (k("temporals"), temporal(&built.temporals, false)),
+        (k("invariants"), named(&m.invariants)),
+        (k("impliedinits"), named(&m.implied_inits)),
+        (k("impliedtemporals"), temporal(&built.implied_temporals, true)),
+        (k("variables"), set(spec.vars.iter().map(|v| Value::record(vec![(k("name"), Value::str(v.as_str()))])).collect())),
+        (k("actionconstraints"), set(m.action_constraints.iter().map(|c| action_record(spec, None, &body(c))).collect())),
+        (k("constraints"), set(m.constraints.iter().map(|c| action_record(spec, None, &body(c))).collect())),
+        (k("impliedactions"), named(&m.implied_actions)),
+    ])
+}
+
+/// Configure VIEW, SYMMETRY, ALIAS, POSTCONDITION, _POSSIBLE, -continue and
+/// -debugger for this run (Tool constructor: TLCStateMut.setTool).
+pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<String>)> {
+    let spec = &built.model.spec;
+    let ex = &built.extra;
+    let mut f = crate::checker::Features {
+        alias: ex.alias.clone(),
+        view: ex.view.clone(),
+        cont: opts.cont,
+        debugger: opts.debugger.is_some(),
+        init_label: Some(built.init_label.clone()),
+        use_view: opts.use_view,
+        checkpoint: opts.checkpoint.unwrap_or(0) > 0,
+        metadir: opts.metadir.clone(),
+        ..Default::default()
+    };
+    for (n, ir) in &ex.post_conditions {
+        f.post_conditions.push(crate::checker::PostCond { name: n.clone(), ir: ir.clone(), location: def_body_location(spec, ir) });
+    }
+    let mut lv = liveness::level::Leveler::new(spec);
+    for (n, ir) in &ex.possible {
+        let level = lv.level(ir, &Env::empty());
+        if level >= 3 {
+            return Err((
+                ec::TLC_CONFIG_ID_HAS_VALUE,
+                vec!["possible".into(), n.clone(), "a temporal formula; only state- and action-level predicates are supported".into()],
+            ));
+        }
+        f.possible.push(crate::checker::Possible { name: n.clone(), ir: ir.clone(), action_level: level >= 2 });
+    }
+    crate::checker::reset_possible_counts();
+    *crate::eval::runtime().spec_info.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(built));
+    *crate::checker::CURRENT_SPEC.write().unwrap_or_else(|e| e.into_inner()) = Some(spec.clone());
+    crate::checker::set_features(f.clone());
+    if let Some((n, ir)) = &ex.symmetry {
+        f.perms = symmetry_perms(spec, &built.cfg, n, ir)?;
+        crate::checker::set_features(f);
+    }
+    Ok(())
+}
+
 /// Set up liveness checking (AbstractChecker constructor / LiveCheck):
 /// returns None if there are no temporal properties.
 fn setup_liveness(built: &Built, opts: &Options) -> Result<Option<LiveCheck>, i32> {
     if built.implied_temporals.is_empty() {
         return Ok(None);
     }
-    if !built.cfg.get_symmetry().is_empty() {
+    // AbstractChecker (not the Simulator) warns about symmetry and liveness.
+    if !built.cfg.get_symmetry().is_empty() && opts.mode != RunMode::Simulate {
         let _ = mp::print_warning(ec::TLC_FEATURE_UNSUPPORTED_LIVENESS_SYMMETRY, &[]);
     }
     let m = &built.model;
@@ -410,7 +909,7 @@ fn setup_liveness(built: &Built, opts: &Options) -> Result<Option<LiveCheck>, i3
 }
 
 /// Check ASSUME statements (Tool.checkAssumptions).
-fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
+pub(crate) fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
     for (a, _) in &spec.assumes {
         let ctx = Ctx::new(spec, StateView::None, StateView::None);
         match eval_bool(&ctx, a, &Env::empty()) {
@@ -432,24 +931,70 @@ fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
 /// Run TLC on the given options. Returns the process exit status.
 pub fn run(opts: &Options) -> i32 {
     mp::set_tool(opts.tool);
-    if opts.mode != RunMode::ModelCheck {
-        let what = if opts.mode == RunMode::Simulate { "Simulation mode (-simulate)" } else { "Depth-first iterative deepening (-dfid)" };
-        mp::print_error(ec::GENERAL, &[format!("{} is not implemented yet in the Rust port.", what)]);
-        return ec::exit_status::ERROR;
-    }
     crate::checker::set_diff_trace(opts.diff_trace);
     let seed = opts.seed.unwrap_or_else(|| {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         (t as i64) ^ 0x5DEECE66D
     });
     crate::modules::set_random_seed(seed);
+    // AbstractChecker.createConfig: the TLCGet("config") record.
+    *crate::eval::runtime().config.lock().unwrap() = Some(Value::record(vec![
+        (crate::value::intern("mode"), Value::str("bfs")),
+        (crate::value::intern("deadlock"), Value::Bool(opts.check_deadlock)), // refined after the cfg is read
+        (crate::value::intern("worker"), Value::Int(opts.workers as i32)),
+        (crate::value::intern("seed"), Value::str(&seed.to_string())),
+        (crate::value::intern("fingerprint"), Value::str(&(Fp64::new(opts.fp_index).irred_poly as i64).to_string())),
+        (crate::value::intern("install"), Value::str("")),
+    ]));
     crate::modules::set_fp_index(opts.fp_index);
     crate::modules::EXIT_REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
     let start = std::time::Instant::now();
     mp::print_message(ec::TLC_VERSION, &[VERSION.to_string()]);
+    match opts.mode {
+        RunMode::Simulate => crate::simulate::print_banner(seed, opts.workers),
+        RunMode::Dfid => crate::dfid::print_banner(seed, opts.workers, opts.fp_index),
+        RunMode::ModelCheck => {}
+    }
     mp::print_message(ec::TLC_SANY_START, &[]);
+    // SANY: report parse errors, semantic errors and linter warnings exactly
+    // as SANY does, before compiling.
+    {
+        let sany_failed = |start| {
+            mp::print_message(ec::TLC_STARTING, &[]);
+            mp::print_error(ec::TLC_PARSING_FAILED, &[]);
+            finish(start);
+            ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED)
+        };
+        match tla_front::load(&opts.spec, &opts.extra_paths) {
+            Err(e) => {
+                let root = opts.spec.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                if let Some(out) = tla_front::sany_parse_failure_output(&root, &e) {
+                    mp::println(out.strip_suffix('\n').unwrap_or(&out));
+                    return sany_failed(start);
+                }
+            }
+            Ok(ms) => {
+                let rep = tla_front::semantic::sany_report(&ms);
+                if !rep.output.is_empty() {
+                    mp::println(rep.output.strip_suffix('\n').unwrap_or(&rep.output));
+                }
+                if rep.failed {
+                    return sany_failed(start);
+                }
+            }
+        }
+    }
     let compiled = match compile_phase(opts) {
         Ok(b) => b,
+        Err((code, params)) if code == SANY_SEMANTIC_ERROR => {
+            let mut errs = tla_front::semantic::Errors::new();
+            errs.add(4204, Some(&params[0]), params[1].clone());
+            mp::println(&format!("Semantic errors:\n\n{}", errs));
+            mp::print_message(ec::TLC_STARTING, &[]);
+            mp::print_error(ec::TLC_PARSING_FAILED, &[]);
+            finish(start);
+            return ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED);
+        }
         Err((code, params)) => {
             // If SANY's semantic analysis rejects the spec, report it the way
             // SANY/TLC do ("Semantic errors: ... Parsing or semantic analysis
@@ -470,6 +1015,13 @@ pub fn run(opts: &Options) -> i32 {
         }
     };
     mp::print_message(ec::TLC_SANY_END, &[]);
+    // The effective deadlock setting includes the cfg's CHECK_DEADLOCK.
+    if let Some(Value::Record(r)) = crate::eval::runtime().config.lock().unwrap().as_mut() {
+        let r = std::sync::Arc::make_mut(r);
+        if let Some(i) = r.names.iter().position(|n| n.as_str() == "deadlock") {
+            r.values[i] = Value::Bool(opts.check_deadlock && compiled.cfg.get_check_deadlock());
+        }
+    }
     mp::print_message(ec::TLC_STARTING, &[]);
     let built = match process_phase(compiled, opts) {
         Ok(b) => b,
@@ -479,6 +1031,19 @@ pub fn run(opts: &Options) -> i32 {
             return ec::error_constant_to_exit_status(code);
         }
     };
+    if let Err((code, params)) = setup_features(&built, opts) {
+        mp::print_error(code, &params);
+        finish(start);
+        return ec::error_constant_to_exit_status(code);
+    }
+    if let Some(port) = opts.debugger {
+        mp::println(&format!("Debugger is listening on 0.0.0.0/0.0.0.0:{}", port));
+    }
+    if let Some(m) = &built.extra.inv_error {
+        let code = mp::print_error(ec::TLC_PARSING_FAILED2, &[m.clone()]);
+        finish(start);
+        return ec::error_constant_to_exit_status(code);
+    }
     let live = match setup_liveness(&built, opts) {
         Ok(l) => l,
         Err(code) => {
@@ -486,6 +1051,14 @@ pub fn run(opts: &Options) -> i32 {
             return ec::error_constant_to_exit_status(code);
         }
     };
+    if opts.mode != RunMode::ModelCheck {
+        let code = match opts.mode {
+            RunMode::Simulate => crate::simulate::run(&built, live.as_ref(), opts, seed),
+            _ => crate::dfid::run(&built, live.is_some(), opts),
+        };
+        finish(start);
+        return ec::error_constant_to_exit_status(code);
+    }
     if let Some(l) = &live {
         if l.num_checkers() == 0 {
             let code = mp::print_error(ec::TLC_LIVE_FORMULA_TAUTOLOGY, &[]);

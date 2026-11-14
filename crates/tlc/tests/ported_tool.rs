@@ -464,7 +464,7 @@ fn cyclic_redefine_init_test() {
     expected_trace.push("x = FALSE".to_string());
     expected_trace.push("x = TRUE".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<Initial predicate>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Initial predicate>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.push("<A(1) line 8, col 8 to line 8, col 21 of module Base>".to_string());
     t.assert_trace_with(&t.recorder.get_records(ec::TLC_STATE_PRINT2), &expected_trace, Some(&expected_actions));
     t.check(t.recorder.recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"), "assertTrue(recorder.recordedWithStringValue(EC.TLC_INIT_GENERATED1, \"1\"));");
@@ -2260,7 +2260,7 @@ fn github807_test() {
     expected_trace.push("x = 1".to_string());
     expected_trace.push("x = 2".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<Init line 5, col 9 to line 5, col 13 of module Github807>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Init line 5, col 9 to line 5, col 13 of module Github807>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.push("<Add line 13, col 8 to line 13, col 15 of module Github807>".to_string());
     expected_actions.push("<Add line 13, col 8 to line 13, col 15 of module Github807>".to_string());
     t.assert_trace_with(&t.recorder.get_records(ec::TLC_STATE_PRINT2), &expected_trace, Some(&expected_actions));
@@ -2507,7 +2507,7 @@ fn incomplete_next_test() {
     let mut expected_trace = Vec::<String>::new();
     let mut expected_actions = Vec::<String>::new();
     expected_trace.push("/\\ x = 0\n/\\ y = 0".to_string());
-    expected_actions.push(if false { "<Initial predicate line 6, col 19 to line 6, col 21 of module IncompleteNext>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Initial predicate line 6, col 19 to line 6, col 21 of module IncompleteNext>".to_string() } else { "<Initial predicate>".to_string() });
     expected_trace.push("/\\ x = 1\n/\\ y = null".to_string());
     expected_actions.push("<Action line 6, col 30 to line 6, col 35 of module IncompleteNext>".to_string());
     t.assert_trace_with(&t.recorder.get_records(ec::TLC_STATE_PRINT2), &expected_trace, Some(&expected_actions));
@@ -3518,7 +3518,7 @@ fn trace_with_large_set_of_initial_states_test() {
     expected_trace.push("/\\ x = 1\n/\\ y = FALSE".to_string());
     expected_trace.push("/\\ x = 1\n/\\ y = TRUE".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<Initial predicate line 6, col 25 to line 6, col 33 of module TraceWithLargeSetOfInitialStatesTest>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Initial predicate line 6, col 25 to line 6, col 33 of module TraceWithLargeSetOfInitialStatesTest>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.push("<Action line 6, col 42 to line 6, col 60 of module TraceWithLargeSetOfInitialStatesTest>".to_string());
     t.assert_trace_with(&t.recorder.get_records(ec::TLC_STATE_PRINT2), &expected_trace, Some(&expected_actions));
     t.assert_zero_uncovered(); // TODO(coverage)
@@ -3659,7 +3659,7 @@ fn view_map_test() {
     expected_trace.push("/\\ buffer = <<>>\n/\\ waitset = {c1, p1}".to_string());
     expected_trace.push("/\\ buffer = <<>>\n/\\ waitset = {c1, c2, p1}".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<Init line 53, col 9 to line 56, col 63 of module ViewMap>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Init line 53, col 9 to line 56, col 63 of module ViewMap>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.push("<lbc(c1) line 73, col 14 to line 84, col 60 of module ViewMap>".to_string());
     expected_actions.push("<lbc(c2) line 73, col 14 to line 84, col 60 of module ViewMap>".to_string());
     expected_actions.push("<lbp(p1) line 58, col 14 to line 69, col 60 of module ViewMap>".to_string());

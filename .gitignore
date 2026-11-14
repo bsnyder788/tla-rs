@@ -1,9 +1,4 @@
 target/
 *.st/
 states/
-target-pretty/
-target-modules/
-target-front/
-target-live/
-target-tests/
-target-unit/
+target-*/

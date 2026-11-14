@@ -52,6 +52,9 @@ pub struct FrontError {
     pub msg: String,
     pub line: u32,
     pub col: u32,
+    /// For parse errors: SANY's report (`***Parse Error***` ... residual
+    /// stack trace), or the lexical error message.
+    pub sany_report: Option<String>,
 }
 
 impl std::fmt::Display for FrontError {
@@ -80,6 +83,7 @@ impl ModuleSet {
 
 pub fn parse_file(path: &Path) -> Result<Module, FrontError> {
     let src = std::fs::read_to_string(path).map_err(|e| FrontError {
+        sany_report: None,
         file: path.display().to_string(),
         msg: format!("Cannot read file: {}", e),
         line: 0,
@@ -89,7 +93,10 @@ pub fn parse_file(path: &Path) -> Result<Module, FrontError> {
 }
 
 pub fn parse_source(src: &str, file: &str) -> Result<Module, FrontError> {
-    parser::parse_module(src, file).map_err(|e| FrontError { file: file.to_string(), msg: e.msg, line: e.line, col: e.col })
+    parser::parse_module(src, file).map_err(|e| {
+        let rep = parser::take_sany_report().unwrap_or_else(|| e.msg.clone());
+        FrontError { file: file.to_string(), msg: e.msg, line: e.line, col: e.col, sany_report: Some(rep) }
+    })
 }
 
 /// Library directories from the `TLA_LIBRARY` environment variable (the
@@ -216,7 +223,32 @@ fn find_module(search_path: &[PathBuf], root_file: Option<&Path>, name: &str, fr
             }
         }
     }
-    Err(FrontError { file: from.to_string(), msg: format!("Cannot find source file for module {}", name), line: 0, col: 0 })
+    Err(FrontError {
+        file: from.to_string(),
+        msg: format!("Cannot find source file for module {}", name),
+        line: 0,
+        col: 0,
+        sany_report: None,
+    })
+}
+
+/// The text SANY (as run by TLC) prints when parsing fails: the parser's
+/// report followed by `Fatal errors while parsing TLA+ spec in file ...`.
+/// `root` is the root spec's module name.
+pub fn sany_parse_failure_output(root: &str, e: &FrontError) -> Option<String> {
+    let rep = e.sany_report.as_ref()?;
+    let path = Path::new(&e.file);
+    let module = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut out = String::new();
+    out.push_str(rep);
+    out.push('\n');
+    out.push_str(&format!("\nFatal errors while parsing TLA+ spec in file {}\n\n", root));
+    let err = format!("In module {}\n\nCould not parse module {} from file {}", module, module, fname);
+    out.push_str(&err);
+    out.push('\n');
+    out.push_str(&format!("*** Errors: 1\n\n{}\n\n\n", err));
+    Some(out)
 }
 
 /// Port of `util/MonolithSpecExtractor.module`: extract the lines from a

@@ -502,6 +502,27 @@ fn is_unset(v: &Value) -> bool {
     matches!(v, Value::Model(m) if m.name.as_str() == "\u{0}unset")
 }
 
+/// Set a named register (`TLCSet("s:..", v)`), e.g. `_Possible`'s counts.
+pub fn set_named_register(k: &str, v: Value) {
+    named_registers().lock().unwrap().insert(k.to_string(), v);
+}
+
+/// `TLCGet("all:named")` with a single worker: [k \in K |-> <<v>>].
+fn all_named_registers() -> VResult<Value> {
+    let regs = named_registers().lock().unwrap();
+    let mut dom = vec![];
+    let mut vals = vec![];
+    for (k, v) in regs.iter() {
+        dom.push(Value::str(k));
+        vals.push(Value::tuple(vec![v.clone()]));
+    }
+    drop(regs);
+    if dom.is_empty() {
+        return Ok(Value::tuple(vec![]));
+    }
+    crate::value::make_fcn(dom, vals)
+}
+
 fn named_registers() -> &'static Mutex<HashMap<String, Value>> {
     static R: std::sync::OnceLock<Mutex<HashMap<String, Value>>> = std::sync::OnceLock::new();
     R.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1058,6 +1079,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             let fp = crate::fp64::Fp64::new(FP_INDEX.load(AtOrd::Relaxed));
             Value::Int(a[0].fingerprint(&fp, fp.new_fp())? as i32)
         }
+        Trace => match crate::simulate::sim_trace(ctx) {
+            Some(r) => r?,
+            None => crate::checker::trace_value(ctx)?,
+        },
         TLCGetOrDefault => match &a[0] {
             Value::Int(i) if *i >= 0 => get_register(*i).unwrap_or_else(|| a[1].clone()),
             Value::Int(_) => a[1].clone(),
@@ -1429,7 +1454,20 @@ fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
 }
 
 /// `TLCGetSet.TLCGetEval` (the parts that do not need the checker).
+/// Mode-specific `TLCGet(string)` values (simulation / DFID install a hook
+/// for "stats", "config", "diameter", ...); `None` falls through.
+pub type TlcGetHook = fn(&str) -> Option<VResult<Value>>;
+pub static TLCGET_HOOK: std::sync::RwLock<Option<TlcGetHook>> = std::sync::RwLock::new(None);
+
 fn tlc_get(k: &Value) -> VResult<Value> {
+    if let Value::Str(s) = k {
+        let hook = *TLCGET_HOOK.read().unwrap();
+        if let Some(h) = hook {
+            if let Some(r) = h(s.as_str()) {
+                return r;
+            }
+        }
+    }
     let r = runtime();
     use std::sync::atomic::Ordering::Relaxed;
     let undefined = |s: String| EvalError::code(ec::TLC_MODULE_TLCGET_UNDEFINED, vec![s]);
@@ -1445,6 +1483,26 @@ fn tlc_get(k: &Value) -> VResult<Value> {
             "generated" => to_int(r.generated.load(Relaxed)),
             "queue" => to_int(r.queue.load(Relaxed)),
             "duration" => to_int(r.start.elapsed().as_secs() as i64),
+            "config" => r.config.lock().unwrap().clone().ok_or_else(|| undefined("config".into())),
+            "spec" => r.spec_info.lock().unwrap().clone().ok_or_else(|| undefined("spec".into())),
+            "all:named" => all_named_registers(),
+            "all" => {
+                // [i \in I |-> [w \in 1..workers |-> TLCGet(i)]] (one worker).
+                let regs = runtime().registers.lock().unwrap().clone();
+                let mut dom = vec![];
+                let mut vals = vec![];
+                for (i, v) in regs.iter().enumerate() {
+                    if !is_unset(v) {
+                        dom.push(Value::Int(i as i32));
+                        vals.push(Value::tuple(vec![v.clone()]));
+                    }
+                }
+                if dom.is_empty() {
+                    Ok(Value::tuple(vec![]))
+                } else {
+                    crate::value::make_fcn(dom, vals)
+                }
+            }
             x if x.starts_with("s:") => {
                 named_registers().lock().unwrap().get(x).cloned().ok_or_else(|| undefined(x.to_string()))
             }

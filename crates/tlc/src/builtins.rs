@@ -67,6 +67,8 @@ pub enum Bi {
     TLCNoOp,
     TLCFP,
     TLCGetOrDefault,
+    /// TLCExt!Trace (@Evaluation, minLevel = 1).
+    Trace,
     // Bags
     EmptyBag,
     BagToSet,
@@ -92,7 +94,7 @@ impl Bi {
     pub fn arity(self) -> usize {
         use Bi::*;
         match self {
-            Boolean | StringSet | Nat | Int | Real | Infinity | JavaTime | Any | EmptyBag => 0,
+            Boolean | StringSet | Nat | Int | Real | Infinity | JavaTime | Any | EmptyBag | Trace => 0,
             Subset | Union | Domain | Neg | Seq | Len | Head | Tail | IsFiniteSet | Cardinality
             | PrintT | TLCGet | Permutations | RandomElement | ToString | TLCEval | TLCEvalCtx | TLCModelValue
             | TLCNoOp | TLCFP | BagToSet | SetToBag | SubBag | BagCardinality | IsABag | BagUnion
@@ -161,6 +163,7 @@ impl Bi {
             TLCNoOp => "TLCNoOp",
             TLCFP => "TLCFP",
             TLCGetOrDefault => "TLCGetOrDefault",
+            Trace => "Trace",
             EmptyBag => "EmptyBag",
             BagToSet => "BagToSet",
             SetToBag => "SetToBag",
@@ -234,6 +237,7 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         ("TLCExt", "TLCNoOp") => TLCNoOp,
         ("TLCExt", "TLCFP") => TLCFP,
         ("TLCExt", "TLCGetOrDefault") => TLCGetOrDefault,
+        ("TLCExt", "Trace") => Trace,
         ("Bags", "EmptyBag") => EmptyBag,
         ("Bags", "BagToSet") => BagToSet,
         ("Bags", "SetToBag") => SetToBag,

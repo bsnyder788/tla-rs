@@ -11,7 +11,7 @@ fn assert_trace(t: &ModelCheckerTestCase, expected: &[&str]) {
     let recs = trace(t);
     assert_eq!(recs.len(), expected.len(), "trace length; output:\n{}", t.output);
     for (i, (r, e)) in recs.iter().zip(expected.iter()).enumerate() {
-        if i == 0 {
+        if i == 0 && !t.is_extended_tlc_state() {
             assert_eq!(r[1], "<Initial predicate>");
         } else {
             assert_ne!(r[1], "<Initial predicate>");

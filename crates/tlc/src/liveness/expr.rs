@@ -573,7 +573,8 @@ impl StateAtom {
                         let mut err: Option<EvalError> = None;
                         {
                             let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
-                                let ctx1 = Ctx::new(spec, StateView::Partial(st), StateView::None);
+                                // Evaluating the subscript in the successor means `v'`.
+                                let ctx1 = Ctx { spec, s0: StateView::Partial(st), s1: StateView::None, primed: true };
                                 match eval(&ctx1, sub, &env) {
                                     Ok(after) => {
                                         if !after.equals(&before)? {
@@ -588,7 +589,7 @@ impl StateAtom {
                                 }
                                 Ok(true)
                             };
-                            crate::enumerate::next_states(spec, ir, &env, s, &mut sink)?;
+                            crate::enumerate::next_states_enabled(spec, ir, &env, s, &mut sink)?;
                         }
                         if let Some(e) = err {
                             if !found {

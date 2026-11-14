@@ -292,11 +292,16 @@ impl<'a> Proc<'a> {
             }
             IrKind::Local(k) => {
                 if env.0.is_some() {
-                    if let Slot::Thunk(t) = &env.node(*k).slot {
-                        self.collect_vars(&t.ir, &t.env, out, ok, depth + 1);
+                    match &env.node(*k).slot {
+                        Slot::Thunk(t) => self.collect_vars(&t.ir, &t.env, out, ok, depth + 1),
+                        // A component bound to a value (e.g. an instance
+                        // parameter): Java's SubscriptCollector gives up.
+                        Slot::Val(_) => *ok = false,
+                        _ => {}
                     }
                 }
             }
+            IrKind::SubstRef(_, inner) => self.collect_vars(inner, env, out, ok, depth + 1),
             IrKind::Let(defs, b) => self.collect_vars(b, &crate::eval::push_let_nocache(env, defs), out, ok, depth + 1),
             IrKind::Lit(_) => *ok = false,
             _ => {}

@@ -323,7 +323,7 @@ fn incomplete_next_test_t_trace_test() {
     let mut expected_trace = Vec::<String>::new();
     let mut expected_actions = Vec::<String>::new();
     expected_trace.push("/\\ x = 0\n/\\ y = 0".to_string());
-    expected_actions.push(if false { "<Initial predicate line 6, col 19 to line 6, col 21 of module IncompleteNext>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<Initial predicate line 6, col 19 to line 6, col 21 of module IncompleteNext>".to_string() } else { "<Initial predicate>".to_string() });
     expected_trace.push("/\\ x = 1\n/\\ y = null".to_string());
     expected_actions.push("<Action line 6, col 30 to line 6, col 35 of module IncompleteNext>".to_string());
     t.assert_trace_with(&t.recorder.get_records(ec::TLC_STATE_PRINT2), &expected_trace, Some(&expected_actions));
@@ -648,7 +648,7 @@ fn view_map_test_t_trace_test() {
     expected_trace.push("/\\ buffer = <<>>\n/\\ waitset = {c1, p1}\n/\\ pc = (c1 :> \"lbc\" @@ c2 :> \"lbc\" @@ p1 :> \"lbp\")".to_string());
     expected_trace.push("/\\ buffer = <<>>\n/\\ waitset = {c1, c2, p1}\n/\\ pc = (c1 :> \"lbc\" @@ c2 :> \"lbc\" @@ p1 :> \"lbp\")".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<_init line 27, col 5 to line 29, col 26 of module ViewMapTestTTrace>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<_init line 27, col 5 to line 29, col 26 of module ViewMapTestTTrace>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.extend((vec!["<_next line 33, col 5 to line 41, col 31 of module ViewMapTestTTrace>".to_string(); 7]).iter().cloned());
     t.assert_trace_with(&t.recorder.get_records(ec::TLC_STATE_PRINT2), &expected_trace, Some(&expected_actions));
 }
@@ -771,7 +771,7 @@ fn choose_tableau_symmetry_test_a_t_trace_test() {
     expected_trace.push("arr = (a :> \"done\" @@ b :> \"busy\")".to_string());
     expected_trace.push("arr = (a :> \"ready\" @@ b :> \"busy\")".to_string());
     let mut expected_actions = Vec::<String>::new();
-    expected_actions.push(if false { "<_init line 23, col 5 to line 23, col 28 of module ChooseTableauSymmetryTestATTrace>".to_string() } else { "<Initial predicate>".to_string() });
+    expected_actions.push(if t.is_extended_tlc_state() { "<_init line 23, col 5 to line 23, col 28 of module ChooseTableauSymmetryTestATTrace>".to_string() } else { "<Initial predicate>".to_string() });
     expected_actions.push("<_next line 27, col 5 to line 33, col 33 of module ChooseTableauSymmetryTestATTrace>".to_string());
     expected_actions.push("<_next line 27, col 5 to line 33, col 33 of module ChooseTableauSymmetryTestATTrace>".to_string());
     expected_actions.push("<_next line 27, col 5 to line 33, col 33 of module ChooseTableauSymmetryTestATTrace>".to_string());

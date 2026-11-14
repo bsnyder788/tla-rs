@@ -32,6 +32,8 @@ pub struct ModelCheckerTestCase {
     pub recorder: Arc<Recorder>,
     pub exit_status: i32,
     pub output: String,
+    /// TLC ran with `-debugger` (Java: `TLCState.Empty instanceof TLCStateMutExt`).
+    pub extended: bool,
 }
 
 pub struct Setup {
@@ -42,6 +44,137 @@ pub struct Setup {
     pub workers: usize,
     /// `ModelCheckerTestCase.noRandomFPandSeed()` (default true: `-fp 0`).
     pub fp0: bool,
+}
+
+/// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
+/// to return false (all other single-worker tests run TLC with `-debugger`,
+/// under which initial states are labelled with the initial predicate).
+const NO_DEBUGGER: &[&str] = &[
+    "action_composition_distributive_a_test",
+    "action_composition_distributive_b_test",
+    "alias_safety_test",
+    "cdot_with_context_a_test",
+    "cdot_with_context_b_test",
+    "cdot_with_context_c_test",
+    "cdot_with_context_d_test",
+    "chained_cdots_test",
+    "cyclic_redefine_init_test",
+    "cyclic_redefine_instance_test",
+    "cyclic_redefine_next_test",
+    "cyclic_redefine_op_test",
+    "cyclic_redefine_sub_action_test",
+    "cyclic_redefine_vars_test",
+    "examples_aba_asyn_byz_test",
+    "examples_acpnbtlc_test",
+    "examples_async_termination_detection_test",
+    "examples_bcast_byz_test",
+    "examples_bcast_folklore_test",
+    "examples_blocking_queue_poison_apple_test",
+    "examples_buffered_random_access_file_test",
+    "examples_cf1s_folklore_test",
+    "examples_coffee_can100_beans_test",
+    "examples_environment_controller_test",
+    "examples_ewd840_test",
+    "examples_ewd998_chan_id_test",
+    "examples_ewd998_test",
+    "examples_huang_test",
+    "examples_live_hour_clock_test",
+    "examples_lock_hs_test",
+    "examples_mc_alternating_bit_test",
+    "examples_mc_distributed_replicated_log_test",
+    "examples_mc_live_internal_memory_test",
+    "examples_mc_live_write_through_cache_test",
+    "examples_mc_write_through_cache_test",
+    "examples_mc_yo_yo_no_pruning_test",
+    "examples_mcewd687a_test",
+    "examples_nbacg_guer01_test",
+    "examples_prisoners_test",
+    "examples_scheduling_allocator_test",
+    "examples_sdp_attack_new_solution_test",
+    "examples_sdp_attack_test",
+    "examples_simple_allocator_test",
+    "examples_single_lane_bridge_test",
+    "examples_span_tree_random_test",
+    "examples_span_tree_test",
+    "examples_sync_termination_detection_test",
+    "github1037_test",
+    "github1145b_test",
+    "github1161_test",
+    "github1161_violated_test",
+    "github1191_test",
+    "github1191a_test",
+    "github1302_test",
+    "github1302b_test",
+    "github1302c_test",
+    "github1389_counting_test",
+    "github1389_loops_test",
+    "github1389_state_guard_test",
+    "github1389_test",
+    "github1389_violated_b_test",
+    "github1389_violated_c_test",
+    "github1389_violated_test",
+    "github1445_test",
+    "github1445b_sim_test",
+    "github1445b_test",
+    "github1445c_test",
+    "github1445d_test",
+    "github1445e_test",
+    "github1445f_test",
+    "github1445g_test",
+    "github1445h_test",
+    "github1445i_sim_test",
+    "github1445i_test",
+    "github1445j_test",
+    "github1445k_test",
+    "github1445l_test",
+    "github1455_test",
+    "github680a_test",
+    "github680b_test",
+    "github680c_test",
+    "github725_test",
+    "github725b_test",
+    "github725c_test",
+    "github725d_test",
+    "github725e_test",
+    "github725f_test",
+    "github725g_test",
+    "github725h_test",
+    "github726_test",
+    "github790_test",
+    "github807_test",
+    "github858_test",
+    "github866_test",
+    "github971a_test",
+    "github971b_test",
+    "github971c_test",
+    "github971d_test",
+    "github971e_test",
+    "initial_liveness_evaluation_error_invariant_only_test",
+    "initial_liveness_evaluation_error_test",
+    "let_def1_boxed_test",
+    "let_def1_boxedb_test",
+    "let_def2_boxed_test",
+    "let_def2_boxedb_test",
+    "module_semantics_assume_test",
+    "temporal_double_negation_always_double_negation_test_valid_property",
+    "temporal_double_negation_always_dual_test_valid_property",
+    "temporal_double_negation_eventually_double_negation_test_valid_property",
+    "temporal_double_negation_fair_eventually_double_negation_test_valid_property",
+    "temporal_double_negation_fair_leads_to_dual_test_valid_property",
+    "temporal_double_negation_implication_double_negation_test_valid_property",
+    "temporal_double_negation_implication_tautology_test_valid_property",
+    "temporal_double_negation_leads_to_dual_test_valid_property",
+    "tlc_ext_test",
+    "undeclared_recursion_test",
+    "value_semantics_assume_test",
+];
+
+/// `ModelCheckerTestCase.doCheckpoint()` overrides (default 0).
+const CHECKPOINT: &[(&str, &str)] = &[("checkpoint_on_violation_test", "35791")];
+
+/// Name of the running test (libtest names the test thread after the test).
+fn test_name() -> String {
+    std::thread::current().name().unwrap_or("").rsplit("::").next().unwrap_or("").to_string()
 }
 
 fn timeout() -> Duration {
@@ -83,15 +216,23 @@ impl Setup {
             let cm = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("community-modules");
             std::env::set_var("TLA_LIBRARY", cm);
         });
-        let dir = base_path().join(&self.path);
+        let dir = base_path().join(self.path.trim_start_matches('/'));
         let mut args: Vec<String> = vec![];
         if !self.check_deadlock {
             args.push("-deadlock".into());
         }
         if self.fp0 {
-            args.extend(["-fp", "0"].iter().map(|s| s.to_string()));
+            // Deterministic simulation (order in which actions are explored).
+            args.extend(["-fp", "0", "-seed", "1"].iter().map(|s| s.to_string()));
+        }
+        let name = test_name();
+        let extended = self.workers == 1 && !NO_DEBUGGER.contains(&name.as_str());
+        if extended {
+            args.extend(["-debugger", "nosuspend,nohalt"].iter().map(|s| s.to_string()));
         }
         args.extend(["-workers".to_string(), self.workers.to_string()]);
+        let chk = CHECKPOINT.iter().find(|(n, _)| *n == name).map(|x| x.1).unwrap_or("0");
+        args.extend(["-checkpoint".to_string(), chk.to_string()]);
         args.extend(self.extra.iter().cloned());
         args.push(dir.join(&self.spec).to_string_lossy().to_string());
 
@@ -113,7 +254,7 @@ impl Setup {
         match rx.recv_timeout(timeout()) {
             Ok((Ok(code), output)) => {
                 let _ = handle.join();
-                ModelCheckerTestCase { recorder, exit_status: code, output }
+                ModelCheckerTestCase { recorder, exit_status: code, output, extended }
             }
             Ok((Err(p), output)) => {
                 let msg = p
@@ -138,6 +279,10 @@ pub fn tail(s: &str, n: usize) -> String {
 impl ModelCheckerTestCase {
     pub fn recorded(&self, code: i32) -> bool {
         self.recorder.recorded(code)
+    }
+    /// `CommonTestCase.isExtendedTLCState()`.
+    pub fn is_extended_tlc_state(&self) -> bool {
+        self.extended
     }
     pub fn recorded_with_string_values(&self, code: i32, vals: &[&str]) -> bool {
         self.recorder.recorded_with_string_values(code, vals)
@@ -207,7 +352,7 @@ impl ModelCheckerTestCase {
             match actions {
                 Some(acts) => self.check_eq(acts[i].as_str(), info, &format!("action of state {}", i + 1)),
                 None => {
-                    if i == 0 {
+                    if i == 0 && !self.extended {
                         self.check_eq("<Initial predicate>", info, "info of initial state");
                     } else {
                         self.check(info != "<Initial predicate>", &format!("state {} must be reached by an action", i + 1));

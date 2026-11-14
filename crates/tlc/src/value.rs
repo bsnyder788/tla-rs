@@ -48,10 +48,14 @@ impl EvalError {
     }
     /// `new EvalException(code, params)`.
     pub fn code(code: i32, params: Vec<String>) -> Self {
+        // Java's EvalException/TLCRuntimeException constructors call
+        // MP.getMessage(code, params), which records the message.
+        crate::mp::record(code, &params);
         EvalError { msg: String::new(), code: Some(code), params, eval_exception: true }
     }
     /// `Assert.fail(code, params)` (a `TLCRuntimeException` carrying an EC code).
     pub fn assert_code(code: i32, params: Vec<String>) -> Self {
+        crate::mp::record(code, &params);
         EvalError { msg: String::new(), code: Some(code), params, eval_exception: false }
     }
 }
@@ -2038,8 +2042,10 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
             })))
         }
     };
+    // Java builds FcnRcdValues here (they print like tuples/records but are
+    // not TupleValues, e.g. for error messages).
     if d.is_empty() {
-        return Ok(Value::Tuple(Arc::new(vec![])));
+        return Ok(empty_fcn());
     }
     // Interval domain?
     if let Value::Int(lo) = d[0] {
@@ -2051,9 +2057,6 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
             }
         }
         if ok {
-            if lo == 1 {
-                return Ok(Value::Tuple(Arc::new(v)));
-            }
             return Ok(Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Interval(lo, lo + d.len() as i32 - 1), values: v })));
         }
     }
@@ -2107,10 +2110,15 @@ impl FcnFn for UnnormFcn {
     }
 }
 
+/// The empty function (a FcnRcdValue with an empty domain; prints as `<<>>`).
+pub fn empty_fcn() -> Value {
+    Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Values(vec![]), values: vec![] }))
+}
+
 /// Function over an interval domain.
 pub fn make_interval_fcn(lo: i32, values: Vec<Value>) -> Value {
-    if values.is_empty() || lo == 1 {
-        return Value::Tuple(Arc::new(values));
+    if values.is_empty() {
+        return empty_fcn();
     }
     let hi = lo + values.len() as i32 - 1;
     Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Interval(lo, hi), values }))
@@ -2119,7 +2127,7 @@ pub fn make_interval_fcn(lo: i32, values: Vec<Value>) -> Value {
 /// Function over a normalized domain set.
 pub fn make_fcn_sorted_domain(domain: Arc<Vec<Value>>, values: Vec<Value>) -> Value {
     if domain.is_empty() {
-        return Value::Tuple(Arc::new(vec![]));
+        return empty_fcn();
     }
     if let Value::Int(lo) = domain[0] {
         if domain.iter().enumerate().all(|(i, x)| x.as_int() == Some(lo + i as i32)) {

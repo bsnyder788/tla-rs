@@ -1,0 +1,1064 @@
+//! Random simulation (port of `tlc2.tool.Simulator` and `SimulationWorker`).
+//!
+//! Workers run sequentially (Java runs them as threads); each one derives its
+//! random choices from its own `RandomGenerator` seeded with `rng.nextLong()`
+//! of the main generator, exactly like Java, so a single-worker run with a
+//! given `-seed` reproduces Java's behaviors.
+
+use crate::checker::{error_text, eval_alias, location, print_shown, Action, Model, Shown};
+use crate::compile::Spec;
+use crate::ec;
+use crate::enumerate::{init_states, next_states};
+use crate::eval::{runtime, Ctx, Env, StateView};
+use crate::ir::{IrKind, IrRef};
+use crate::jrandom::RandomGenerator;
+use crate::livecheck1::{self, Live1Result, TracePrinter, TraceState};
+use crate::liveness::LiveCheck;
+use crate::mp;
+use crate::value::{intern, EvalError, VResult, Value};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+
+/// Simulation parameters (`TLC` command line).
+#[derive(Clone, Debug)]
+pub struct SimConfig {
+    /// `-depth` (-1: unbounded).
+    pub depth: i32,
+    /// `num=` (traces per worker).
+    pub num: i64,
+    /// `file=`.
+    pub file: Option<String>,
+    pub seed: i64,
+    pub aril: i64,
+    pub workers: usize,
+    pub check_deadlock: bool,
+    /// `-generate` (Tool.isProbabilistic).
+    pub generate: bool,
+}
+
+// ------------------------------------------------------------ TLCGet hook
+
+struct Shared {
+    depth: i32,
+    traces_cfg: i32,
+    deadlock: bool,
+    seed: i64,
+    aril: i64,
+    workers: i32,
+    generate: bool,
+    start: std::time::Instant,
+    in_worker: bool,
+    worker_id: i32,
+    /// `getTraceCnt()` of the running worker.
+    trace_cnt: i64,
+    gen_traces: i64,
+    gen_states: i64,
+    welford: i64,
+    /// Action names of the behavior leading to the state `TLCGet("stats")` is
+    /// evaluated in.
+    behavior: Vec<String>,
+    /// `s0.getAction()` for `TLCGet("action")`.
+    action: Option<Value>,
+    /// The behavior up to s0 (states and indices into `action_recs`) for
+    /// `TLCExt!Trace`.
+    trace: Vec<(Arc<Vec<Value>>, usize)>,
+    action_recs: Vec<Value>,
+    vars: Vec<crate::value::IStr>,
+}
+
+/// `TLCExt!Trace` in simulation mode (`Simulator.getTrace(s0)`): the current
+/// behavior without finite stuttering; each state as a record with its
+/// `_action`. None if not simulating.
+pub fn sim_trace(ctx: &Ctx) -> Option<VResult<Value>> {
+    let g = SHARED.lock().unwrap();
+    let s = g.as_ref()?;
+    let s0: Vec<Value> = match &ctx.s0 {
+        StateView::Full(x) => x.to_vec(),
+        StateView::Partial(x) => {
+            let unassigned: Vec<String> =
+                x.iter().enumerate().filter(|(_, v)| v.is_none()).map(|(i, _)| s.vars[i].to_string()).collect();
+            if !unassigned.is_empty() {
+                return Some(Err(EvalError::new(format!(
+                    "In evaluating TLCExt!Trace, the state is not completely specified yet (variable{} {} undefined).",
+                    if unassigned.len() > 1 { "s" } else { "" },
+                    unassigned.join(", ")
+                ))));
+            }
+            x.iter().map(|v| v.clone().unwrap()).collect()
+        }
+        StateView::None => vec![],
+    };
+    let mk = |st: &[Value], a: usize| -> Value {
+        let mut f = vec![(intern("_action"), s.action_recs[a].clone())];
+        for (n, v) in s.vars.iter().zip(st.iter()) {
+            f.push((*n, v.clone()));
+        }
+        Value::record(f)
+    };
+    if s.trace.is_empty() {
+        return Some(Ok(Value::tuple(vec![mk(&s0, 0)])));
+    }
+    let mut out: Vec<Value> = vec![];
+    for (i, (st, a)) in s.trace.iter().enumerate() {
+        if i > 0 && states_equal(&s.trace[i - 1].0, st) {
+            continue;
+        }
+        out.push(mk(st, *a));
+    }
+    Some(Ok(Value::tuple(out)))
+}
+
+static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+
+fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
+    SHARED.lock().unwrap().as_mut().map(f)
+}
+
+fn int(n: i64) -> Value {
+    Value::Int(n.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+}
+
+fn rec(fields: Vec<(&str, Value)>) -> Value {
+    Value::record(fields.into_iter().map(|(n, v)| (intern(n), v)).collect())
+}
+
+fn sim_tlcget(key: &str) -> Option<VResult<Value>> {
+    let g = SHARED.lock().unwrap();
+    let s = g.as_ref()?;
+    Some(match key {
+        "diameter" => Ok(if s.in_worker { int(s.trace_cnt) } else { Value::Int(0) }),
+        // mainChecker is null: Java's NPE surfaces through MethodValue.
+        "generated" | "distinct" | "queue" => {
+            let mut e = EvalError::code(ec::TLC_MODULE_TLCGET_UNDEFINED, vec![key.to_string()]);
+            e.eval_exception = false;
+            Err(e)
+        }
+        "action" => Ok(s.action.clone().unwrap_or_else(|| {
+            let spec_less = rec(vec![
+                ("beginLine", Value::Int(0)),
+                ("beginColumn", Value::Int(0)),
+                ("endLine", Value::Int(0)),
+                ("endColumn", Value::Int(0)),
+                ("module", Value::str("null")),
+            ]);
+            rec(vec![("name", Value::str("UnnamedAction")), ("location", spec_less)])
+        })),
+        "config" => Ok(rec(vec![
+            ("mode", Value::str(if s.generate { "generate" } else { "simulate" })),
+            ("depth", Value::Int(s.depth)),
+            ("traces", Value::Int(s.traces_cfg)),
+            ("deadlock", Value::Bool(s.deadlock)),
+            ("seed", Value::str(&s.seed.to_string())),
+            ("aril", Value::str(&s.aril.to_string())),
+            ("worker", Value::Int(s.workers)),
+            ("install", Value::str("")),
+            ("sched", Value::str("random")),
+        ])),
+        "stats" => {
+            let mut counts: Vec<(String, i64)> = vec![];
+            for n in &s.behavior {
+                match counts.iter_mut().find(|(k, _)| k == n) {
+                    Some(e) => e.1 += 1,
+                    None => counts.push((n.clone(), 1)),
+                }
+            }
+            let actions = Value::record(counts.into_iter().map(|(n, c)| (intern(&n), int(c))).collect());
+            let mean = s.welford & 0xFFFF_FFFF;
+            let m2 = ((s.welford as u64) >> 32) as i64;
+            Ok(rec(vec![
+                ("traces", int(s.gen_traces)),
+                ("duration", int(s.start.elapsed().as_secs() as i64)),
+                ("generated", int(s.gen_states)),
+                ("behavior", rec(vec![("actions", actions), ("id", int(s.gen_traces))])),
+                ("worker", Value::Int(if s.in_worker { s.worker_id } else { 0 })),
+                ("distinct", Value::Int(-1)),
+                ("distinctvalues", Value::Int(-1)),
+                ("retries", Value::Int(-1)),
+                ("actions", rec(vec![])),
+                ("levelmean", int(mean)),
+                ("levelvariance", int(java_round(m2 as f64 / (s.gen_traces as f64 + 1.0)))),
+            ]))
+        }
+        _ => return None,
+    })
+}
+
+struct HookGuard;
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        *crate::modules::TLCGET_HOOK.write().unwrap() = None;
+        *SHARED.lock().unwrap() = None;
+    }
+}
+
+fn java_round(x: f64) -> i64 {
+    (x + 0.5).floor() as i64
+}
+
+// ------------------------------------------------------------ states
+
+/// A state of the behavior being generated (`TLCStateMutExt` with its
+/// predecessor link flattened into the path vector).
+#[derive(Clone)]
+struct Node {
+    state: Arc<Vec<Value>>,
+    level: i32,
+    /// Index into `Model.actions`; None for initial states.
+    action: Option<usize>,
+}
+
+pub(crate) struct Sim<'m> {
+    m: &'m Model,
+    spec: Arc<Spec>,
+    init_info: (Option<String>, String, IrRef),
+    /// `TLCGet("action")` records: initial predicate, then the subactions.
+    action_recs: Vec<Value>,
+}
+
+/// Name and location of the action attached to initial states
+/// (`Tool.getInitStates`: the last init conjunct).
+fn init_action_info(spec: &Spec, init: &IrRef) -> (Option<String>, String, IrRef) {
+    let mut ir = init.clone();
+    if let IrKind::And(items) = &init.kind {
+        if let Some(l) = items.last() {
+            ir = l.clone();
+        }
+    }
+    if let IrKind::Closed(i, _) = &ir.kind {
+        ir = i.clone();
+    }
+    if let IrKind::Call(id, _) = &ir.kind {
+        let op = &spec.ops[*id];
+        if let Some(b) = &op.body {
+            return (Some(op.name.clone()), location(spec, b), b.clone());
+        }
+    }
+    (None, location(spec, &ir), ir)
+}
+
+/// `RecordValue(Action)`: [name |-> .., location |-> [beginLine |-> .., ...]].
+fn action_record(spec: &Spec, name: Option<&str>, ir: Option<&IrRef>) -> Value {
+    let loc = match ir {
+        Some(ir) => {
+            let sp = ir.span;
+            let i = |n: u32| Value::Int(n as i32);
+            rec(vec![
+                ("beginLine", i(sp.line)),
+                ("beginColumn", i(sp.col)),
+                ("endLine", i(sp.end_line)),
+                ("endColumn", i(sp.end_col.saturating_sub(1))),
+                ("module", Value::str(spec.module_names.get(ir.module as usize).map(|s| s.as_str()).unwrap_or("?"))),
+            ])
+        }
+        None => rec(vec![
+            ("beginLine", Value::Int(0)),
+            ("beginColumn", Value::Int(0)),
+            ("endLine", Value::Int(0)),
+            ("endColumn", Value::Int(0)),
+            ("module", Value::str("null")),
+        ]),
+    };
+    rec(vec![("name", Value::str(name.unwrap_or("UnnamedAction"))), ("location", loc)])
+}
+
+impl<'m> Sim<'m> {
+    pub(crate) fn new(m: &'m Model) -> Self {
+        let spec = m.spec.clone();
+        let init_info = init_action_info(&spec, &m.init);
+        let mut action_recs = vec![action_record(&spec, init_info.0.as_deref(), Some(&init_info.2))];
+        for a in &m.actions {
+            action_recs.push(action_record(&spec, a.name.as_deref(), Some(&a.ir)));
+        }
+        Sim { m, spec, init_info, action_recs }
+    }
+
+    /// Make `node`'s action the one `TLCGet("action")` reports.
+    fn set_action(&self, n: &Node) {
+        let v = self.action_recs[n.action.map(|a| a + 1).unwrap_or(0)].clone();
+        with_shared(|s| s.action = Some(v));
+    }
+
+    fn fingerprint(&self, s: &[Value]) -> VResult<u64> {
+        crate::checker::state_fingerprint(&self.spec, &self.m.fp, s)
+    }
+
+    fn holds(&self, ir: &IrRef, env: &Env, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
+        let ctx = Ctx::new(&self.spec, StateView::Full(s0), s1.map(StateView::Full).unwrap_or(StateView::None));
+        crate::eval::eval_bool(&ctx, ir, env)
+    }
+
+    /// `TLCStateInfo.info` of a trace state.
+    fn info(&self, n: &Node) -> String {
+        match n.action {
+            None => match &self.init_info.0 {
+                Some(name) => format!("<{} {}>", name, self.init_info.1),
+                None => format!("<Initial predicate {}>", self.init_info.1),
+            },
+            Some(a) => self.m.actions[a].location(&self.spec),
+        }
+    }
+
+    fn action_name(&self, n: &Node) -> String {
+        match n.action {
+            None => self.init_info.0.clone().unwrap_or_else(|| "UnnamedAction".into()),
+            Some(a) => self.m.actions[a].name.clone().unwrap_or_else(|| "UnnamedAction".into()),
+        }
+    }
+
+    /// `Tool.evalAlias(current, successor)`.
+    fn shown(&self, s: &Arc<Vec<Value>>, level: i32, succ: Option<&[Value]>) -> Shown {
+        if crate::checker::features().alias.is_none() {
+            return Shown::plain(s.clone());
+        }
+        eval_alias(&self.spec, s, succ.unwrap_or(&s[..]), level.max(0) as usize)
+    }
+
+    /// Print `nodes` as an error trace (TLC_STATE_PRINT2 per state); the
+    /// successor handed to ALIAS is `succ(i)`.
+    fn print_nodes(&self, nodes: &[&Node], succ: &dyn Fn(usize) -> Option<usize>) {
+        let mut last: Option<Shown> = None;
+        for (i, n) in nodes.iter().enumerate() {
+            let su = succ(i).map(|k| nodes[k].state.clone());
+            self.set_action(n);
+            // Trace in the ALIAS: the behavior up to the printed state.
+            let prefix: Vec<(Arc<Vec<Value>>, usize)> =
+                nodes[..=i].iter().map(|x| (x.state.clone(), x.action.map(|a| a + 1).unwrap_or(0))).collect();
+            with_shared(|s| s.trace = prefix);
+            let sh = self.shown(&n.state, n.level, su.as_deref().map(|v| &v[..]));
+            print_shown(&self.spec, i + 1, &self.info(n), &sh, last.as_ref());
+            last = Some(sh);
+        }
+    }
+}
+
+/// `SimulationWorker.getTrace`: drop finite stuttering steps and renumber.
+fn compress(path: &[Node]) -> Vec<Node> {
+    let mut out: Vec<Node> = vec![];
+    for (i, n) in path.iter().enumerate() {
+        if i > 0 && states_equal(&path[i - 1].state, &n.state) {
+            continue;
+        }
+        let mut c = n.clone();
+        c.level = out.len() as i32 + 1;
+        out.push(c);
+    }
+    out
+}
+
+fn states_equal(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.equals(y).unwrap_or(false))
+}
+
+enum ErrKind {
+    /// MP.printError(code, params) followed by the behavior.
+    Normal(i32, Vec<String>),
+    /// Liveness counterexample (already printed).
+    Live,
+    /// Evaluation error (TLCRuntimeException).
+    Runtime(EvalError),
+}
+
+struct SimErr {
+    kind: ErrKind,
+    trace: Vec<Node>,
+}
+
+impl SimErr {
+    fn code(&self) -> i32 {
+        match &self.kind {
+            ErrKind::Normal(c, _) => *c,
+            ErrKind::Live => ec::TLC_TEMPORAL_PROPERTY_VIOLATED,
+            ErrKind::Runtime(e) if e.eval_exception => ec::GENERAL,
+            ErrKind::Runtime(e) => e.code.unwrap_or(ec::GENERAL),
+        }
+    }
+}
+
+enum TraceOutcome {
+    Done,
+    Stopped,
+    Error(SimErr),
+}
+
+struct LivePrinter<'a, 'm> {
+    sim: &'a Sim<'m>,
+    trace: &'a [Node],
+}
+
+impl<'a, 'm> TracePrinter for LivePrinter<'a, 'm> {
+    fn print_states(&self, idxs: &[usize]) {
+        let nodes: Vec<&Node> = idxs.iter().map(|&i| &self.trace[i]).collect();
+        // LiveCheck1 hands the *previous* printed state to evalAlias.
+        self.sim.print_nodes(&nodes, &|i| if i == 0 { None } else { Some(i - 1) });
+    }
+    fn info(&self, idx: usize) -> String {
+        self.sim.info(&self.trace[idx])
+    }
+}
+
+struct Worker<'a, 'm> {
+    sim: &'a Sim<'m>,
+    id: usize,
+    rng: RandomGenerator,
+    cfg: &'a SimConfig,
+    max_depth: i32,
+    live: Option<&'a LiveCheck>,
+    trace_cnt: i64,
+    progress: &'a mut Progress,
+    /// After an error: when the main thread would have interrupted the worker.
+    drain_deadline: Option<std::time::Instant>,
+}
+
+struct Progress {
+    last: std::time::Instant,
+}
+
+fn progress_message() {
+    let (gs, gt, w) = with_shared(|s| (s.gen_states, s.gen_traces, s.welford)).unwrap_or((0, 0, 0));
+    let mean = w & 0xFFFF_FFFF;
+    let m2 = ((w as u64) >> 32) as i64;
+    let var = m2 as f64 / (gt as f64 + 1.0);
+    mp::print_message(
+        ec::TLC_PROGRESS_SIMU,
+        &[gs.to_string(), gt.to_string(), mean.to_string(), java_round(var).to_string(), java_round(var.sqrt()).to_string()],
+    );
+}
+
+fn exit_requested() -> bool {
+    crate::modules::EXIT_REQUESTED.load(Relaxed)
+}
+
+impl<'a, 'm> Worker<'a, 'm> {
+    fn random_index(&mut self, len: usize) -> usize {
+        (self.rng.next_double() * len as f64).floor() as usize
+    }
+
+    /// `SimulationWorker.addElement` for one successor `t` of `cur`.
+    fn add_element(
+        &self,
+        path: &[Node],
+        st: &[Option<Value>],
+        ai: usize,
+        next: &mut Vec<Node>,
+    ) -> Result<(), SimErr> {
+        let sim = self.sim;
+        let cur = path.last().unwrap();
+        let tlevel = cur.level + 1;
+        let trace_with = |t: Node| {
+            let mut p = path.to_vec();
+            p.push(t);
+            compress(&p)
+        };
+        let t: Vec<Value> = match st.iter().cloned().collect::<Option<Vec<Value>>>() {
+            Some(t) => t,
+            None => {
+                let missing: Vec<String> = st
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.is_none())
+                    .map(|(i, _)| sim.spec.vars[i].to_string())
+                    .collect();
+                let plural = if missing.len() > 1 { "s are" } else { " is" };
+                let params = if sim.m.actions.len() == 1 {
+                    vec![plural.to_string(), missing.join(", ")]
+                } else {
+                    vec![
+                        sim.m.actions[ai].name.clone().unwrap_or_else(|| "UnnamedAction".into()),
+                        plural.to_string(),
+                        missing.join(", "),
+                    ]
+                };
+                return Err(SimErr {
+                    kind: ErrKind::Normal(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, params),
+                    trace: path.to_vec(),
+                });
+            }
+        };
+        let t = Arc::new(t);
+        let tnode = Node { state: t.clone(), level: tlevel, action: Some(ai) };
+        with_shared(|s| s.gen_states += 1);
+        // Invariants (evaluated in t: TLCGet("level") is t's level).
+        let tname = sim.action_name(&tnode);
+        sim.set_action(&tnode);
+        let push = || {
+            let tn = tname.clone();
+            let st = t.clone();
+            with_shared(|s| {
+                s.behavior.push(tn);
+                s.trace.push((st, ai + 1));
+            });
+        };
+        let pop = || {
+            with_shared(|s| {
+                s.behavior.pop();
+                s.trace.pop();
+            });
+        };
+        push();
+        runtime().level.store(tlevel as i64, Relaxed);
+        for (name, inv, ienv) in &sim.m.invariants {
+            match sim.holds(inv, ienv, &t, None) {
+                Ok(true) => {}
+                Ok(false) => {
+                    pop();
+                    return Err(SimErr {
+                        kind: ErrKind::Normal(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, vec![name.clone()]),
+                        trace: trace_with(tnode),
+                    });
+                }
+                Err(e) => {
+                    pop();
+                    return Err(SimErr {
+                        kind: ErrKind::Normal(ec::TLC_INVARIANT_EVALUATION_FAILED, vec![name.clone(), error_text(&e)]),
+                        trace: trace_with(tnode),
+                    });
+                }
+            }
+        }
+        pop();
+        sim.set_action(cur);
+        runtime().level.store(cur.level as i64, Relaxed);
+        for (name, act, aenv) in &sim.m.implied_actions {
+            match sim.holds(act, aenv, &cur.state, Some(&t)) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(SimErr {
+                        kind: ErrKind::Normal(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, vec![name.clone()]),
+                        trace: trace_with(tnode),
+                    });
+                }
+                Err(e) => {
+                    return Err(SimErr {
+                        kind: ErrKind::Normal(
+                            ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
+                            vec![name.clone(), error_text(&e)],
+                        ),
+                        trace: trace_with(tnode),
+                    });
+                }
+            }
+        }
+        let rt = |e: EvalError| SimErr { kind: ErrKind::Runtime(e), trace: compress(path) };
+        runtime().level.store(tlevel as i64, Relaxed);
+        sim.set_action(&tnode);
+        push();
+        for c in &sim.m.constraints {
+            let r = sim.holds(c, &Env::empty(), &t, None);
+            if !matches!(r, Ok(true)) {
+                pop();
+                runtime().level.store(cur.level as i64, Relaxed);
+                if !r.map_err(rt)? {
+                    return Ok(());
+                }
+            }
+        }
+        // _POSSIBLE state-level predicates are tracked as (always TRUE) constraints.
+        let r = crate::checker::track_possible(&sim.spec, &t, None, false);
+        pop();
+        r.map_err(rt)?;
+        runtime().level.store(cur.level as i64, Relaxed);
+        sim.set_action(cur);
+        for c in &sim.m.action_constraints {
+            if !sim.holds(c, &Env::empty(), &cur.state, Some(&t)).map_err(rt)? {
+                return Ok(());
+            }
+        }
+        crate::checker::track_possible(&sim.spec, &cur.state, Some(&t), true).map_err(rt)?;
+        next.push(tnode);
+        Ok(())
+    }
+
+    fn set_current(&self, path: &[Node]) {
+        let cur = path.last().unwrap();
+        runtime().level.store(cur.level as i64, Relaxed);
+        let name = self.sim.action_name(cur);
+        let st = cur.state.clone();
+        let a = cur.action.map(|a| a + 1).unwrap_or(0);
+        let fresh = path.len() == 1;
+        with_shared(|s| {
+            if fresh {
+                s.behavior.clear();
+                s.trace.clear();
+            } else {
+                s.behavior.push(name);
+            }
+            s.trace.push((st, a));
+        });
+        self.sim.set_action(cur);
+    }
+
+    /// `SimulationWorker.simulateRandomTrace`.
+    fn simulate_random_trace(&mut self, inits: &[Arc<Vec<Value>>]) -> TraceOutcome {
+        let sim = self.sim;
+        let i = self.random_index(inits.len());
+        let mut path: Vec<Node> = vec![Node { state: inits[i].clone(), level: 1, action: None }];
+        self.set_current(&path);
+        let all = sim.m.actions.len();
+        let mut steps = 0i64;
+        while steps < self.max_depth as i64 {
+            steps += 1;
+            if exit_requested() || self.drain_deadline.map(|d| std::time::Instant::now() > d).unwrap_or(false) {
+                return TraceOutcome::Stopped;
+            }
+            if self.progress.last.elapsed().as_secs() >= 60 {
+                progress_message();
+                self.progress.last = std::time::Instant::now();
+            }
+            let mut next: Vec<Node> = vec![];
+            let mut index = self.random_index(all);
+            let p = self.rng.next_prime() as usize;
+            for _ in 0..all {
+                let a: &Action = &sim.m.actions[index];
+                let cur = path.last().unwrap().state.clone();
+                let mut err: Option<SimErr> = None;
+                let r = {
+                    let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                        match self.add_element(&path, st, index, &mut next) {
+                            Ok(()) => Ok(true),
+                            Err(e) => {
+                                err = Some(e);
+                                Ok(false)
+                            }
+                        }
+                    };
+                    runtime().level.store(path.last().unwrap().level as i64, Relaxed);
+                    sim.set_action(path.last().unwrap());
+                    next_states(&sim.spec, &a.ir, &a.env, &cur, &mut sink)
+                };
+                if let Some(e) = err {
+                    return TraceOutcome::Error(e);
+                }
+                if let Err(e) = r {
+                    return TraceOutcome::Error(SimErr { kind: ErrKind::Runtime(e), trace: compress(&path) });
+                }
+                if !next.is_empty() {
+                    break;
+                }
+                index = (index + p) % all;
+            }
+            if next.is_empty() {
+                if self.cfg.check_deadlock {
+                    return TraceOutcome::Error(SimErr {
+                        kind: ErrKind::Normal(ec::TLC_DEADLOCK_REACHED, vec![]),
+                        trace: compress(&path),
+                    });
+                }
+                break;
+            }
+            let k = self.random_index(next.len());
+            let s1 = next.swap_remove(k);
+            path.push(s1);
+            self.set_current(&path);
+        }
+        if exit_requested() {
+            return TraceOutcome::Stopped;
+        }
+        if let Some(lc) = self.live {
+            let trace = compress(&path);
+            if trace.last().map(|n| std::ptr::eq(&*n.state, &*path.last().unwrap().state)).unwrap_or(false) {
+                // getTrace re-levels the states it keeps (incl. the current one).
+                path.last_mut().unwrap().level = trace.len() as i32;
+            }
+            let mut ts = vec![];
+            for n in &trace {
+                match sim.fingerprint(&n.state) {
+                    Ok(fp) => ts.push(TraceState { state: n.state.clone(), fp }),
+                    Err(e) => return TraceOutcome::Error(SimErr { kind: ErrKind::Runtime(e), trace }),
+                }
+            }
+            let printer = LivePrinter { sim, trace: &trace };
+            match livecheck1::check_trace(lc, &ts, &printer) {
+                Ok(Live1Result::Ok) => {}
+                Ok(Live1Result::Violated) => return TraceOutcome::Error(SimErr { kind: ErrKind::Live, trace }),
+                Err(e) => return TraceOutcome::Error(SimErr { kind: ErrKind::Runtime(e), trace }),
+            }
+        }
+        // collectPostTrace: Welford's online algorithm.
+        let tl = (self.max_depth as i64).min(path.last().unwrap().level as i64);
+        with_shared(|s| {
+            let acc = s.welford;
+            let mut mean = (acc & 0xFFFF_FFFF) as i32;
+            let mut m2 = ((acc as u64) >> 32) as i64;
+            let delta = tl - mean as i64;
+            mean = (mean as i64 + delta / s.gen_traces.max(1)) as i32;
+            m2 = m2.wrapping_add(delta.wrapping_mul(tl - mean as i64));
+            s.welford = (m2 << 32) | (mean as i64 & 0xFFFF_FFFF);
+        });
+        if let Some(f) = &self.cfg.file {
+            self.write_trace_file(f, &path);
+        }
+        TraceOutcome::Done
+    }
+
+    fn write_trace_file(&self, base: &str, path: &[Node]) {
+        let name = format!("{}_{}_{}", base, self.id, self.trace_cnt);
+        let trace = compress(path);
+        let mut out = format!("---------------- MODULE {} -----------------\n", name);
+        for (i, n) in trace.iter().enumerate() {
+            let loc = match n.action {
+                None => match &self.sim.init_info.0 {
+                    Some(nm) => format!("<{} {}>", nm, self.sim.init_info.1),
+                    None => format!("<Action {}>", self.sim.init_info.1),
+                },
+                Some(a) => self.sim.m.actions[a].location(&self.sim.spec),
+            };
+            out.push_str(&format!("\\* {}\n", loc));
+            out.push_str(&format!("STATE_{} == \n", i + 1));
+            out.push_str(&crate::checker::state_to_string(&self.sim.spec, &n.state));
+            out.push_str("\n\n");
+        }
+        out.push_str("=================================================\n");
+        let _ = std::fs::write(&name, out);
+    }
+
+    /// `SimulationWorker.run`: returns the first error (if any).
+    fn run(&mut self, inits: &[Arc<Vec<Value>>]) -> Option<SimErr> {
+        let mut first: Option<SimErr> = None;
+        let mut deadline: Option<std::time::Instant> = None;
+        loop {
+            let tc = self.trace_cnt;
+            with_shared(|s| {
+                s.gen_traces += 1;
+                s.in_worker = true;
+                s.worker_id = self.id as i32;
+                s.trace_cnt = tc + 1;
+            });
+            runtime().diameter.store(tc + 1, Relaxed);
+            let r = self.simulate_random_trace(inits);
+            self.trace_cnt += 1;
+            match r {
+                TraceOutcome::Error(e) if first.is_none() => {
+                    // Java's worker keeps generating behaviors (until the main
+                    // thread, busy printing the error, interrupts it). For a
+                    // bounded number of traces it typically finishes them.
+                    // Exceptions (liveness, evaluation errors) end the worker.
+                    if !matches!(e.kind, ErrKind::Normal(..)) || self.cfg.num == i64::MAX || self.trace_cnt >= self.cfg.num {
+                        return Some(e);
+                    }
+                    first = Some(e);
+                    self.live = None;
+                    deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(50));
+                    self.drain_deadline = deadline;
+                }
+                TraceOutcome::Error(_) | TraceOutcome::Done => {}
+                TraceOutcome::Stopped => return first,
+            }
+            if self.trace_cnt >= self.cfg.num || deadline.map(|d| std::time::Instant::now() > d).unwrap_or(false) {
+                return first;
+            }
+        }
+    }
+}
+
+/// Startup banner (`TLC_MODE_SIMU`).
+pub fn print_banner(seed: i64, workers: usize) {
+    let p = runtime_params();
+    mp::print_message(
+        ec::TLC_MODE_SIMU,
+        &[
+            seed.to_string(),
+            workers.to_string(),
+            if workers == 1 { String::new() } else { "s".into() },
+            p.cores,
+            p.os_name,
+            p.os_version,
+            p.os_arch,
+            "Rust".into(),
+            "".into(),
+            "64bit".into(),
+            "0".into(),
+            "0".into(),
+            std::process::id().to_string(),
+            "Random".into(),
+        ],
+    );
+}
+
+pub(crate) struct RuntimeParams {
+    pub cores: String,
+    pub os_name: String,
+    pub os_version: String,
+    pub os_arch: String,
+}
+
+pub(crate) fn runtime_params() -> RuntimeParams {
+    RuntimeParams {
+        cores: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).to_string(),
+        os_name: match std::env::consts::OS {
+            "macos" => "Mac OS X".into(),
+            "linux" => "Linux".into(),
+            o => o.to_string(),
+        },
+        os_version: String::new(),
+        os_arch: std::env::consts::ARCH.to_string(),
+    }
+}
+
+/// `Tool.checkPostCondition`: returns the error code (NO_ERROR = 0).
+fn check_post_conditions(spec: &Arc<Spec>) -> i32 {
+    runtime().level.store(0, Relaxed);
+    crate::checker::check_post_conditions(spec).unwrap_or(0)
+}
+
+fn print_eval_error(e: &EvalError) -> i32 {
+    match e.code {
+        Some(c) => mp::print_error(c, &e.params),
+        None => mp::print_error(ec::GENERAL, &[e.msg.clone()]),
+    }
+}
+
+/// `Simulator.simulate` (after the constructor). `rng` is the main generator
+/// (already seeded with seed/aril). Returns the EC error code (0 = success).
+pub fn simulate(
+    m: &Model,
+    live: Option<&LiveCheck>,
+    cfg: &SimConfig,
+    mut rng: RandomGenerator,
+) -> i32 {
+    let sim = Sim::new(m);
+
+    let spec = sim.spec.clone();
+    let workers = cfg.workers.max(1);
+    let seeds: Vec<i64> = (0..workers).map(|_| rng.next_long()).collect();
+    let max_depth = if cfg.depth < 0 { i32::MAX } else { cfg.depth };
+    *SHARED.lock().unwrap() = Some(Shared {
+        depth: if max_depth == i32::MAX { -1 } else { max_depth },
+        traces_cfg: (workers as i64).wrapping_mul(cfg.num) as i32,
+        deadlock: cfg.check_deadlock,
+        seed: cfg.seed,
+        aril: 0,
+        workers: workers as i32,
+        generate: cfg.generate,
+        start: std::time::Instant::now(),
+        in_worker: false,
+        worker_id: 0,
+        trace_cnt: 0,
+        gen_traces: 0,
+        gen_states: 0,
+        welford: 0,
+        behavior: vec![],
+        action: None,
+        trace: vec![],
+        action_recs: sim.action_recs.clone(),
+        vars: spec.vars.clone(),
+    });
+    *crate::modules::TLCGET_HOOK.write().unwrap() = Some(sim_tlcget);
+    let _guard = HookGuard;
+    runtime().diameter.store(0, Relaxed);
+    let summary = |aril: i64| {
+        let (gs, gt) = with_shared(|s| (s.gen_states, s.gen_traces)).unwrap_or((0, 0));
+        if mp::is_tool() {
+            mp::print_message(ec::TLC_PROGRESS_SIMU, &[gs.to_string(), gt.to_string()]);
+        }
+        mp::print_message(ec::TLC_STATS_SIMU, &[gs.to_string(), cfg.seed.to_string(), aril.to_string()]);
+    };
+
+    // tool.checkAssumptions()
+    runtime().level.store(0, Relaxed);
+    if let Some(code) = crate::driver::check_assumptions(&spec) {
+        return code;
+    }
+
+    // Initial states.
+    let mut raw: Vec<Vec<Option<Value>>> = vec![];
+    {
+        let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+            raw.push(st.to_vec());
+            Ok(true)
+        };
+        crate::modules::set_current_state_fp(None);
+        runtime().level.store(0, Relaxed);
+        if let Err(e) = init_states(&spec, &m.init, &mut sink) {
+            let code = print_eval_error(&e);
+            summary(0);
+            return code;
+        }
+    }
+    with_shared(|s| s.gen_states += raw.len() as i64);
+    mp::print_message(ec::TLC_COMPUTING_INIT_PROGRESS, &[raw.len().to_string()]);
+    let mut inits: Vec<Arc<Vec<Value>>> = vec![];
+    for st in &raw {
+        let s = match st.iter().cloned().collect::<Option<Vec<Value>>>() {
+            Some(s) => s,
+            None => {
+                let text: String = spec
+                    .vars
+                    .iter()
+                    .zip(st.iter())
+                    .map(|(v, x)| {
+                        format!("/\\ {} = {}\n", v, x.as_ref().map(crate::pretty::ppr).unwrap_or_else(|| "null".into()))
+                    })
+                    .collect();
+                return mp::print_error(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_INITIAL, &[text]);
+            }
+        };
+        runtime().level.store(1, Relaxed);
+        sim.set_action(&Node { state: Arc::new(vec![]), level: 1, action: None });
+        for (name, inv, ienv) in &m.invariants {
+            match sim.holds(inv, ienv, &s, None) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let s = Arc::new(s);
+                    let text = crate::checker::shown_to_string(&spec, &sim.shown(&s, 1, None), None);
+                    let err = mp::print_error(ec::TLC_INVARIANT_VIOLATED_INITIAL, &[name.clone(), text]);
+                    crate::checker::post_conditions_on_error(&spec);
+                    return err;
+                }
+                Err(e) => {
+                    let code = mp::print_error(
+                        ec::TLC_INITIAL_STATE,
+                        &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
+                    );
+                    summary(0);
+                    return code;
+                }
+            }
+        }
+        let mut in_model = true;
+        for c in &m.constraints {
+            match sim.holds(c, &Env::empty(), &s, None) {
+                Ok(true) => {}
+                Ok(false) => {
+                    in_model = false;
+                    break;
+                }
+                Err(e) => {
+                    let code = mp::print_error(
+                        ec::TLC_INITIAL_STATE,
+                        &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
+                    );
+                    summary(0);
+                    return code;
+                }
+            }
+        }
+        if in_model {
+            if let Err(e) = crate::checker::track_possible(&spec, &s, None, false) {
+                let code = mp::print_error(
+                    ec::TLC_INITIAL_STATE,
+                    &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
+                );
+                summary(0);
+                return code;
+            }
+            inits.push(Arc::new(s));
+        }
+    }
+    if raw.is_empty() {
+        return mp::print_error(ec::TLC_NO_STATES_SATISFYING_INIT, &[]);
+    }
+    if inits.is_empty() {
+        return mp::print_error(ec::TLC_NO_STATES_SATISFYING_INIT_AND_CONSTRAINT, &[]);
+    }
+    mp::print_message(ec::TLC_INIT_GENERATED1, &[inits.len().to_string(), String::new()]);
+
+    let aril = rng.aril;
+    let mut progress = Progress { last: std::time::Instant::now() };
+    let mut result: Option<SimErr> = None;
+    for (id, &seed) in seeds.iter().enumerate() {
+        // Each worker thread has its own RandomEnumerableValues RNG (Random(seed)).
+        crate::modules::reset_random();
+        crate::modules::set_current_state_fp(None);
+        let mut w = Worker {
+            sim: &sim,
+            id,
+            rng: RandomGenerator::new(seed),
+            cfg,
+            max_depth,
+            live,
+            trace_cnt: 0,
+            progress: &mut progress,
+            drain_deadline: None,
+        };
+        if let Some(e) = w.run(&inits) {
+            result = Some(e);
+            break;
+        }
+        if exit_requested() {
+            break;
+        }
+    }
+    with_shared(|s| s.in_worker = false);
+
+    let mut error_code = 0;
+    if let Some(err) = &result {
+        error_code = err.code();
+        match &err.kind {
+            ErrKind::Live => summary(aril),
+            ErrKind::Runtime(e) if e.eval_exception => {
+                // Not a TLCRuntimeException: MP.ECGeneralMsg("", e).
+                mp::print_error(
+                    ec::GENERAL,
+                    &[mp::ec_general_msg("", "tlc2.tool.EvalException", Some(&error_text(e)))],
+                );
+                print_behavior(&sim, &err.trace, max_depth);
+                summary(aril);
+            }
+            ErrKind::Runtime(e) => {
+                print_eval_error(e);
+                print_behavior(&sim, &err.trace, max_depth);
+            }
+            ErrKind::Normal(code, params) => {
+                mp::print_error(*code, params);
+                print_behavior(&sim, &err.trace, max_depth);
+                summary(aril);
+            }
+        }
+    }
+    let pc = match &result {
+        // checkPostConditionWithCounterExample (TLCExt!CounterExample unsupported).
+        Some(e) if !e.trace.is_empty() => {
+            runtime().level.store(0, Relaxed);
+            crate::checker::post_conditions_on_error(&spec);
+            0
+        }
+        _ => check_post_conditions(&spec),
+    };
+    if ec::error_constant_to_exit_status(pc) > ec::error_constant_to_exit_status(error_code) {
+        error_code = pc;
+    }
+    progress_message();
+    if error_code == 0 {
+        summary(aril);
+    }
+    error_code
+}
+
+/// `Simulator.printBehavior(StateVec)`.
+fn print_behavior(sim: &Sim, trace: &[Node], max_depth: i32) {
+    if trace.is_empty() {
+        return;
+    }
+    if max_depth == i32::MAX {
+        mp::print_message(ec::TLC_ERROR_STATE, &[]);
+        let last = trace.last().unwrap();
+        mp::print_state(ec::TLC_STATE_PRINT1, &[String::new(), crate::checker::state_to_string(&sim.spec, &last.state)]);
+        return;
+    }
+    mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
+    let nodes: Vec<&Node> = trace.iter().collect();
+    let n = nodes.len();
+    sim.print_nodes(&nodes, &|i| Some((i + 1).min(n - 1)));
+}
+
+/// Entry point from the driver (TLC.process, RunMode.SIMULATE): seeds the
+/// main generator like TLC and runs the simulator. Returns the EC code.
+pub fn run(built: &crate::driver::Built, live: Option<&LiveCheck>, opts: &crate::driver::Options, seed: i64) -> i32 {
+    let mut rng = RandomGenerator::new(0);
+    if opts.seed.is_none() {
+        rng.set_seed(seed);
+    } else {
+        rng.set_seed_aril(seed, opts.sim.aril);
+    }
+    let cfg = SimConfig {
+        depth: opts.sim.depth,
+        num: opts.sim.num,
+        file: opts.sim.file.clone(),
+        seed,
+        aril: opts.sim.aril,
+        workers: opts.workers,
+        check_deadlock: built.model.check_deadlock,
+        generate: opts.sim.generate,
+    };
+    simulate(&built.model, live, &cfg, rng)
+}

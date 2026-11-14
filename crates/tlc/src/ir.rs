@@ -77,6 +77,14 @@ pub enum IrKind {
     PrimedVar(usize),
     /// `e'` for a non-variable expression.
     Prime(IrRef),
+    /// `v'` where `v` is a variable of an INSTANCE'd module substituted by an
+    /// expression: (instance variable name, compiled `e'`). Evaluates like the
+    /// prime; in ENABLED, Java binds `v' = e` by the variable's *name*.
+    SubstPrime(String, IrRef),
+    /// Reference to a substituted INSTANCE variable/constant (name, compiled
+    /// substitution). Evaluates like the substitution, except inside ENABLED
+    /// where a primed reference sees name-based bindings (TLCStateFun).
+    SubstRef(String, IrRef),
     /// De Bruijn index into the environment (0 = innermost).
     Local(usize),
     /// Call a user-defined operator.

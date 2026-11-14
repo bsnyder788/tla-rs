@@ -47,12 +47,15 @@ pub struct Gen<'a, 's> {
     /// States generated internally that count towards "states generated"
     /// (intermediate states of `\cdot`).
     pub extra_generated: u64,
+    /// Computing ENABLED (Tool.enabled): substituted instance variables bind
+    /// by name.
+    pub enabled_mode: bool,
 }
 
 impl<'a, 's> Gen<'a, 's> {
     pub fn new(spec: &'a Arc<Spec>, mode: Mode, s0: &'a [Value], sink: &'a mut Sink<'s>) -> Self {
         let n = spec.vars.len();
-        Gen { spec, mode, s0, st: vec![None; n], sink, stopped: false, extra_generated: 0 }
+        Gen { spec, mode, s0, st: vec![None; n], sink, stopped: false, extra_generated: 0, enabled_mode: false }
     }
 
     fn eval_v(&self, ir: &IrRef, env: &Env) -> VResult<Value> {
@@ -87,22 +90,44 @@ impl<'a, 's> Gen<'a, 's> {
         }
     }
 
+    /// The state variable an expression denotes (looking through argument
+    /// thunks, zero-arity definitions and substitutions), for `e'` targets.
+    fn unprimed_var(&self, ir: &IrRef, env: &Env) -> Option<usize> {
+        match &ir.kind {
+            IrKind::Var(i) => Some(*i),
+            IrKind::SubstRef(_, inner) => self.unprimed_var(inner, env),
+            IrKind::Call(id, args) if args.is_empty() => {
+                let b = self.spec.ops[*id].body.as_ref()?;
+                self.unprimed_var(b, &Env::empty())
+            }
+            IrKind::Local(k) => match &env.node(*k).slot {
+                Slot::Thunk(t) => self.unprimed_var(&t.ir, &t.env),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// If `ir` denotes an assignable variable in this mode, return its index.
     /// Looks through operator parameters bound to (lazy) variable references.
     fn target(&self, ir: &IrRef, env: &Env) -> Option<usize> {
         match (&ir.kind, self.mode) {
             (IrKind::Var(i), Mode::Init) => Some(*i),
             (IrKind::PrimedVar(i), Mode::Next) => Some(*i),
-            (IrKind::Prime(inner), Mode::Next) => match &inner.kind {
-                IrKind::Local(k) => match &env.node(*k).slot {
-                    Slot::Thunk(t) => match &t.ir.kind {
-                        IrKind::Var(i) => Some(*i),
-                        _ => None,
-                    },
-                    _ => None,
-                },
+            (IrKind::Prime(inner), Mode::Next) => self.unprimed_var(inner, env),
+            // getPrimedVar looks through `LET y == v' IN y`.
+            (IrKind::Let(defs, body), _) => match &body.kind {
+                IrKind::Local(k) if *k < defs.len() && defs[defs.len() - 1 - *k].arity == 0 => {
+                    let d = &defs[defs.len() - 1 - *k];
+                    let e2 = crate::eval::push_let(env, defs);
+                    self.target(&d.body, &e2)
+                }
                 _ => None,
             },
+            // A substituted instance variable (unprimed in Init).
+            (IrKind::SubstRef(_, inner), _) => self.target(inner, env),
+            // A primed substituted instance variable: the substituted expression.
+            (IrKind::SubstPrime(_, inner), _) => self.target(inner, env),
             // Tool.getPrimedVar looks through zero-arity definitions.
             (IrKind::Call(id, args), _) if args.is_empty() => {
                 let b = self.spec.ops[*id].body.as_ref()?;
@@ -362,6 +387,58 @@ impl<'a, 's> Gen<'a, 's> {
                     Ok(())
                 }
             }
+            // Tool.enabled OPCODE_eq / OPCODE_in: getPrimedVar resolves a
+            // substituted instance variable to its *name*; if a state variable
+            // of that name exists it is bound, otherwise the conjunct holds.
+            Eq(lhs, rhs) | In(lhs, rhs) if self.enabled_mode && matches!(lhs.kind, SubstPrime(..)) => {
+                let SubstPrime(name, _) = &lhs.kind else { unreachable!() };
+                let is_in = matches!(ir.kind, In(..));
+                match self.spec.var_index(name) {
+                    // The instance variable's name is a state variable: bind it.
+                    Some(i) if self.st[i].is_none() => {
+                        let v = self.eval_v(rhs, env)?;
+                        if is_in {
+                            for e in v.elements()? {
+                                self.assign(i, e, cont)?;
+                                if self.stopped {
+                                    break;
+                                }
+                            }
+                            Ok(())
+                        } else {
+                            self.assign(i, v, cont)
+                        }
+                    }
+                    Some(i) => {
+                        let v = self.eval_v(rhs, env)?;
+                        let cur = self.st[i].clone().unwrap();
+                        let ok = if is_in { v.member(&cur)? } else { cur.equals(&v)? };
+                        if ok { self.resume(cont) } else { Ok(()) }
+                    }
+                    // Otherwise bind by name (TLCStateFun).
+                    None => match crate::eval::enabled_binding(name) {
+                        Some(cur) => {
+                            let v = self.eval_v(rhs, env)?;
+                            let ok = if is_in { v.member(&cur)? } else { cur.equals(&v)? };
+                            if ok { self.resume(cont) } else { Ok(()) }
+                        }
+                        None => {
+                            let v = self.eval_v(rhs, env)?;
+                            let vals = if is_in { v.elements()? } else { vec![v] };
+                            for e in vals {
+                                crate::eval::push_enabled_binding(name, e);
+                                let r = self.resume(cont);
+                                crate::eval::pop_enabled_binding();
+                                r?;
+                                if self.stopped {
+                                    break;
+                                }
+                            }
+                            Ok(())
+                        }
+                    },
+                }
+            }
             Eq(lhs, rhs) => {
                 if let Some(i) = self.target(lhs, env) {
                     if self.st[i].is_none() {
@@ -522,6 +599,7 @@ impl<'a, 's> Gen<'a, 's> {
     ) -> VResult<()> {
         match &e.kind {
             IrKind::Var(i) => vars.push(*i),
+            IrKind::SubstRef(_, inner) => self.collect_unchanged(inner, env, vars, other)?,
             IrKind::Tuple(items) => {
                 for it in items {
                     self.collect_unchanged(it, env, vars, other)?;
@@ -572,6 +650,14 @@ pub fn next_states_counted(
     Ok(g.extra_generated)
 }
 
+/// Successor enumeration with Tool.enabled semantics (used for subscripted
+/// ENABLED `<<A>>_v` in liveness).
+pub fn next_states_enabled(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value], sink: &mut Sink) -> VResult<()> {
+    let mut g = Gen::new(spec, Mode::Next, s0, sink);
+    g.enabled_mode = true;
+    g.gen(action, env, None)
+}
+
 /// ENABLED: does `action` have any successor from `s0`?
 pub fn enabled(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VResult<bool> {
     let mut found = false;
@@ -580,6 +666,7 @@ pub fn enabled(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VRe
         Ok(false)
     };
     let mut g = Gen::new(spec, Mode::Next, s0, &mut sink);
+    g.enabled_mode = true;
     g.gen(action, env, None)?;
     Ok(found)
 }
