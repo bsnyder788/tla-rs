@@ -136,14 +136,18 @@ static TLC_SUPPRESSED: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 static TLC_MESSAGES_AS_ERRORS: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 
 pub fn is_suppressed(message_code: i32) -> bool {
-    lock(&TLC_SUPPRESSED).as_ref().is_some_and(|s| s.contains(&message_code))
+    lock(&TLC_SUPPRESSED)
+        .as_ref()
+        .is_some_and(|s| s.contains(&message_code))
 }
 
 /// Adds all codes to the suppressed set. TLC messages whose code is
 /// suppressed are never printed to the console, though they are still
 /// recorded by the recorders.
 pub fn add_tlc_suppressed(codes: &[i32]) {
-    lock(&TLC_SUPPRESSED).get_or_insert_with(HashSet::new).extend(codes.iter().copied());
+    lock(&TLC_SUPPRESSED)
+        .get_or_insert_with(HashSet::new)
+        .extend(codes.iter().copied());
 }
 
 pub fn get_tlc_suppressed_codes() -> HashSet<i32> {
@@ -154,11 +158,15 @@ pub fn get_tlc_suppressed_codes() -> HashSet<i32> {
 /// called for a code in this set it causes TLC to abort with the associated
 /// error code.
 pub fn add_tlc_messages_as_errors(codes: &[i32]) {
-    lock(&TLC_MESSAGES_AS_ERRORS).get_or_insert_with(HashSet::new).extend(codes.iter().copied());
+    lock(&TLC_MESSAGES_AS_ERRORS)
+        .get_or_insert_with(HashSet::new)
+        .extend(codes.iter().copied());
 }
 
 pub fn is_tlc_message_as_error(message_code: i32) -> bool {
-    lock(&TLC_MESSAGES_AS_ERRORS).as_ref().is_some_and(|s| s.contains(&message_code))
+    lock(&TLC_MESSAGES_AS_ERRORS)
+        .as_ref()
+        .is_some_and(|s| s.contains(&message_code))
 }
 
 pub fn get_tlc_messages_as_error_codes() -> HashSet<i32> {
@@ -356,7 +364,9 @@ pub fn end_capture() -> String {
 /// Returns (and clears) what has been captured so far without stopping the
 /// capture.
 pub fn take_captured() -> String {
-    CAPTURE.with(|c| c.borrow_mut().as_mut().map(std::mem::take)).unwrap_or_default()
+    CAPTURE
+        .with(|c| c.borrow_mut().as_mut().map(std::mem::take))
+        .unwrap_or_default()
 }
 
 /// `ToolIO.out.print(s)`
@@ -435,7 +445,11 @@ impl Recorder {
     /// `TestMPRecorder.getRecords(int)`: parameters of each record with the
     /// given code, in recording order (empty if never recorded).
     pub fn get_records(&self, code: i32) -> Vec<Vec<String>> {
-        lock(&self.records).iter().filter(|(c, _)| *c == code).map(|(_, p)| p.clone()).collect()
+        lock(&self.records)
+            .iter()
+            .filter(|(c, _)| *c == code)
+            .map(|(_, p)| p.clone())
+            .collect()
     }
 
     /// Alias of [`Recorder::get_records`] (`getRecordAsStringArray`).
@@ -446,7 +460,8 @@ impl Recorder {
     /// `TestMPRecorder.getRecordAsInt(int)`: first parameter of the first
     /// record parsed as an integer.
     pub fn get_record_as_int(&self, code: i32) -> Option<i64> {
-        self.first(code).and_then(|p| p.first().and_then(|s| s.parse().ok()))
+        self.first(code)
+            .and_then(|p| p.first().and_then(|s| s.parse().ok()))
     }
 
     /// All records in order.
@@ -459,7 +474,10 @@ impl Recorder {
     }
 
     fn first(&self, code: i32) -> Option<Vec<String>> {
-        lock(&self.records).iter().find(|(c, _)| *c == code).map(|(_, p)| p.clone())
+        lock(&self.records)
+            .iter()
+            .find(|(c, _)| *c == code)
+            .map(|(_, p)| p.clone())
     }
 
     /// `TestMPRecorder.recordedWithStringValue`: the first record for `code`
@@ -479,7 +497,10 @@ impl Recorder {
 
     /// `TestMPRecorder.recordedWithStringValues`
     pub fn recorded_with_string_values(&self, code: i32, strings: &[&str]) -> bool {
-        strings.iter().enumerate().all(|(i, s)| self.recorded_with_string_value_at(code, s, i))
+        strings
+            .iter()
+            .enumerate()
+            .all(|(i, s)| self.recorded_with_string_value_at(code, s, i))
     }
 
     /// `TestMPRecorder.recordedWithSubStringValue`: any parameter of the
@@ -550,7 +571,12 @@ pub fn get_message(message_class: i32, message_code: i32, params: &[String]) -> 
 }
 
 /// `MP.getMessage(int, int, String[], boolean tool)`.
-pub fn get_message_tool(message_class: i32, message_code: i32, params: &[String], tool: bool) -> String {
+pub fn get_message_tool(
+    message_class: i32,
+    message_code: i32,
+    params: &[String],
+    tool: bool,
+) -> String {
     let tlc_tool = is_tool();
     let mut b = String::new();
 
@@ -594,10 +620,9 @@ pub fn get_message_tool(message_class: i32, message_code: i32, params: &[String]
                     b.push_str("\n(Use the -nowarning option to disable this warning.)");
                 }
             }
-            ERROR
-                if tlc_tool => {
-                    b.push_str("\n--End Error.");
-                }
+            ERROR if tlc_tool => {
+                b.push_str("\n--End Error.");
+            }
             _ => {}
         }
     }
@@ -1454,7 +1479,11 @@ pub fn replace_string(buffer: &mut String, parameters: &[String]) {
         while let Some(rel) = buffer[from..].find(&place_holder) {
             let pos = from + rel;
             buffer.replace_range(pos..pos + place_holder.len(), param);
-            from = if param.contains(&place_holder) { pos + param.len() } else { 0 };
+            from = if param.contains(&place_holder) {
+                pos + param.len()
+            } else {
+                0
+            };
         }
     }
 }
@@ -1502,14 +1531,21 @@ pub fn print_error_cause(
     exception_message: Option<&str>,
 ) -> i32 {
     if error_code == ec::GENERAL {
-        print_error(error_code, &[ec_general_msg(cause, exception_class, exception_message)])
+        print_error(
+            error_code,
+            &[ec_general_msg(cause, exception_class, exception_message)],
+        )
     } else {
         print_error(error_code, &[cause.to_string()])
     }
 }
 
 /// `MP.printError(int, Throwable)`.
-pub fn print_error_throwable(error_code: i32, exception_class: &str, exception_message: Option<&str>) -> i32 {
+pub fn print_error_throwable(
+    error_code: i32,
+    exception_class: &str,
+    exception_message: Option<&str>,
+) -> i32 {
     if error_code == ec::GENERAL {
         print_error_cause(error_code, "", exception_class, exception_message);
     } else {
@@ -1534,7 +1570,11 @@ pub fn print_error_throwable(error_code: i32, exception_class: &str, exception_m
 /// reported as RuntimeException in Java). When the exception has no message,
 /// Java appends the full stack trace; we append only its first line (the
 /// class name).
-pub fn ec_general_msg(cause: &str, exception_class: &str, exception_message: Option<&str>) -> String {
+pub fn ec_general_msg(
+    cause: &str,
+    exception_class: &str,
+    exception_message: Option<&str>,
+) -> String {
     let mut msg = String::from("TLC threw an unexpected exception.");
     msg.push_str("\nThis was probably caused by an error in the spec or model.");
     if cause.is_empty() {
@@ -1573,7 +1613,11 @@ pub fn print_message(error_code: i32, params: &[String]) {
 /// `MP.printTLCRuntimeException`: `params` is `tre.parameters`; when it is
 /// `None` the legacy path `printError(errorCode, tre)` is taken, using
 /// `message` as the exception message.
-pub fn print_tlc_runtime_exception(error_code: i32, params: Option<&[String]>, message: Option<&str>) -> i32 {
+pub fn print_tlc_runtime_exception(
+    error_code: i32,
+    params: Option<&[String]>,
+    message: Option<&str>,
+) -> i32 {
     match params {
         Some(p) => {
             // Java records the exception object itself; we record its parameters.
@@ -1638,7 +1682,9 @@ pub fn print_warning(error_code: i32, params: &[String]) -> Result<(), WarningAs
         // construct the message
         let message = get_message(WARNING, error_code, params);
         // if the message has not been printed
-        let fresh = lock(&WARNING_HISTORY).get_or_insert_with(HashSet::new).insert(message.clone());
+        let fresh = lock(&WARNING_HISTORY)
+            .get_or_insert_with(HashSet::new)
+            .insert(message.clone());
         if fresh && !is_suppressed(error_code) {
             println(&message);
         }
@@ -1681,9 +1727,18 @@ mod tests {
         let _g = lock(&GLOBAL);
         set_tool(false);
         assert_eq!(get_message(NONE, ec::UNIT_TEST, &s(&["a", "b"])), "[a][b]");
-        assert_eq!(get_message(ERROR, ec::UNIT_TEST, &s(&["a", "b"])), "Error: [a][b]");
-        assert_eq!(get_message(TLCBUG, ec::UNIT_TEST, &s(&["a", "b"])), "TLC Bug: [a][b]");
-        assert_eq!(get_message(STATE, ec::TLC_STATE_PRINT1, &s(&["1", "x = 1"])), "State 1:\nx = 1");
+        assert_eq!(
+            get_message(ERROR, ec::UNIT_TEST, &s(&["a", "b"])),
+            "Error: [a][b]"
+        );
+        assert_eq!(
+            get_message(TLCBUG, ec::UNIT_TEST, &s(&["a", "b"])),
+            "TLC Bug: [a][b]"
+        );
+        assert_eq!(
+            get_message(STATE, ec::TLC_STATE_PRINT1, &s(&["1", "x = 1"])),
+            "State 1:\nx = 1"
+        );
         assert_eq!(
             get_message(ERROR, 424242, &[]),
             "Error: Wrong invocation of TLC error printer. Error code not found."
@@ -1703,10 +1758,16 @@ mod tests {
         let m2 = get_message_tool(ERROR, ec::TLC_DEADLOCK_REACHED, &[], false);
         let bts = get_message(NONE, ec::TLC_BACK_TO_STATE, &s(&["3"]));
         set_tool(false);
-        assert_eq!(m, "@!@!@STARTMSG 2114:1 @!@!@\nDeadlock reached.\n@!@!@ENDMSG 2114 @!@!@");
+        assert_eq!(
+            m,
+            "@!@!@STARTMSG 2114:1 @!@!@\nDeadlock reached.\n@!@!@ENDMSG 2114 @!@!@"
+        );
         assert_eq!(m2, "Error: Deadlock reached.\n--End Error.");
         assert!(bts.contains("3: Back to state\n"));
-        assert_eq!(get_message(NONE, ec::TLC_BACK_TO_STATE, &s(&["3"])), "Back to state 3\n");
+        assert_eq!(
+            get_message(NONE, ec::TLC_BACK_TO_STATE, &s(&["3"])),
+            "Back to state 3\n"
+        );
     }
 
     #[test]
@@ -1720,7 +1781,11 @@ mod tests {
             "Temporal properties A and B were violated.\n"
         );
         assert_eq!(
-            get_message0(NONE, ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &s(&["A", "B", "C"])),
+            get_message0(
+                NONE,
+                ec::TLC_TEMPORAL_PROPERTY_VIOLATED,
+                &s(&["A", "B", "C"])
+            ),
             "Temporal properties A, B, and C were violated.\n"
         );
     }
@@ -1740,8 +1805,22 @@ mod tests {
     #[test]
     fn mode_mc_banner() {
         let p = s(&[
-            "1", "", "8", "Mac OS X", "14.0", "aarch64", "Oracle", "17", "x86", "1024", "2048", "42", "3",
-            "", "MSBDiskFPSet", "DiskStateQueue",
+            "1",
+            "",
+            "8",
+            "Mac OS X",
+            "14.0",
+            "aarch64",
+            "Oracle",
+            "17",
+            "x86",
+            "1024",
+            "2048",
+            "42",
+            "3",
+            "",
+            "MSBDiskFPSet",
+            "DiskStateQueue",
         ]);
         assert_eq!(
             get_message0(NONE, ec::TLC_MODE_MC, &p),
@@ -1786,7 +1865,10 @@ mod tests {
         set_thread_recorder(r.clone());
         begin_capture();
         print_message(ec::TLC_SANY_START, &[]);
-        assert_eq!(print_error(ec::TLC_DEADLOCK_REACHED, &[]), ec::TLC_DEADLOCK_REACHED);
+        assert_eq!(
+            print_error(ec::TLC_DEADLOCK_REACHED, &[]),
+            ec::TLC_DEADLOCK_REACHED
+        );
         print_warning(ec::TLC_FEATURE_UNSUPPORTED, &s(&["w1"])).unwrap();
         print_warning(ec::TLC_FEATURE_UNSUPPORTED, &s(&["w1"])).unwrap();
         print_warning(ec::TLC_FEATURE_UNSUPPORTED, &s(&["w1"])).unwrap();

@@ -19,7 +19,10 @@ use tlc::value::{intern, make_fcn, EvalError, IStr, LazySet, VResult, Value};
 fn setup() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        for s in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "m1", "m2", "m3", "d1", "A1", "A2", "A3", "v1", "v2", "v3"] {
+        for s in [
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "m1", "m2", "m3", "d1", "A1", "A2",
+            "A3", "v1", "v2", "v3",
+        ] {
             intern(s);
         }
         for i in 0..10 {
@@ -68,7 +71,10 @@ fn subset_of(xs: &[i32]) -> Value {
 
 /// `UnionValue.union(...)`: UNION {{x} : x \in xs}
 fn union_of(xs: &[i32]) -> Value {
-    lazy(LazySet::Union(set(xs.iter().map(|&i| ints(&[i])).collect())))
+    lazy(LazySet::Union(set(xs
+        .iter()
+        .map(|&i| ints(&[i]))
+        .collect())))
 }
 
 fn cup(a: Value, b: Value) -> Value {
@@ -99,7 +105,12 @@ fn err_text(e: &EvalError) -> String {
 
 #[track_caller]
 fn assert_val_eq(expected: &Value, actual: &Value) {
-    assert!(expected.equals(actual).unwrap(), "expected {} but was {}", expected, actual);
+    assert!(
+        expected.equals(actual).unwrap(),
+        "expected {} but was {}",
+        expected,
+        actual
+    );
 }
 
 /// Java `FcnRcdValue.EmptyFcn` / `new FcnRcdValue(new Value[0], new Value[0], true)`.
@@ -120,7 +131,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn subset_cup() {
         setup();
-        assert_eq!("SUBSET (({1}) \\cup ({2}))", subset(cup(ints(&[1]), ints(&[2]))).to_string());
+        assert_eq!(
+            "SUBSET (({1}) \\cup ({2}))",
+            subset(cup(ints(&[1]), ints(&[2]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#subsetCap
@@ -128,7 +142,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn subset_cap() {
         setup();
-        assert_eq!("SUBSET (({1}) \\cap ({2}))", subset(cap(ints(&[1]), ints(&[2]))).to_string());
+        assert_eq!(
+            "SUBSET (({1}) \\cap ({2}))",
+            subset(cap(ints(&[1]), ints(&[2]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#subsetDiff
@@ -136,7 +153,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn subset_diff() {
         setup();
-        assert_eq!("SUBSET (({0, 1}) \\ ({1}))", subset(diff(ints(&[0, 1]), ints(&[1]))).to_string());
+        assert_eq!(
+            "SUBSET (({0, 1}) \\ ({1}))",
+            subset(diff(ints(&[0, 1]), ints(&[1]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#subsetCupOfSubsets
@@ -155,7 +175,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cup_subset_subset() {
         setup();
-        assert_eq!("(SUBSET {0, 1}) \\cup (SUBSET {2})", cup(subset_of(&[0, 1]), subset_of(&[2])).to_string());
+        assert_eq!(
+            "(SUBSET {0, 1}) \\cup (SUBSET {2})",
+            cup(subset_of(&[0, 1]), subset_of(&[2])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#capSubsetSubset
@@ -163,7 +186,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cap_subset_subset() {
         setup();
-        assert_eq!("(SUBSET {0, 1}) \\cap (SUBSET {1, 2})", cap(subset_of(&[0, 1]), subset_of(&[1, 2])).to_string());
+        assert_eq!(
+            "(SUBSET {0, 1}) \\cap (SUBSET {1, 2})",
+            cap(subset_of(&[0, 1]), subset_of(&[1, 2])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#diffSubsetSubset
@@ -171,7 +197,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn diff_subset_subset() {
         setup();
-        assert_eq!("(SUBSET {0, 1}) \\ (SUBSET {1})", diff(subset_of(&[0, 1]), subset_of(&[1])).to_string());
+        assert_eq!(
+            "(SUBSET {0, 1}) \\ (SUBSET {1})",
+            diff(subset_of(&[0, 1]), subset_of(&[1])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#cupUnionSubset
@@ -179,7 +208,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cup_union_subset() {
         setup();
-        assert_eq!("(UNION({{0}, {1}})) \\cup (SUBSET {2})", cup(union_of(&[0, 1]), subset_of(&[2])).to_string());
+        assert_eq!(
+            "(UNION({{0}, {1}})) \\cup (SUBSET {2})",
+            cup(union_of(&[0, 1]), subset_of(&[2])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#capSubsetUnion
@@ -187,7 +219,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cap_subset_union() {
         setup();
-        assert_eq!("(SUBSET {0, 1}) \\cap (UNION({{0}, {1}}))", cap(subset_of(&[0, 1]), union_of(&[0, 1])).to_string());
+        assert_eq!(
+            "(SUBSET {0, 1}) \\cap (UNION({{0}, {1}}))",
+            cap(subset_of(&[0, 1]), union_of(&[0, 1])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#diffUnionSubset
@@ -195,7 +230,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn diff_union_subset() {
         setup();
-        assert_eq!("(UNION({{0}, {1}})) \\ (SUBSET {1})", diff(union_of(&[0, 1]), subset_of(&[1])).to_string());
+        assert_eq!(
+            "(UNION({{0}, {1}})) \\ (SUBSET {1})",
+            diff(union_of(&[0, 1]), subset_of(&[1])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#cupSubsetSet
@@ -203,7 +241,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cup_subset_set() {
         setup();
-        assert_eq!("(SUBSET {0, 1}) \\cup ({2})", cup(subset_of(&[0, 1]), ints(&[2])).to_string());
+        assert_eq!(
+            "(SUBSET {0, 1}) \\cup ({2})",
+            cup(subset_of(&[0, 1]), ints(&[2])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#diffSetSubset
@@ -211,7 +252,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn diff_set_subset() {
         setup();
-        assert_eq!("({0, 1}) \\ (SUBSET {1})", diff(ints(&[0, 1]), subset_of(&[1])).to_string());
+        assert_eq!(
+            "({0, 1}) \\ (SUBSET {1})",
+            diff(ints(&[0, 1]), subset_of(&[1])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#cupIntervalSubsets
@@ -241,7 +285,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cup_of_cap() {
         setup();
-        assert_eq!("(({1}) \\cap ({2})) \\cup ({3})", cup(cap(ints(&[1]), ints(&[2])), ints(&[3])).to_string());
+        assert_eq!(
+            "(({1}) \\cap ({2})) \\cup ({3})",
+            cup(cap(ints(&[1]), ints(&[2])), ints(&[3])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#cupThenCap
@@ -249,7 +296,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cup_then_cap() {
         setup();
-        assert_eq!("({1}) \\cup (({2}) \\cap ({3}))", cup(ints(&[1]), cap(ints(&[2]), ints(&[3]))).to_string());
+        assert_eq!(
+            "({1}) \\cup (({2}) \\cap ({3}))",
+            cup(ints(&[1]), cap(ints(&[2]), ints(&[3]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#capOfCup
@@ -257,7 +307,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cap_of_cup() {
         setup();
-        assert_eq!("(({1}) \\cup ({2})) \\cap ({3})", cap(cup(ints(&[1]), ints(&[2])), ints(&[3])).to_string());
+        assert_eq!(
+            "(({1}) \\cup ({2})) \\cap ({3})",
+            cap(cup(ints(&[1]), ints(&[2])), ints(&[3])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#capThenCup
@@ -265,7 +318,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cap_then_cup() {
         setup();
-        assert_eq!("({1}) \\cap (({2}) \\cup ({3}))", cap(ints(&[1]), cup(ints(&[2]), ints(&[3]))).to_string());
+        assert_eq!(
+            "({1}) \\cap (({2}) \\cup ({3}))",
+            cap(ints(&[1]), cup(ints(&[2]), ints(&[3]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#diffOfDiff
@@ -273,7 +329,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn diff_of_diff() {
         setup();
-        assert_eq!("(({0, 1}) \\ ({1})) \\ ({0})", diff(diff(ints(&[0, 1]), ints(&[1])), ints(&[0])).to_string());
+        assert_eq!(
+            "(({0, 1}) \\ ({1})) \\ ({0})",
+            diff(diff(ints(&[0, 1]), ints(&[1])), ints(&[0])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#diffThenDiff
@@ -281,7 +340,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn diff_then_diff() {
         setup();
-        assert_eq!("({0, 1}) \\ (({1}) \\ ({0}))", diff(ints(&[0, 1]), diff(ints(&[1]), ints(&[0]))).to_string());
+        assert_eq!(
+            "({0, 1}) \\ (({1}) \\ ({0}))",
+            diff(ints(&[0, 1]), diff(ints(&[1]), ints(&[0]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#cupOfDiff
@@ -289,7 +351,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cup_of_diff() {
         setup();
-        assert_eq!("(({0, 1}) \\ ({1})) \\cup ({0})", cup(diff(ints(&[0, 1]), ints(&[1])), ints(&[0])).to_string());
+        assert_eq!(
+            "(({0, 1}) \\ ({1})) \\cup ({0})",
+            cup(diff(ints(&[0, 1]), ints(&[1])), ints(&[0])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#diffOfCup
@@ -297,7 +362,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn diff_of_cup() {
         setup();
-        assert_eq!("({0, 1}) \\ (({1}) \\cup ({0}))", diff(ints(&[0, 1]), cup(ints(&[1]), ints(&[0]))).to_string());
+        assert_eq!(
+            "({0, 1}) \\ (({1}) \\cup ({0}))",
+            diff(ints(&[0, 1]), cup(ints(&[1]), ints(&[0]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#capOfDiff
@@ -305,7 +373,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cap_of_diff() {
         setup();
-        assert_eq!("(({0, 1}) \\ ({1})) \\cap ({0})", cap(diff(ints(&[0, 1]), ints(&[1])), ints(&[0])).to_string());
+        assert_eq!(
+            "(({0, 1}) \\ ({1})) \\cap ({0})",
+            cap(diff(ints(&[0, 1]), ints(&[1])), ints(&[0])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#diffOfCap
@@ -313,7 +384,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn diff_of_cap() {
         setup();
-        assert_eq!("({0, 1}) \\ (({1}) \\cap ({0}))", diff(ints(&[0, 1]), cap(ints(&[1]), ints(&[0]))).to_string());
+        assert_eq!(
+            "({0, 1}) \\ (({1}) \\cap ({0}))",
+            diff(ints(&[0, 1]), cap(ints(&[1]), ints(&[0]))).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#cupSetSet
@@ -321,7 +395,10 @@ mod set_infix_print_test {
     #[ignore = "port: no TLCGlobals.expand=false (-terse) printing mode"]
     fn cup_set_set() {
         setup();
-        assert_eq!("({0, 1}) \\cup ({2})", cup(ints(&[0, 1]), ints(&[2])).to_string());
+        assert_eq!(
+            "({0, 1}) \\cup ({2})",
+            cup(ints(&[0, 1]), ints(&[2])).to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.SetInfixPrintTest#cupKSubsetSet
@@ -427,11 +504,33 @@ mod set_of_fcns_value_test {
     }
 
     const ABC3: [&[&str]; 27] = [
-        &["a", "a", "a"], &["a", "a", "b"], &["a", "a", "c"], &["a", "b", "a"], &["a", "b", "b"], &["a", "b", "c"],
-        &["a", "c", "a"], &["a", "c", "b"], &["a", "c", "c"], &["b", "a", "a"], &["b", "a", "b"], &["b", "a", "c"],
-        &["b", "b", "a"], &["b", "b", "b"], &["b", "b", "c"], &["b", "c", "a"], &["b", "c", "b"], &["b", "c", "c"],
-        &["c", "a", "a"], &["c", "a", "b"], &["c", "a", "c"], &["c", "b", "a"], &["c", "b", "b"], &["c", "b", "c"],
-        &["c", "c", "a"], &["c", "c", "b"], &["c", "c", "c"],
+        &["a", "a", "a"],
+        &["a", "a", "b"],
+        &["a", "a", "c"],
+        &["a", "b", "a"],
+        &["a", "b", "b"],
+        &["a", "b", "c"],
+        &["a", "c", "a"],
+        &["a", "c", "b"],
+        &["a", "c", "c"],
+        &["b", "a", "a"],
+        &["b", "a", "b"],
+        &["b", "a", "c"],
+        &["b", "b", "a"],
+        &["b", "b", "b"],
+        &["b", "b", "c"],
+        &["b", "c", "a"],
+        &["b", "c", "b"],
+        &["b", "c", "c"],
+        &["c", "a", "a"],
+        &["c", "a", "b"],
+        &["c", "a", "c"],
+        &["c", "b", "a"],
+        &["c", "b", "b"],
+        &["c", "b", "c"],
+        &["c", "c", "a"],
+        &["c", "c", "b"],
+        &["c", "c", "c"],
     ];
 
     /// Java: tlc2.value.impl.SetOfFcnsValueTest#testDomainModelValue
@@ -443,7 +542,8 @@ mod set_of_fcns_value_test {
         let sofv = fcns(set(dom.clone()), set(strs(&["a", "b", "c"])));
         assert_eq!(27, sofv.set_size().unwrap());
         // Best effort: elementAt(i) approximated by the normalized enumeration.
-        let expected: Vec<(usize, &[&str])> = ABC3.iter().enumerate().map(|(i, v)| (i, *v)).collect();
+        let expected: Vec<(usize, &[&str])> =
+            ABC3.iter().enumerate().map(|(i, v)| (i, *v)).collect();
         check_enumeration(&sofv, &dom, &expected);
     }
 
@@ -456,10 +556,18 @@ mod set_of_fcns_value_test {
         assert_eq!(9, sofv.set_size().unwrap());
         let dom = vec![int(1), int(2)];
         let exp: [&[&str]; 9] = [
-            &["a", "a"], &["a", "b"], &["a", "c"], &["b", "a"], &["b", "b"], &["b", "c"], &["c", "a"], &["c", "b"],
+            &["a", "a"],
+            &["a", "b"],
+            &["a", "c"],
+            &["b", "a"],
+            &["b", "b"],
+            &["b", "c"],
+            &["c", "a"],
+            &["c", "b"],
             &["c", "c"],
         ];
-        let expected: Vec<(usize, &[&str])> = exp.iter().enumerate().map(|(i, v)| (i, *v)).collect();
+        let expected: Vec<(usize, &[&str])> =
+            exp.iter().enumerate().map(|(i, v)| (i, *v)).collect();
         check_enumeration(&sofv, &dom, &expected);
     }
 
@@ -471,7 +579,8 @@ mod set_of_fcns_value_test {
         let sofv = fcns(Value::Interval(1, 3), set(strs(&["a", "b", "c"])));
         assert_eq!(27, sofv.set_size().unwrap());
         let dom = vec![int(1), int(2), int(3)];
-        let expected: Vec<(usize, &[&str])> = ABC3.iter().enumerate().map(|(i, v)| (i, *v)).collect();
+        let expected: Vec<(usize, &[&str])> =
+            ABC3.iter().enumerate().map(|(i, v)| (i, *v)).collect();
         check_enumeration(&sofv, &dom, &expected);
     }
 
@@ -501,13 +610,20 @@ mod set_of_fcns_value_test {
     fn test_random_subset_from_really_large() {
         setup();
         let l = vec![
-            fcns(Value::Interval(1, 11), set(strs(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]))),
+            fcns(
+                Value::Interval(1, 11),
+                set(strs(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])),
+            ),
             fcns(Value::Interval(1, 44), Value::Interval(1, 20)),
             fcns(Value::Interval(1, 121), Value::Interval(1, 19)),
             fcns(Value::Interval(1, 321), Value::Interval(1, 29)),
         ];
         for sofv in &l {
-            assert!(sofv.set_size().is_err(), "size() must reject the huge set {}", sofv);
+            assert!(
+                sofv.set_size().is_err(),
+                "size() must reject the huge set {}",
+                sofv
+            );
             // TODO: for k in {0, 1, 2, 799, 1024, 8932, 16933}: getRandomSubset(k) has
             // size k, k distinct elements, each a member of sofv.
         }
@@ -589,7 +705,9 @@ mod set_of_rcrd_value_test {
 
     /// getValue(n, names): one such set per field, prefixes a, b, c, ...
     fn field_sets(n: usize, k: usize) -> Vec<Value> {
-        (0..k).map(|i| str_set(n, &((b'a' + i as u8) as char).to_string())).collect()
+        (0..k)
+            .map(|i| str_set(n, &((b'a' + i as u8) as char).to_string()))
+            .collect()
     }
 
     /// Java: tlc2.value.impl.SetOfRcrdValueTest#testSimple
@@ -598,7 +716,11 @@ mod set_of_rcrd_value_test {
     fn test_simple() {
         setup();
         let ns = names(3);
-        let values = vec![str_set(7, "a"), Value::Interval(1, 2), Value::Interval(1, 4)];
+        let values = vec![
+            str_set(7, "a"),
+            Value::Interval(1, 2),
+            Value::Interval(1, 4),
+        ];
         let rcds = lazy(LazySet::SetOfRcds(ns.clone(), values.clone()));
         // Best effort: elementAt(i) approximated by the enumeration.
         for r in rcds.elements().unwrap() {
@@ -650,7 +772,10 @@ mod set_of_rcrd_value_test {
     #[test]
     fn test_empty_non_enumerable_field() {
         setup();
-        let rcds = lazy(LazySet::SetOfRcds(names(2), vec![lazy(LazySet::Nat), Value::empty_set()]));
+        let rcds = lazy(LazySet::SetOfRcds(
+            names(2),
+            vec![lazy(LazySet::Nat), Value::empty_set()],
+        ));
         assert_eq!(0, rcds.elements().unwrap().len());
     }
 
@@ -659,7 +784,10 @@ mod set_of_rcrd_value_test {
     #[ignore = "port: no needBigInteger()/elements(k)/getRandomSubset(k) API"]
     fn test_random_subset_empty_non_enumerable_field() {
         setup();
-        let rcds = lazy(LazySet::SetOfRcds(names(2), vec![lazy(LazySet::Nat), Value::empty_set()]));
+        let rcds = lazy(LazySet::SetOfRcds(
+            names(2),
+            vec![lazy(LazySet::Nat), Value::empty_set()],
+        ));
         assert_eq!(0, rcds.set_size().unwrap());
         // TODO: !needBigInteger(); elements(1).all().size() == 0;
         // getRandomSubset(1).size() == 0.
@@ -688,7 +816,10 @@ mod set_of_tuples_value_test {
     #[test]
     fn test_empty_non_enumerable_component() {
         setup();
-        let product = lazy(LazySet::SetOfTuples(vec![lazy(LazySet::Nat), Value::empty_set()]));
+        let product = lazy(LazySet::SetOfTuples(vec![
+            lazy(LazySet::Nat),
+            Value::empty_set(),
+        ]));
         assert_eq!(0, product.elements().unwrap().len());
     }
 
@@ -697,7 +828,10 @@ mod set_of_tuples_value_test {
     #[ignore = "port: no needBigInteger()/elements(k)/getRandomSubset(k) API"]
     fn test_random_subset_empty_non_enumerable_component() {
         setup();
-        let product = lazy(LazySet::SetOfTuples(vec![lazy(LazySet::Nat), Value::empty_set()]));
+        let product = lazy(LazySet::SetOfTuples(vec![
+            lazy(LazySet::Nat),
+            Value::empty_set(),
+        ]));
         assert_eq!(0, product.set_size().unwrap());
         // TODO: !needBigInteger(); elements(1).all().size() == 0;
         // getRandomSubset(1).size() == 0.
@@ -722,7 +856,10 @@ mod set_of_tuples_value_test {
         setup();
         let iv = Value::Interval(1, 4000);
         let product = lazy(LazySet::SetOfTuples(vec![iv.clone(), iv.clone(), iv]));
-        assert!(product.set_size().is_err(), "size() has to overflow for a product of more than Integer.MAX_VALUE elements.");
+        assert!(
+            product.set_size().is_err(),
+            "size() has to overflow for a product of more than Integer.MAX_VALUE elements."
+        );
         // TODO: needBigInteger(); elements(1000) is a BigIntegerSubsetEnumerator
         // yielding 1000 distinct members; getRandomSubset(1000).size() == 1000.
     }
@@ -1002,7 +1139,13 @@ mod subset_value_test {
         // strictly increasing and holds all 64 subsets.
         assert_eq!(64, normalized.len());
         for w in normalized.windows(2) {
-            assert_eq!(Ordering::Less, w[0].cmp_tlc(&w[1]).unwrap(), "{} !< {}", w[0], w[1]);
+            assert_eq!(
+                Ordering::Less,
+                w[0].cmp_tlc(&w[1]).unwrap(),
+                "{} !< {}",
+                w[0],
+                w[1]
+            );
         }
         let expected = Value::set_from(sv.elements().unwrap()).unwrap();
         assert_val_eq(&expected, &Value::set_sorted((*normalized).clone()));

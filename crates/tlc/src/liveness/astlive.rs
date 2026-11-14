@@ -23,23 +23,44 @@ fn cannot_handle(spec: &Spec, ir: &IrRef) -> crate::value::EvalError {
 }
 
 pub fn state_atom(ir: &IrRef, env: &Env) -> P {
-    mk(LE::State(Arc::new(StateAtom { kind: StateKind::Ast { ir: ir.clone(), env: env.clone() }, tag: AtomicI32::new(0) })))
+    mk(LE::State(Arc::new(StateAtom {
+        kind: StateKind::Ast {
+            ir: ir.clone(),
+            env: env.clone(),
+        },
+        tag: AtomicI32::new(0),
+    })))
 }
 
 pub fn enabled_atom(ir: &IrRef, env: &Env, sub: Option<IrRef>) -> P {
     mk(LE::State(Arc::new(StateAtom {
-        kind: StateKind::Enabled { ir: ir.clone(), env: env.clone(), sub, is_box: false },
+        kind: StateKind::Enabled {
+            ir: ir.clone(),
+            env: env.clone(),
+            sub,
+            is_box: false,
+        },
         tag: AtomicI32::new(0),
     })))
 }
 
 pub fn action_atom(ir: &IrRef, env: &Env, sub: Option<IrRef>) -> P {
-    mk(LE::Action(Arc::new(ActionAtom { ir: ir.clone(), env: env.clone(), sub, is_box: false, tag: AtomicI32::new(0) })))
+    mk(LE::Action(Arc::new(ActionAtom {
+        ir: ir.clone(),
+        env: env.clone(),
+        sub,
+        is_box: false,
+        tag: AtomicI32::new(0),
+    })))
 }
 
 impl<'a> AstToLive<'a> {
     pub fn new(spec: &'a Arc<Spec>) -> Self {
-        AstToLive { spec, lv: Leveler::new(spec), depth: 0 }
+        AstToLive {
+            spec,
+            lv: Leveler::new(spec),
+            depth: 0,
+        }
     }
 
     fn ctx0(&self) -> Ctx<'a> {
@@ -57,7 +78,10 @@ impl<'a> AstToLive<'a> {
             let v = eval(&ctx, ir, &fresh_env(env))?;
             return match v {
                 Value::Bool(b) => Ok(tt(b)),
-                _ => Err(live_err(ec::TLC_EXPECTED_VALUE, vec!["boolean".into(), location(self.spec, ir)])),
+                _ => Err(live_err(
+                    ec::TLC_EXPECTED_VALUE,
+                    vec!["boolean".into(), location(self.spec, ir)],
+                )),
             };
         }
         if level == VARIABLE {
@@ -152,7 +176,10 @@ impl<'a> AstToLive<'a> {
                         return Err(cannot_handle(self.spec, ir));
                     }
                     let msg = crate::checker::error_text(&e);
-                    return Err(live_err(ec::TLC_LIVE_CANNOT_HANDLE_FORMULA, vec![location(self.spec, ir), msg]));
+                    return Err(live_err(
+                        ec::TLC_LIVE_CANNOT_HANDLE_FORMULA,
+                        vec![location(self.spec, ir), msg],
+                    ));
                 }
                 let mut kids = vec![];
                 for e in envs {
@@ -166,7 +193,11 @@ impl<'a> AstToLive<'a> {
                 if kids.is_empty() {
                     return Ok(tt(!is_exists));
                 }
-                Ok(if is_exists { mk(LE::Disj(kids)) } else { mk(LE::Conj(kids)) })
+                Ok(if is_exists {
+                    mk(LE::Disj(kids))
+                } else {
+                    mk(LE::Conj(kids))
+                })
             }
             And(items) => {
                 let mut kids = vec![];

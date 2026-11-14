@@ -116,13 +116,20 @@ impl<'a> Worker<'a> {
         false
     }
 
-    fn check_component(&mut self, state: u64, tidx: i32, com_stack: &mut Vec<(u64, i32)>) -> VResult<bool> {
+    fn check_component(
+        &mut self,
+        state: u64,
+        tidx: i32,
+        com_stack: &mut Vec<(u64, i32)>,
+    ) -> VResult<bool> {
         let (mut s1, mut t1) = com_stack.pop().unwrap();
         if s1 == state && t1 == tidx && !self.is_stuttering(s1, t1) {
             self.dg.set_max_link(state, tidx);
             return Ok(true);
         }
-        let mut com = Com { states: HashMap::new() };
+        let mut com = Com {
+            states: HashMap::new(),
+        };
         let mut order: Vec<(u64, i32)> = vec![];
         loop {
             com.states.entry(s1).or_default().push(t1);
@@ -188,7 +195,13 @@ impl<'a> Worker<'a> {
     /// `dfsPostFix`: walk the SCC from (state, tidx) until all PEM conditions
     /// and promises have been witnessed. Returns the final node; `cycle`
     /// receives the visited path (bottom = start).
-    fn dfs_post_fix(&self, state: u64, tidx: i32, com: &Com, cycle: &mut Vec<(u64, i32)>) -> VResult<(u64, i32)> {
+    fn dfs_post_fix(
+        &self,
+        state: u64,
+        tidx: i32,
+        com: &Com,
+        cycle: &mut Vec<(u64, i32)>,
+    ) -> VResult<(u64, i32)> {
         let pem = self.pem;
         let mut ae_state = vec![false; pem.ae_state.len()];
         let mut ae_action = vec![false; pem.ae_action.len()];
@@ -323,19 +336,21 @@ impl<'a> Worker<'a> {
                 }
             }
             parent.insert(cur_state, ploc);
-            let (n, p) = queue
-                .pop_front()
-                .ok_or_else(|| EvalError::new("Failed to construct the liveness counterexample (postfix)."))?;
+            let (n, p) = queue.pop_front().ok_or_else(|| {
+                EvalError::new("Failed to construct the liveness counterexample (postfix).")
+            })?;
             cur_state = n;
             ploc = Some(p);
         }
     }
 
     fn print_trace(&self, state: u64, tidx: i32, com: &Com) -> VResult<()> {
-        let prefix = self
-            .dg
-            .get_path(state, tidx)
-            .ok_or_else(|| EvalError::new(format!("Couldn't re-create liveness trace (path) starting at: {} and tidx: {}", state, tidx)))?;
+        let prefix = self.dg.get_path(state, tidx).ok_or_else(|| {
+            EvalError::new(format!(
+                "Couldn't re-create liveness trace (path) starting at: {} and tidx: {}",
+                state, tidx
+            ))
+        })?;
         let mut cycle = vec![];
         let cur = self.dfs_post_fix(state, tidx, com, &mut cycle)?;
         let mut postfix = self.bfs_post_fix(state, tidx, com, cur)?;

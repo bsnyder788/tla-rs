@@ -82,8 +82,16 @@ fn alpha_triples(p: &Par) -> Vec<Triple> {
     let mut ts = vec![];
     for ln in p {
         match &**ln {
-            LE::All(b) => ts.push(Triple { a: ln.clone(), b: b.clone(), c: next(ln.clone()) }),
-            LE::Conj(v) => ts.push(Triple { a: ln.clone(), b: v[0].clone(), c: v[1].clone() }),
+            LE::All(b) => ts.push(Triple {
+                a: ln.clone(),
+                b: b.clone(),
+                c: next(ln.clone()),
+            }),
+            LE::Conj(v) => ts.push(Triple {
+                a: ln.clone(),
+                b: v[0].clone(),
+                c: v[1].clone(),
+            }),
             _ => {}
         }
     }
@@ -94,8 +102,16 @@ fn beta_triples(p: &Par) -> Vec<Triple> {
     let mut ts = vec![];
     for ln in p {
         match &**ln {
-            LE::Even(b) => ts.push(Triple { a: ln.clone(), b: b.clone(), c: next(ln.clone()) }),
-            LE::Disj(v) => ts.push(Triple { a: ln.clone(), b: v[0].clone(), c: v[1].clone() }),
+            LE::Even(b) => ts.push(Triple {
+                a: ln.clone(),
+                b: b.clone(),
+                c: next(ln.clone()),
+            }),
+            LE::Disj(v) => ts.push(Triple {
+                a: ln.clone(),
+                b: v[0].clone(),
+                c: v[1].clone(),
+            }),
             _ => {}
         }
     }
@@ -196,7 +212,13 @@ fn closure_beta(terms: &Par, alphas: &[Triple], betas: &[Triple]) -> Vec<Par> {
 
 fn implied_successors(p: &Par) -> Par {
     p.iter()
-        .filter_map(|ln| if let LE::Next(b) = &**ln { Some(b.clone()) } else { None })
+        .filter_map(|ln| {
+            if let LE::Next(b) = &**ln {
+                Some(b.clone())
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
@@ -218,7 +240,11 @@ pub struct TNode {
 impl TNode {
     fn new(par: Par) -> Self {
         let state_preds = par.iter().filter(|x| x.level() <= 1).cloned().collect();
-        TNode { par, nexts: vec![], state_preds }
+        TNode {
+            par,
+            nexts: vec![],
+            state_preds,
+        }
     }
 
     pub fn is_consistent(&self, spec: &Arc<Spec>, s: &[Value]) -> VResult<bool> {
@@ -258,7 +284,11 @@ impl Tableau {
             }
             i += 1;
         }
-        Ok(Tableau { tf, nodes, init_cnt })
+        Ok(Tableau {
+            tf,
+            nodes,
+            init_cnt,
+        })
     }
 
     pub fn is_accepting(&self, i: usize) -> bool {

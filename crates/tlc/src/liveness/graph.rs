@@ -22,7 +22,12 @@ pub struct GNode {
 
 impl GNode {
     pub fn new(alen: usize) -> Self {
-        GNode { check_state: vec![], succ: vec![], acts: vec![], alen }
+        GNode {
+            check_state: vec![],
+            succ: vec![],
+            acts: vec![],
+            alen,
+        }
     }
     pub fn succ_size(&self) -> usize {
         self.succ.len()

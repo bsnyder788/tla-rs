@@ -4,7 +4,9 @@
 
 use tla_front::ast::*;
 use tla_front::lexer::{tokenize, Tok};
-use tla_front::parser::{belch_def_trace, parse_definition_fragment, parse_expression_fragment, parse_proof_fragment};
+use tla_front::parser::{
+    belch_def_trace, parse_definition_fragment, parse_expression_fragment, parse_proof_fragment,
+};
 
 fn wrap(defs: &[&str]) -> String {
     format!("---- MODULE Test ----\n{}\n====", defs.join("\n"))
@@ -14,7 +16,10 @@ fn wrap(defs: &[&str]) -> String {
 
 #[test]
 fn parse_error_messages() {
-    let cases = [("x = 0", "Was expecting \"==== or more Module body\"\nEncountered \"x\" at line")];
+    let cases = [(
+        "x = 0",
+        "Was expecting \"==== or more Module body\"\nEncountered \"x\" at line",
+    )];
     for (body, expected) in cases {
         let src = format!("---- MODULE SanyTest ----\n{}\n====", body);
         let e = tla_front::parse_source(&src, "SanyTest.tla").expect_err("expected parse failure");
@@ -46,7 +51,9 @@ fn check(expected: &P, actual: &Proof) {
 }
 
 fn check_step(expected: &P, actual: &ProofStep) {
-    let P::Step(name, kids) = expected else { unreachable!() };
+    let P::Step(name, kids) = expected else {
+        unreachable!()
+    };
     let n = &actual.name[actual.name.find('>').unwrap() + 1..];
     let n = match n.find('.') {
         Some(i) => &n[..i],
@@ -65,11 +72,26 @@ fn check_step(expected: &P, actual: &ProofStep) {
 fn proofs() {
     use P::*;
     let cases = vec![
-        ("PROOF <1>a A <1>b QED", Proof(1, vec![Step("a", vec![]), Step("b", vec![])])),
-        ("<1>a A <1>b QED", Proof(1, vec![Step("a", vec![]), Step("b", vec![])])),
+        (
+            "PROOF <1>a A <1>b QED",
+            Proof(1, vec![Step("a", vec![]), Step("b", vec![])]),
+        ),
+        (
+            "<1>a A <1>b QED",
+            Proof(1, vec![Step("a", vec![]), Step("b", vec![])]),
+        ),
         (
             "<1>a. A PROOF <+> A <*> QED <1>b.. QED",
-            Proof(1, vec![Step("a", vec![Proof(2, vec![Step("", vec![]), Step("", vec![])])]), Step("b", vec![])]),
+            Proof(
+                1,
+                vec![
+                    Step(
+                        "a",
+                        vec![Proof(2, vec![Step("", vec![]), Step("", vec![])])],
+                    ),
+                    Step("b", vec![]),
+                ],
+            ),
         ),
         (
             "<*> A <+> A <*> QED <+> QED <*> QED",
@@ -78,7 +100,13 @@ fn proofs() {
                 vec![
                     Step(
                         "",
-                        vec![Proof(1, vec![Step("", vec![]), Step("", vec![Proof(2, vec![Step("", vec![])])])])],
+                        vec![Proof(
+                            1,
+                            vec![
+                                Step("", vec![]),
+                                Step("", vec![Proof(2, vec![Step("", vec![])])]),
+                            ],
+                        )],
                     ),
                     Step("", vec![]),
                 ],
@@ -100,10 +128,17 @@ fn belch_def() {
         ("Single definition", vec!["op == 0"]),
         ("Multiple definitions", vec!["op == 0", "op2 == 1"]),
         ("Named theorem", vec!["op == 0 THEOREM T == TRUE"]),
-        ("Named theorem after submodule", vec!["op == 0 ---- MODULE Inner ---- ==== THEOREM T == TRUE"]),
+        (
+            "Named theorem after submodule",
+            vec!["op == 0 ---- MODULE Inner ---- ==== THEOREM T == TRUE"],
+        ),
     ];
     for (name, inputs) in cases {
-        let toks: Vec<Tok> = belch_def_trace(&wrap(&inputs)).unwrap().into_iter().map(|t| t.tok).collect();
+        let toks: Vec<Tok> = belch_def_trace(&wrap(&inputs))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.tok)
+            .collect();
         // header: ---- MODULE, Test, ----
         let mut i = 3;
         for input in &inputs {
@@ -116,7 +151,12 @@ fn belch_def() {
         }
         assert_eq!(toks[i], Tok::End, "{}: {:?}", name, toks);
         assert_eq!(toks[i + 1], Tok::Eof);
-        assert_eq!(toks.iter().filter(|t| **t == Tok::DefBreak).count(), inputs.len(), "{}", name);
+        assert_eq!(
+            toks.iter().filter(|t| **t == Tok::DefBreak).count(),
+            inputs.len(),
+            "{}",
+            name
+        );
     }
 }
 
@@ -124,7 +164,13 @@ fn belch_def() {
 
 #[test]
 fn tokenizer() {
-    let kinds = |defs: &[&str]| tokenize(&wrap(defs)).unwrap().into_iter().map(|t| t.tok).collect::<Vec<_>>();
+    let kinds = |defs: &[&str]| {
+        tokenize(&wrap(defs))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.tok)
+            .collect::<Vec<_>>()
+    };
     let spec = |mid: Vec<Tok>| {
         let mut v = vec![Tok::BeginModule, Tok::Ident("Test".into()), Tok::Sep];
         v.extend(mid);
@@ -133,28 +179,76 @@ fn tokenizer() {
         v
     };
     assert_eq!(kinds(&[]), spec(vec![]));
-    assert_eq!(kinds(&["CONSTANT x"]), spec(vec![Tok::Kw("CONSTANT"), Tok::Ident("x".into())]));
+    assert_eq!(
+        kinds(&["CONSTANT x"]),
+        spec(vec![Tok::Kw("CONSTANT"), Tok::Ident("x".into())])
+    );
     assert_eq!(
         kinds(&["CONSTANTS x, y"]),
-        spec(vec![Tok::Kw("CONSTANT"), Tok::Ident("x".into()), Tok::Sym(",".into()), Tok::Ident("y".into())])
+        spec(vec![
+            Tok::Kw("CONSTANT"),
+            Tok::Ident("x".into()),
+            Tok::Sym(",".into()),
+            Tok::Ident("y".into())
+        ])
     );
     assert_eq!(
         kinds(&["op == 0"]),
-        spec(vec![Tok::Ident("op".into()), Tok::Sym("==".into()), Tok::Number("0".into())])
+        spec(vec![
+            Tok::Ident("op".into()),
+            Tok::Sym("==".into()),
+            Tok::Number("0".into())
+        ])
     );
     // Pragma mode: everything before `---- MODULE` is skipped.
-    let t: Vec<Tok> = tokenize("---> 2 id ---- MODULE M ---- ====").unwrap().into_iter().map(|t| t.tok).collect();
-    assert_eq!(t, vec![Tok::BeginModule, Tok::Ident("M".into()), Tok::Sep, Tok::End, Tok::Eof]);
+    let t: Vec<Tok> = tokenize("---> 2 id ---- MODULE M ---- ====")
+        .unwrap()
+        .into_iter()
+        .map(|t| t.tok)
+        .collect();
+    assert_eq!(
+        t,
+        vec![
+            Tok::BeginModule,
+            Tok::Ident("M".into()),
+            Tok::Sep,
+            Tok::End,
+            Tok::Eof
+        ]
+    );
     // Comments
-    let t: Vec<Tok> = tokenize("---- MODULE M ---- (* a (* b *) *) \\* c\n ====").unwrap().into_iter().map(|t| t.tok).collect();
-    assert_eq!(t, vec![Tok::BeginModule, Tok::Ident("M".into()), Tok::Sep, Tok::End, Tok::Eof]);
+    let t: Vec<Tok> = tokenize("---- MODULE M ---- (* a (* b *) *) \\* c\n ====")
+        .unwrap()
+        .into_iter()
+        .map(|t| t.tok)
+        .collect();
+    assert_eq!(
+        t,
+        vec![
+            Tok::BeginModule,
+            Tok::Ident("M".into()),
+            Tok::Sep,
+            Tok::End,
+            Tok::Eof
+        ]
+    );
     let e = tokenize("---- MODULE M ---- (* a \n\n ====").unwrap_err();
-    assert!(e.msg.contains("EOF reached, possibly open comment starting around line 1"), "{}", e.msg);
+    assert!(
+        e.msg
+            .contains("EOF reached, possibly open comment starting around line 1"),
+        "{}",
+        e.msg
+    );
 }
 
 #[test]
 fn lexical_errors() {
-    for bad in ["x == \"a\\qb\"", "x == a ? b", "x == \"abc\ndef\"", "x == ¤"] {
+    for bad in [
+        "x == \"a\\qb\"",
+        "x == a ? b",
+        "x == \"abc\ndef\"",
+        "x == ¤",
+    ] {
         let src = wrap(&[bad]);
         let e = tla_front::parse_source(&src, "Test.tla").expect_err(bad);
         assert!(e.msg.contains("Lexical error"), "{}: {}", bad, e.msg);

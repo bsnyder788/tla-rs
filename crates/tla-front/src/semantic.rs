@@ -146,16 +146,25 @@ impl Errors {
         &self.messages
     }
     pub fn error_details(&self) -> Vec<&ErrorDetails> {
-        self.messages.iter().filter(|m| severity(m.code) == ErrorLevel::Error).collect()
+        self.messages
+            .iter()
+            .filter(|m| severity(m.code) == ErrorLevel::Error)
+            .collect()
     }
     pub fn warning_details(&self) -> Vec<&ErrorDetails> {
-        self.messages.iter().filter(|m| severity(m.code) == ErrorLevel::Warning).collect()
+        self.messages
+            .iter()
+            .filter(|m| severity(m.code) == ErrorLevel::Warning)
+            .collect()
     }
     pub fn errors(&self) -> Vec<String> {
         self.error_details().iter().map(|d| d.to_string()).collect()
     }
     pub fn warnings(&self) -> Vec<String> {
-        self.warning_details().iter().map(|d| d.to_string()).collect()
+        self.warning_details()
+            .iter()
+            .map(|d| d.to_string())
+            .collect()
     }
     pub fn is_success(&self) -> bool {
         self.error_details().is_empty()
@@ -214,7 +223,9 @@ enum Kind {
     Theorem,
     /// A theorem/step whose statement is an ASSUME/PROVE.
     TheoremAP,
-    Recursive { defined: bool },
+    Recursive {
+        defined: bool,
+    },
     Param,
     Bound,
 }
@@ -260,7 +271,20 @@ struct Sym {
 
 impl Sym {
     fn simple(kind: Kind, arity: usize, level: u8, loc: String, origin: String) -> Sym {
-        Sym { kind, arity, param_arities: vec![0; arity], level, used_params: vec![true; arity], loc, origin, local: false, decl_built: false, param_max: vec![3; arity], occ_max: None, inst: None }
+        Sym {
+            kind,
+            arity,
+            param_arities: vec![0; arity],
+            level,
+            used_params: vec![true; arity],
+            loc,
+            origin,
+            local: false,
+            decl_built: false,
+            param_max: vec![3; arity],
+            occ_max: None,
+            inst: None,
+        }
     }
 }
 
@@ -279,15 +303,43 @@ struct ModInfo {
 
 impl ModInfo {
     fn get(&self, n: &str) -> Option<&Sym> {
-        self.exports.iter().rev().find(|(k, _)| k == n).map(|(_, s)| s)
+        self.exports
+            .iter()
+            .rev()
+            .find(|(k, _)| k == n)
+            .map(|(_, s)| s)
     }
 }
 
 const BUILTINS: &[(&str, usize)] = &[
-    ("STRING", 0), ("FALSE", 0), ("TRUE", 0), ("BOOLEAN", 0), ("=", 2), ("/=", 2), ("'", 1), ("~", 1),
-    ("/\\", 2), ("\\/", 2), ("<=>", 2), ("=>", 2), ("SUBSET", 1), ("UNION", 1), ("DOMAIN", 1),
-    ("\\subseteq", 2), ("\\in", 2), ("\\notin", 2), ("\\", 2), ("\\intersect", 2), ("\\union", 2),
-    ("\\X", 2), ("~>", 2), ("[]", 1), ("<>", 1), ("ENABLED", 1), ("UNCHANGED", 1), ("\\cdot", 2),
+    ("STRING", 0),
+    ("FALSE", 0),
+    ("TRUE", 0),
+    ("BOOLEAN", 0),
+    ("=", 2),
+    ("/=", 2),
+    ("'", 1),
+    ("~", 1),
+    ("/\\", 2),
+    ("\\/", 2),
+    ("<=>", 2),
+    ("=>", 2),
+    ("SUBSET", 1),
+    ("UNION", 1),
+    ("DOMAIN", 1),
+    ("\\subseteq", 2),
+    ("\\in", 2),
+    ("\\notin", 2),
+    ("\\", 2),
+    ("\\intersect", 2),
+    ("\\union", 2),
+    ("\\X", 2),
+    ("~>", 2),
+    ("[]", 1),
+    ("<>", 1),
+    ("ENABLED", 1),
+    ("UNCHANGED", 1),
+    ("\\cdot", 2),
     ("-+->", 2),
 ];
 
@@ -295,7 +347,16 @@ fn builtin_scope() -> HashMap<String, Sym> {
     BUILTINS
         .iter()
         .map(|(n, a)| {
-            (n.to_string(), Sym::simple(Kind::BuiltIn, *a, 0, "--TLA+ BUILTINS--".into(), format!("builtin:{}", n)))
+            (
+                n.to_string(),
+                Sym::simple(
+                    Kind::BuiltIn,
+                    *a,
+                    0,
+                    "--TLA+ BUILTINS--".into(),
+                    format!("builtin:{}", n),
+                ),
+            )
         })
         .collect()
 }
@@ -403,9 +464,17 @@ pub fn analyze_file(path: &Path, extra_paths: &[PathBuf]) -> Errors {
         Ok(ms) => ms,
         Err(e) => {
             if e.msg.starts_with("File name '") {
-                errors.add(code::MODULE_NAME_DIFFERENT_FROM_FILE_NAME, None, e.msg.clone());
+                errors.add(
+                    code::MODULE_NAME_DIFFERENT_FROM_FILE_NAME,
+                    None,
+                    e.msg.clone(),
+                );
             } else if let Some(name) = e.msg.strip_prefix("Cannot find source file for module ") {
-                errors.add(code::MODULE_FILE_CANNOT_BE_FOUND, None, format!("Cannot find source file for module {}", name));
+                errors.add(
+                    code::MODULE_FILE_CANNOT_BE_FOUND,
+                    None,
+                    format!("Cannot find source file for module {}", name),
+                );
             } else {
                 errors.add(code::INTERNAL_ERROR, None, e.to_string());
             }
@@ -449,7 +518,8 @@ impl<'a> Analyzer<'a> {
         let before = self.errors.num_messages();
         self.errors.add(c, Some(loc), msg);
         if self.errors.num_messages() > before {
-            self.msg_module.push(self.cur_file.last().cloned().unwrap_or_default());
+            self.msg_module
+                .push(self.cur_file.last().cloned().unwrap_or_default());
         }
     }
 
@@ -458,10 +528,14 @@ impl<'a> Analyzer<'a> {
     fn field_loc(&mut self, sc: &Scope, rec: Span, val: Span, name: &str) -> String {
         let file = sc.file.to_string();
         let toks = self.tokens.entry(file.clone()).or_insert_with(|| {
-            let src = std::fs::read_to_string(&file)
-                .ok()
-                .or_else(|| crate::STANDARD_MODULES.iter().find(|(n, _)| format!("{}.tla", n) == file).map(|(_, s)| s.to_string()));
-            src.and_then(|s| crate::lexer::tokenize(&s).ok()).unwrap_or_default()
+            let src = std::fs::read_to_string(&file).ok().or_else(|| {
+                crate::STANDARD_MODULES
+                    .iter()
+                    .find(|(n, _)| format!("{}.tla", n) == file)
+                    .map(|(_, s)| s.to_string())
+            });
+            src.and_then(|s| crate::lexer::tokenize(&s).ok())
+                .unwrap_or_default()
         });
         let before = |t: &crate::lexer::Token, l: u32, c: u32| (t.line, t.col) < (l, c);
         let mut found = None;
@@ -473,7 +547,12 @@ impl<'a> Analyzer<'a> {
                 break;
             }
             if t.image == name {
-                found = Some(Span { line: t.line, col: t.col, end_line: t.end_line, end_col: t.end_col });
+                found = Some(Span {
+                    line: t.line,
+                    col: t.col,
+                    end_line: t.end_line,
+                    end_col: t.end_col,
+                });
             }
         }
         sc.loc(found.unwrap_or(val))
@@ -491,22 +570,38 @@ impl<'a> Analyzer<'a> {
             self.errors.add(
                 code::MODULE_DEPENDENCIES_ARE_CIRCULAR,
                 None,
-                format!("Circular dependency among .tla files; dependency cycle is:\n\n  {}", path.join(" -> ")),
+                format!(
+                    "Circular dependency among .tla files; dependency cycle is:\n\n  {}",
+                    path.join(" -> ")
+                ),
             );
             return None;
         }
         let m = match self.ms.get_parsed(name) {
             Some(m) => m.clone(),
             None => {
-                self.err(code::MODULE_FILE_CANNOT_BE_FOUND, loc, format!("Cannot find source file for module {}", name));
+                self.err(
+                    code::MODULE_FILE_CANNOT_BE_FOUND,
+                    loc,
+                    format!("Cannot find source file for module {}", name),
+                );
                 return None;
             }
         };
-        let file_mod = self.nested_file.get(name).cloned().unwrap_or_else(|| name.to_string());
+        let file_mod = self
+            .nested_file
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
         Some(self.module(&m, None, &file_mod))
     }
 
-    fn module(&mut self, m: &Module, outer: Option<HashMap<String, Sym>>, file_mod: &str) -> Rc<ModInfo> {
+    fn module(
+        &mut self,
+        m: &Module,
+        outer: Option<HashMap<String, Sym>>,
+        file_mod: &str,
+    ) -> Rc<ModInfo> {
         if let Some(i) = self.infos.get(&m.name) {
             return i.clone();
         }
@@ -536,7 +631,9 @@ impl<'a> Analyzer<'a> {
         let mloc = sc.loc(m.span);
         // EXTENDS
         for e in &m.extends {
-            let Some(ei) = self.info_for(e, &mloc) else { continue };
+            let Some(ei) = self.info_for(e, &mloc) else {
+                continue;
+            };
             for (n, s) in &ei.exports {
                 self.merge_extend(&mut sc, n, s);
                 info.exports.push((n.clone(), s.clone()));
@@ -549,19 +646,31 @@ impl<'a> Analyzer<'a> {
                 Unit::Variables(vs) => vs.first().map(|(_, s)| ("A VARIABLE declaration", *s)),
                 Unit::Constants(cs) => cs.first().map(|d| ("A declaration", d.span)),
                 Unit::Module(inner) => Some(("A MODULE ", inner.span)),
-                Unit::TheoremFull(t) => Some((if t.proof.is_some() { "A proof" } else { "A THEOREM" }, t.span)),
+                Unit::TheoremFull(t) => Some((
+                    if t.proof.is_some() {
+                        "A proof"
+                    } else {
+                        "A THEOREM"
+                    },
+                    t.span,
+                )),
                 Unit::Assume(_, e, _) => Some(("An ASSUME", e.span)),
                 Unit::UseOrHide(uh) => Some(("A USE or HIDE", uh.span)),
                 _ => None,
             };
             if let Some((what, span)) = section {
                 let prefix = format!("{}@", m.name);
-                if sc.syms.values().any(|s| s.kind == (Kind::Recursive { defined: false }) && s.origin.starts_with(&prefix)) {
+                if sc.syms.values().any(|s| {
+                    s.kind == (Kind::Recursive { defined: false }) && s.origin.starts_with(&prefix)
+                }) {
                     let loc = sc.loc(span);
                     self.err(
                         code::RECURSIVE_SECTION_CONTAINS_ILLEGAL_DEFINITION,
                         &loc,
-                        format!("{} may not appear within a recursive definition section.", what),
+                        format!(
+                            "{} may not appear within a recursive definition section.",
+                            what
+                        ),
                     );
                 }
             }
@@ -569,7 +678,13 @@ impl<'a> Analyzer<'a> {
                 Unit::Variables(vs) => {
                     for (n, s) in vs {
                         let loc = sc.loc(*s);
-                        let sym = Sym::simple(Kind::Variable, 0, VARIABLE_LEVEL, loc.clone(), format!("{}@{}", m.name, loc));
+                        let sym = Sym::simple(
+                            Kind::Variable,
+                            0,
+                            VARIABLE_LEVEL,
+                            loc.clone(),
+                            format!("{}@{}", m.name, loc),
+                        );
                         if self.add_symbol(&mut sc, n, sym.clone()) {
                             info.exports.push((n.clone(), sym.clone()));
                             info.decls.push((n.clone(), sym));
@@ -579,7 +694,13 @@ impl<'a> Analyzer<'a> {
                 Unit::Constants(cs) => {
                     for d in cs {
                         let loc = sc.loc(d.span);
-                        let sym = Sym::simple(Kind::Constant, d.arity, CONSTANT_LEVEL, loc.clone(), format!("{}@{}", m.name, loc));
+                        let sym = Sym::simple(
+                            Kind::Constant,
+                            d.arity,
+                            CONSTANT_LEVEL,
+                            loc.clone(),
+                            format!("{}@{}", m.name, loc),
+                        );
                         if self.add_symbol(&mut sc, &d.name, sym.clone()) {
                             info.exports.push((d.name.clone(), sym.clone()));
                             info.decls.push((d.name.clone(), sym));
@@ -589,7 +710,13 @@ impl<'a> Analyzer<'a> {
                 Unit::Recursive(ds) => {
                     for d in ds {
                         let loc = sc.loc(d.span);
-                        let sym = Sym::simple(Kind::Recursive { defined: false }, d.arity, 0, loc.clone(), format!("{}@{}", m.name, loc));
+                        let sym = Sym::simple(
+                            Kind::Recursive { defined: false },
+                            d.arity,
+                            0,
+                            loc.clone(),
+                            format!("{}@{}", m.name, loc),
+                        );
                         self.add_symbol(&mut sc, &d.name, sym);
                     }
                 }
@@ -602,7 +729,8 @@ impl<'a> Analyzer<'a> {
                 }
                 Unit::Instance(i) => {
                     if let Some(ti) = self.instance(&mut sc, i, &[]) {
-                        let decl_names: HashSet<&String> = ti.decls.iter().map(|(n, _)| n).collect();
+                        let decl_names: HashSet<&String> =
+                            ti.decls.iter().map(|(n, _)| n).collect();
                         for (n, s) in &ti.exports {
                             if decl_names.contains(n) || s.local {
                                 continue;
@@ -631,7 +759,13 @@ impl<'a> Analyzer<'a> {
                     }
                     if let Some(n) = name {
                         let loc = sc.loc(e.span);
-                        let sym = Sym::simple(Kind::Theorem, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        let sym = Sym::simple(
+                            Kind::Theorem,
+                            0,
+                            lvl,
+                            loc.clone(),
+                            format!("{}@{}", m.name, loc),
+                        );
                         if self.add_definition(&mut sc, n, sym.clone(), e.span) {
                             info.exports.push((n.clone(), sym));
                         }
@@ -641,7 +775,13 @@ impl<'a> Analyzer<'a> {
                     let lvl = self.expr(&mut sc, e);
                     if let Some(n) = name {
                         let loc = sc.loc(e.span);
-                        let sym = Sym::simple(Kind::Theorem, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        let sym = Sym::simple(
+                            Kind::Theorem,
+                            0,
+                            lvl,
+                            loc.clone(),
+                            format!("{}@{}", m.name, loc),
+                        );
                         if self.add_definition(&mut sc, n, sym.clone(), e.span) {
                             info.exports.push((n.clone(), sym));
                         }
@@ -657,8 +797,13 @@ impl<'a> Analyzer<'a> {
                     let mut named = None;
                     if let Some(n) = &t.name {
                         let loc = sc.loc(t.span);
-                        let k = if matches!(t.stmt, Statement::AssumeProve(_)) { Kind::TheoremAP } else { Kind::Theorem };
-                        let mut sym = Sym::simple(k, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
+                        let k = if matches!(t.stmt, Statement::AssumeProve(_)) {
+                            Kind::TheoremAP
+                        } else {
+                            Kind::Theorem
+                        };
+                        let mut sym =
+                            Sym::simple(k, 0, lvl, loc.clone(), format!("{}@{}", m.name, loc));
                         if let Statement::Expr(e) = &t.stmt {
                             sym.occ_max = Some(Rc::new(occ_max(e)));
                         }
@@ -680,7 +825,11 @@ impl<'a> Analyzer<'a> {
                 Unit::Module(inner) => {
                     let iloc = sc.loc(inner.span);
                     if m.extends.contains(&inner.name) || nested_names.contains(&inner.name) {
-                        let other = self.ms.get_parsed(&inner.name).map(|o| sc.loc(o.span)).unwrap_or_else(|| NULL_LOC.into());
+                        let other = self
+                            .ms
+                            .get_parsed(&inner.name)
+                            .map(|o| sc.loc(o.span))
+                            .unwrap_or_else(|| NULL_LOC.into());
                         self.err(
                             code::MODULE_REDEFINED,
                             &iloc,
@@ -691,7 +840,8 @@ impl<'a> Analyzer<'a> {
                         );
                     }
                     nested_names.insert(inner.name.clone());
-                    self.nested_file.insert(inner.name.clone(), file_mod.to_string());
+                    self.nested_file
+                        .insert(inner.name.clone(), file_mod.to_string());
                     let syms = sc.syms.clone();
                     self.module(inner, Some(syms), file_mod);
                 }
@@ -702,7 +852,10 @@ impl<'a> Analyzer<'a> {
         let mut undefined: Vec<(String, String)> = sc
             .syms
             .iter()
-            .filter(|(_, s)| s.kind == Kind::Recursive { defined: false } && s.origin.starts_with(&format!("{}@", m.name)))
+            .filter(|(_, s)| {
+                s.kind == Kind::Recursive { defined: false }
+                    && s.origin.starts_with(&format!("{}@", m.name))
+            })
             .map(|(n, s)| (n.clone(), s.loc.clone()))
             .collect();
         undefined.sort();
@@ -710,7 +863,10 @@ impl<'a> Analyzer<'a> {
             self.err(
                 code::RECURSIVE_OPERATOR_DECLARED_BUT_NOT_DEFINED,
                 &loc,
-                format!("Symbol {} declared in RECURSIVE statement but not defined.", n),
+                format!(
+                    "Symbol {} declared in RECURSIVE statement but not defined.",
+                    n
+                ),
             );
         }
         {
@@ -753,7 +909,11 @@ impl<'a> Analyzer<'a> {
                 .collect();
             self.lint.insert(
                 m.name.clone(),
-                ModLint { records: std::mem::take(&mut sc.records), syms, extends: m.extends.clone() },
+                ModLint {
+                    records: std::mem::take(&mut sc.records),
+                    syms,
+                    extends: m.extends.clone(),
+                },
             );
             self.file_order.push(m.name.clone());
             self.cur_file.pop();
@@ -774,14 +934,23 @@ impl<'a> Analyzer<'a> {
                 if old.origin == s.origin {
                     return;
                 }
-                let kind_of = |s: &Sym| if s.kind.class() == 1 { "declaration" } else { "definition" };
+                let kind_of = |s: &Sym| {
+                    if s.kind.class() == 1 {
+                        "declaration"
+                    } else {
+                        "definition"
+                    }
+                };
                 if old.kind.class() == s.kind.class() {
                     let (k, l) = (kind_of(old), old.loc.clone());
                     let loc = s.loc.clone();
                     self.err(
                         code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
                         &loc,
-                        format!("Warning: the {} of '{}' conflicts with \nits {} at {}.", k, n, k, l),
+                        format!(
+                            "Warning: the {} of '{}' conflicts with \nits {} at {}.",
+                            k, n, k, l
+                        ),
                     );
                 } else {
                     let (k1, k2, l) = (kind_of(s), kind_of(old), old.loc.clone());
@@ -789,7 +958,10 @@ impl<'a> Analyzer<'a> {
                     self.err(
                         code::EXTENDED_MODULES_SYMBOL_UNIFICATION_CONFLICT,
                         &loc,
-                        format!("The {} of '{}' conflicts with \nits {} at {}.", k1, n, k2, l),
+                        format!(
+                            "The {} of '{}' conflicts with \nits {} at {}.",
+                            k1, n, k2, l
+                        ),
                     );
                 }
             }
@@ -817,7 +989,10 @@ impl<'a> Analyzer<'a> {
                     self.err(
                         code::BUILT_IN_SYMBOL_REDEFINED,
                         &loc,
-                        format!("Symbol {} is a built-in operator, and cannot be redefined.", n),
+                        format!(
+                            "Symbol {} is a built-in operator, and cannot be redefined.",
+                            n
+                        ),
                     );
                     return false;
                 }
@@ -849,7 +1024,10 @@ impl<'a> Analyzer<'a> {
                     self.err(
                         code::BUILT_IN_SYMBOL_REDEFINED,
                         loc,
-                        format!("Symbol {} is a built-in operator, and cannot be redefined.", n),
+                        format!(
+                            "Symbol {} is a built-in operator, and cannot be redefined.",
+                            n
+                        ),
                     );
                 } else if c.kind.class() != s.kind.class() || c.arity != s.arity {
                     self.err(
@@ -881,7 +1059,14 @@ impl<'a> Analyzer<'a> {
                 true
             }
             Some(c) if c.kind == Kind::BuiltIn => {
-                self.err(code::BUILT_IN_SYMBOL_REDEFINED, &loc, format!("Symbol {} is a built-in operator, and cannot be redefined.", n));
+                self.err(
+                    code::BUILT_IN_SYMBOL_REDEFINED,
+                    &loc,
+                    format!(
+                        "Symbol {} is a built-in operator, and cannot be redefined.",
+                        n
+                    ),
+                );
                 false
             }
             Some(c) if c.kind == (Kind::Recursive { defined: false }) => {
@@ -889,7 +1074,10 @@ impl<'a> Analyzer<'a> {
                     self.err(
                         code::RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH,
                         &loc,
-                        format!("Definition of {} has different arity than its RECURSIVE declaration.", n),
+                        format!(
+                            "Definition of {} has different arity than its RECURSIVE declaration.",
+                            n
+                        ),
                     );
                 }
                 let mut s = s;
@@ -898,7 +1086,11 @@ impl<'a> Analyzer<'a> {
                 true
             }
             Some(_) => {
-                self.err(code::SYMBOL_REDEFINED, &loc, format!("Operator {} already defined or declared.", n));
+                self.err(
+                    code::SYMBOL_REDEFINED,
+                    &loc,
+                    format!("Operator {} already defined or declared.", n),
+                );
                 false
             }
         }
@@ -912,9 +1104,18 @@ impl<'a> Analyzer<'a> {
         let sym = match &d.kind {
             DefKind::Op { params, body } => {
                 let base = sc.locals.len();
-                let is_rec = matches!(sc.lookup(&d.name).map(|s| &s.kind), Some(Kind::Recursive { defined: false }));
+                let is_rec = matches!(
+                    sc.lookup(&d.name).map(|s| &s.kind),
+                    Some(Kind::Recursive { defined: false })
+                );
                 for (pi, p) in params.iter().enumerate() {
-                    let ps = Sym::simple(Kind::Param, p.arity(), 0, loc.clone(), format!("{}#{}#{}", origin, pi, p.name()));
+                    let ps = Sym::simple(
+                        Kind::Param,
+                        p.arity(),
+                        0,
+                        loc.clone(),
+                        format!("{}#{}#{}", origin, pi, p.name()),
+                    );
                     self.add_symbol(sc, p.name(), ps);
                 }
                 let saved_rec = std::mem::take(&mut sc.recursive_params);
@@ -932,7 +1133,10 @@ impl<'a> Analyzer<'a> {
                 sc.locals.truncate(base);
                 let used = params.iter().map(|p| occurs(body, p.name())).collect();
                 let occ = occ_max(body);
-                let param_max = params.iter().map(|p| occ.get(p.name()).copied().unwrap_or(3)).collect();
+                let param_max = params
+                    .iter()
+                    .map(|p| occ.get(p.name()).copied().unwrap_or(3))
+                    .collect();
                 Sym {
                     kind: Kind::Def,
                     arity: params.len(),
@@ -957,9 +1161,16 @@ impl<'a> Analyzer<'a> {
                         BoundPat::Tuple(_) => 1,
                     })
                     .sum();
-                let sym = Sym { local: d.local, ..Sym::simple(Kind::FunDef(nvars), 0, 0, loc.clone(), origin) };
+                let sym = Sym {
+                    local: d.local,
+                    ..Sym::simple(Kind::FunDef(nvars), 0, 0, loc.clone(), origin)
+                };
                 // A function definition is visible in its own body.
-                let added = if top { self.add_definition(sc, &d.name, sym.clone(), d.span) } else { self.add_local_def(sc, &d.name, sym.clone(), d.span) };
+                let added = if top {
+                    self.add_definition(sc, &d.name, sym.clone(), d.span)
+                } else {
+                    self.add_local_def(sc, &d.name, sym.clone(), d.span)
+                };
                 let base = sc.locals.len();
                 let mut lvl = self.bounds(sc, bounds);
                 let saved_def = std::mem::replace(&mut sc.in_def, true);
@@ -969,11 +1180,17 @@ impl<'a> Analyzer<'a> {
                 sc.in_def = saved_def;
                 let decl_built = built_from_declarations(sc, body);
                 sc.locals.truncate(base);
-                let sym = Sym { level: lvl, decl_built, ..sym };
+                let sym = Sym {
+                    level: lvl,
+                    decl_built,
+                    ..sym
+                };
                 if added {
                     if top {
                         sc.syms.insert(d.name.clone(), sym.clone());
-                    } else if let Some(slot) = sc.locals.iter_mut().rev().find(|(k, _)| *k == d.name) {
+                    } else if let Some(slot) =
+                        sc.locals.iter_mut().rev().find(|(k, _)| *k == d.name)
+                    {
                         slot.1 = sym.clone();
                     }
                     return Some(sym);
@@ -983,7 +1200,13 @@ impl<'a> Analyzer<'a> {
             DefKind::Inst { params, inst } => {
                 let base = sc.locals.len();
                 for p in params {
-                    let ps = Sym::simple(Kind::Param, p.arity(), 0, loc.clone(), format!("{}#{}", origin, p.name()));
+                    let ps = Sym::simple(
+                        Kind::Param,
+                        p.arity(),
+                        0,
+                        loc.clone(),
+                        format!("{}#{}", origin, p.name()),
+                    );
                     self.add_symbol(sc, p.name(), ps);
                 }
                 let pnames: Vec<String> = params.iter().map(|p| p.name().to_string()).collect();
@@ -993,12 +1216,25 @@ impl<'a> Analyzer<'a> {
                 Sym {
                     local: d.local,
                     param_arities: params.iter().map(|p| p.arity()).collect(),
-                    inst: Some(Rc::new((params.iter().map(|p| p.name().to_string()).collect(), inst.subst.clone()))),
-                    ..Sym::simple(Kind::ModDef(inst.module.clone()), params.len(), 0, loc.clone(), origin)
+                    inst: Some(Rc::new((
+                        params.iter().map(|p| p.name().to_string()).collect(),
+                        inst.subst.clone(),
+                    ))),
+                    ..Sym::simple(
+                        Kind::ModDef(inst.module.clone()),
+                        params.len(),
+                        0,
+                        loc.clone(),
+                        origin,
+                    )
                 }
             }
         };
-        let ok = if top { self.add_definition(sc, &d.name, sym.clone(), d.span) } else { self.add_local_def(sc, &d.name, sym.clone(), d.span) };
+        let ok = if top {
+            self.add_definition(sc, &d.name, sym.clone(), d.span)
+        } else {
+            self.add_local_def(sc, &d.name, sym.clone(), d.span)
+        };
         if ok {
             Some(sym)
         } else {
@@ -1014,18 +1250,34 @@ impl<'a> Analyzer<'a> {
                 true
             }
             Some(c) if c.kind == Kind::BuiltIn => {
-                self.err(code::BUILT_IN_SYMBOL_REDEFINED, &loc, format!("Symbol {} is a built-in operator, and cannot be redefined.", n));
+                self.err(
+                    code::BUILT_IN_SYMBOL_REDEFINED,
+                    &loc,
+                    format!(
+                        "Symbol {} is a built-in operator, and cannot be redefined.",
+                        n
+                    ),
+                );
                 false
             }
             Some(_) => {
-                self.err(code::SYMBOL_REDEFINED, &loc, format!("Operator {} already defined or declared.", n));
+                self.err(
+                    code::SYMBOL_REDEFINED,
+                    &loc,
+                    format!("Operator {} already defined or declared.", n),
+                );
                 false
             }
         }
     }
 
     /// Check an INSTANCE and its substitutions; returns the target's info.
-    fn instance(&mut self, sc: &mut Scope, i: &Instance, _params: &[String]) -> Option<Rc<ModInfo>> {
+    fn instance(
+        &mut self,
+        sc: &mut Scope,
+        i: &Instance,
+        _params: &[String],
+    ) -> Option<Rc<ModInfo>> {
         let def_span = sc.inst_def_span.take().unwrap_or(i.span);
         let iloc = sc.loc(i.span);
         let ti = self.info_for(&i.module, &iloc)?;
@@ -1038,7 +1290,12 @@ impl<'a> Analyzer<'a> {
                     format!("Multiple substitutions for symbol '{}' in substitution.", n),
                 );
             }
-            let decl = ti.decls.iter().rev().find(|(k, _)| k == n).map(|(_, s)| s.clone());
+            let decl = ti
+                .decls
+                .iter()
+                .rev()
+                .find(|(k, _)| k == n)
+                .map(|(_, s)| s.clone());
             match decl {
                 None => {
                     self.err(
@@ -1052,7 +1309,11 @@ impl<'a> Analyzer<'a> {
                     self.expr(sc, e);
                 }
                 Some(d) => {
-                    let l = if d.arity > 0 { self.op_arg(sc, e, d.arity, n, 0, true) } else { self.expr(sc, e) };
+                    let l = if d.arity > 0 {
+                        self.op_arg(sc, e, d.arity, n, 0, true)
+                    } else {
+                        self.expr(sc, e)
+                    };
                     if let Some(&m) = ti.subst_max.get(n) {
                         if l > m {
                             let loc = sc.loc(def_span);
@@ -1129,7 +1390,16 @@ impl<'a> Analyzer<'a> {
                         NewKind::Temporal => 3,
                     };
                     let loc = sc.loc(ns.span);
-                    let s = Sym { kind: Kind::Bound, ..Sym::simple(Kind::Bound, ns.decl.arity, level, loc.clone(), format!("new@{}", loc)) };
+                    let s = Sym {
+                        kind: Kind::Bound,
+                        ..Sym::simple(
+                            Kind::Bound,
+                            ns.decl.arity,
+                            level,
+                            loc.clone(),
+                            format!("new@{}", loc),
+                        )
+                    };
                     self.add_symbol(sc, &ns.decl.name, s);
                 }
                 Assumption::AssumeProve(inner) => {
@@ -1145,7 +1415,12 @@ impl<'a> Analyzer<'a> {
     /// From the step's keyword (after the step name and one space) to `end`.
     fn step_kw_span(s: &ProofStep, end: Span) -> Span {
         let col = s.span.col + s.name.chars().count() as u32 + 1;
-        Span { line: s.span.line, col, end_line: end.end_line, end_col: end.end_col }
+        Span {
+            line: s.span.line,
+            col,
+            end_line: end.end_line,
+            end_col: end.end_col,
+        }
     }
 
     fn proof(&mut self, sc: &mut Scope, p: &Proof) {
@@ -1161,7 +1436,8 @@ impl<'a> Analyzer<'a> {
                         StepKind::UseOrHide(u) => self.use_or_hide(sc, u),
                         StepKind::Instance(i) => {
                             if let Some(ti) = self.instance(sc, i, &[]) {
-                                let decl_names: HashSet<&String> = ti.decls.iter().map(|(n, _)| n).collect();
+                                let decl_names: HashSet<&String> =
+                                    ti.decls.iter().map(|(n, _)| n).collect();
                                 for (n, s) in &ti.exports {
                                     if !decl_names.contains(n) && sc.lookup(n).is_none() {
                                         sc.locals.push((n.clone(), s.clone()));
@@ -1179,7 +1455,11 @@ impl<'a> Analyzer<'a> {
                             if sc.goal_level == TEMPORAL_LEVEL && l > CONSTANT_LEVEL {
                                 let loc = sc.loc(Self::step_kw_span(s, e.span));
                                 if matches!(s.kind, StepKind::Case(_)) {
-                                    self.err(code::TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE, &loc, "Non-constant CASE for temporal goal.");
+                                    self.err(
+                                        code::TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE,
+                                        &loc,
+                                        "Non-constant CASE for temporal goal.",
+                                    );
                                 } else {
                                     self.err(
                                         code::TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE,
@@ -1267,7 +1547,11 @@ impl<'a> Analyzer<'a> {
                 if let Fact::Expr(e) = f {
                     let ok = match &e.kind {
                         ExprKind::OpApp { path, name, .. } if path.is_empty() => {
-                            name.starts_with('<') || matches!(sc.lookup(name).map(|s| &s.kind), Some(Kind::Theorem | Kind::TheoremAP) | None)
+                            name.starts_with('<')
+                                || matches!(
+                                    sc.lookup(name).map(|s| &s.kind),
+                                    Some(Kind::Theorem | Kind::TheoremAP) | None
+                                )
                         }
                         ExprKind::OpApp { .. } => true,
                         _ => false,
@@ -1290,7 +1574,11 @@ impl<'a> Analyzer<'a> {
                     ExprKind::OpApp { path, name, args } if path.is_empty() && args.is_empty() => {
                         if !is_selector(name) && sc.lookup(name).is_none() {
                             let loc = sc.loc(e.span);
-                            self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", name));
+                            self.err(
+                                code::SYMBOL_UNDEFINED,
+                                &loc,
+                                format!("Unknown operator: `{}'.", name),
+                            );
                         }
                     }
                     _ => {
@@ -1322,7 +1610,13 @@ impl<'a> Analyzer<'a> {
 
     fn bind(&mut self, sc: &mut Scope, n: &str, span: Option<Span>) {
         let loc = span.map(|s| sc.loc(s)).unwrap_or_else(|| NULL_LOC.into());
-        let s = Sym::simple(Kind::Bound, 0, 0, loc.clone(), format!("bound@{}@{}#{}", loc, sc.locals.len(), n));
+        let s = Sym::simple(
+            Kind::Bound,
+            0,
+            0,
+            loc.clone(),
+            format!("bound@{}@{}#{}", loc, sc.locals.len(), n),
+        );
         self.add_symbol(sc, n, s);
     }
 
@@ -1430,7 +1724,11 @@ impl<'a> Analyzer<'a> {
                 }
                 let bl = self.expr(sc, body);
                 sc.locals.truncate(base);
-                let op = if matches!(e.kind, ExprKind::Forall(..)) { "$BoundedForall" } else { "$BoundedExists" };
+                let op = if matches!(e.kind, ExprKind::Forall(..)) {
+                    "$BoundedForall"
+                } else {
+                    "$BoundedExists"
+                };
                 let mut l = bl;
                 for (sl, ss) in &set_levels {
                     if *sl == TEMPORAL_LEVEL {
@@ -1447,7 +1745,11 @@ impl<'a> Analyzer<'a> {
                     }
                     if bl == TEMPORAL_LEVEL && *sl == ACTION_LEVEL {
                         let loc = sc.loc(*ss);
-                        self.err(code::QUANTIFIED_TEMPORAL_FORMULA_WITH_ACTION_LEVEL_BOUND, &loc, "Action-level bound of quantified temporal formula.");
+                        self.err(
+                            code::QUANTIFIED_TEMPORAL_FORMULA_WITH_ACTION_LEVEL_BOUND,
+                            &loc,
+                            "Action-level bound of quantified temporal formula.",
+                        );
                     }
                     l = l.max(*sl);
                 }
@@ -1499,9 +1801,18 @@ impl<'a> Analyzer<'a> {
             ExprKind::FunSet(a, b) => self.expr(sc, a).max(self.expr(sc, b)),
             ExprKind::FunApp(f, args) => {
                 if args.len() >= 2 {
-                    if let ExprKind::OpApp { path, name, args: fa } = &f.kind {
+                    if let ExprKind::OpApp {
+                        path,
+                        name,
+                        args: fa,
+                    } = &f.kind
+                    {
                         if path.is_empty() && fa.is_empty() {
-                            if let Some(Sym { kind: Kind::FunDef(n), .. }) = sc.lookup(name) {
+                            if let Some(Sym {
+                                kind: Kind::FunDef(n),
+                                ..
+                            }) = sc.lookup(name)
+                            {
                                 let n = *n;
                                 if n != args.len() {
                                     let loc = sc.loc(span);
@@ -1525,16 +1836,26 @@ impl<'a> Analyzer<'a> {
             }
             ExprKind::Record(fs) | ExprKind::RecordSet(fs) => {
                 let mut l = 0;
-                let floc: Vec<String> = fs.iter().map(|(n, v)| self.field_loc(sc, span, v.span, n)).collect();
+                let floc: Vec<String> = fs
+                    .iter()
+                    .map(|(n, v)| self.field_loc(sc, span, v.span, n))
+                    .collect();
                 for (i, (n, v)) in fs.iter().enumerate() {
                     if fs[..i].iter().any(|(m, _)| m == n) {
-                        self.err(code::RECORD_CONSTRUCTOR_FIELD_REDEFINITION, &floc[i], "Non-unique fields in constructor.");
+                        self.err(
+                            code::RECORD_CONSTRUCTOR_FIELD_REDEFINITION,
+                            &floc[i],
+                            "Non-unique fields in constructor.",
+                        );
                     }
                     l = l.max(self.expr(sc, v));
                 }
                 if sc.file_level {
                     // Linter.lintRecords (evaluated when the module is done).
-                    let built: Vec<bool> = fs.iter().map(|(_, v)| built_from_declarations(sc, v)).collect();
+                    let built: Vec<bool> = fs
+                        .iter()
+                        .map(|(_, v)| built_from_declarations(sc, v))
+                        .collect();
                     sc.records.push(RecordInfo {
                         fields: fs.iter().map(|(n, _)| n.clone()).collect(),
                         field_locs: floc,
@@ -1561,17 +1882,33 @@ impl<'a> Analyzer<'a> {
             ExprKind::At => {
                 if sc.except_depth == 0 && !sc.in_proof {
                     let loc = sc.loc(span);
-                    self.err(code::FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED, &loc, "@ used where its meaning is not defined.");
+                    self.err(
+                        code::FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED,
+                        &loc,
+                        "@ used where its meaning is not defined.",
+                    );
                 }
                 0
             }
             ExprKind::Prime(a) => {
                 if let ExprKind::OpApp { path, name, args } = &a.kind {
-                    if path.is_empty() && args.is_empty() && sc.recursive_params.iter().skip(1).any(|p| p == name) {
-                        let j = sc.recursive_params.iter().skip(1).position(|p| p == name).unwrap();
+                    if path.is_empty()
+                        && args.is_empty()
+                        && sc.recursive_params.iter().skip(1).any(|p| p == name)
+                    {
+                        let j = sc
+                            .recursive_params
+                            .iter()
+                            .skip(1)
+                            .position(|p| p == name)
+                            .unwrap();
                         let loc = sc.loc(span);
                         let op = sc.recursive_params[0].clone();
-                        self.err(code::RECURSIVE_OPERATOR_PRIMES_PARAMETER, &loc, format!("Argument {} of recursive operator {} is primed", j + 1, op));
+                        self.err(
+                            code::RECURSIVE_OPERATOR_PRIMES_PARAMETER,
+                            &loc,
+                            format!("Argument {} of recursive operator {} is primed", j + 1, op),
+                        );
                     }
                 }
                 let l = self.expr(sc, a);
@@ -1591,20 +1928,36 @@ impl<'a> Analyzer<'a> {
             ExprKind::BoxAction(a, v) | ExprKind::AngleAction(a, v) => {
                 let la = self.expr(sc, a);
                 let lv = self.expr(sc, v);
-                let op = if matches!(e.kind, ExprKind::BoxAction(..)) { "$SquareAct" } else { "$AngleAct" };
+                let op = if matches!(e.kind, ExprKind::BoxAction(..)) {
+                    "$SquareAct"
+                } else {
+                    "$AngleAct"
+                };
                 self.level_check(sc, op, &[la, lv], &[2, 1], span);
                 ACTION_LEVEL
             }
             ExprKind::Always(a) | ExprKind::Eventually(a) => {
                 let l = self.expr(sc, a);
                 let always = matches!(e.kind, ExprKind::Always(_));
-                let ok_form = if always { matches!(a.kind, ExprKind::BoxAction(..)) } else { matches!(a.kind, ExprKind::AngleAction(..)) };
+                let ok_form = if always {
+                    matches!(a.kind, ExprKind::BoxAction(..))
+                } else {
+                    matches!(a.kind, ExprKind::AngleAction(..))
+                };
                 if l == ACTION_LEVEL && !ok_form && is_appl(a) {
                     let loc = sc.loc(span);
                     if always {
-                        self.err(code::ALWAYS_PROPERTY_SENSITIVE_TO_STUTTERING, &loc, "[] followed by action not of form [A]_v.");
+                        self.err(
+                            code::ALWAYS_PROPERTY_SENSITIVE_TO_STUTTERING,
+                            &loc,
+                            "[] followed by action not of form [A]_v.",
+                        );
                     } else {
-                        self.err(code::EVENTUALLY_PROPERTY_SENSITIVE_TO_STUTTERING, &loc, "<> followed by action not of form <<A>>_v.");
+                        self.err(
+                            code::EVENTUALLY_PROPERTY_SENSITIVE_TO_STUTTERING,
+                            &loc,
+                            "<> followed by action not of form <<A>>_v.",
+                        );
                     }
                 }
                 TEMPORAL_LEVEL
@@ -1623,7 +1976,11 @@ impl<'a> Analyzer<'a> {
             }
             ExprKind::WF(v, a) | ExprKind::SF(v, a) => {
                 let (lv, la) = (self.expr(sc, v), self.expr(sc, a));
-                let op = if matches!(e.kind, ExprKind::WF(..)) { "$WF" } else { "$SF" };
+                let op = if matches!(e.kind, ExprKind::WF(..)) {
+                    "$WF"
+                } else {
+                    "$SF"
+                };
                 self.level_check(sc, op, &[lv, la], &[1, 2], span);
                 TEMPORAL_LEVEL
             }
@@ -1644,12 +2001,20 @@ impl<'a> Analyzer<'a> {
             ExprKind::Label(name, body) => {
                 let loc = sc.loc(span);
                 if !sc.in_def {
-                    self.err(code::LABEL_NOT_IN_DEFINITION_OR_PROOF_STEP, &loc, "Label not in definition or proof step.");
+                    self.err(
+                        code::LABEL_NOT_IN_DEFINITION_OR_PROOF_STEP,
+                        &loc,
+                        "Label not in definition or proof step.",
+                    );
                 } else if !name.is_empty() {
                     let base = name.split('(').next().unwrap_or(name).to_string();
                     let dup = !sc.labels.last_mut().unwrap().insert(base.clone());
                     if dup {
-                        self.err(code::LABEL_REDEFINITION, &loc, format!("Duplicate label `{}'.", base));
+                        self.err(
+                            code::LABEL_REDEFINITION,
+                            &loc,
+                            format!("Duplicate label `{}'.", base),
+                        );
                     }
                 }
                 sc.labels.push(HashSet::new());
@@ -1663,11 +2028,23 @@ impl<'a> Analyzer<'a> {
     /// Built-in operators with level constraints, or user-defined operator
     /// symbols (`+`, `\prec`, ...).
     fn builtin_or_user_op(&mut self, sc: &mut Scope, name: &str, args: &[Expr], span: Span) -> u8 {
-        let builtin = matches!(sc.lookup(name), Some(Sym { kind: Kind::BuiltIn, .. }));
+        let builtin = matches!(
+            sc.lookup(name),
+            Some(Sym {
+                kind: Kind::BuiltIn,
+                ..
+            })
+        );
         if builtin {
             let ls = self.exprs(sc, args);
             let max: u8 = 2;
-            self.level_check(sc, crate::parser::sany_canonical(name), &ls, &vec![max; ls.len()], span);
+            self.level_check(
+                sc,
+                crate::parser::sany_canonical(name),
+                &ls,
+                &vec![max; ls.len()],
+                span,
+            );
             return ls.into_iter().max().unwrap_or(0);
         }
         self.op_app(sc, &[], name, args, span)
@@ -1675,11 +2052,23 @@ impl<'a> Analyzer<'a> {
 
     /// An argument in a position where an operator of arity `k` is expected
     /// (`k > 0`), or an expression (`k == 0`).
-    fn op_arg(&mut self, sc: &mut Scope, a: &Expr, k: usize, op: &str, pos: usize, subst: bool) -> u8 {
+    fn op_arg(
+        &mut self,
+        sc: &mut Scope,
+        a: &Expr,
+        k: usize,
+        op: &str,
+        pos: usize,
+        subst: bool,
+    ) -> u8 {
         if k == 0 {
             if let ExprKind::Lambda(..) = a.kind {
                 let loc = sc.loc(a.span);
-                self.err(code::LAMBDA_GIVEN_WHERE_EXPRESSION_REQUIRED, &loc, "LAMBDA expression used where an expression is required.");
+                self.err(
+                    code::LAMBDA_GIVEN_WHERE_EXPRESSION_REQUIRED,
+                    &loc,
+                    "LAMBDA expression used where an expression is required.",
+                );
                 return 0;
             }
             return self.expr(sc, a);
@@ -1703,14 +2092,34 @@ impl<'a> Analyzer<'a> {
                 self.expr(sc, a)
             }
             ExprKind::OpApp { path, name, args } if args.is_empty() => {
-                let found_sym = if path.is_empty() { sc.lookup(name).cloned() } else { self.resolve_path(sc, path, name, a.span) };
-                let higher = found_sym.as_ref().map(|s| s.param_arities.iter().any(|&x| x > 0)).unwrap_or(false);
-                let found = found_sym.map(|s| (if higher && !subst { usize::MAX } else { s.arity }, s.level));
+                let found_sym = if path.is_empty() {
+                    sc.lookup(name).cloned()
+                } else {
+                    self.resolve_path(sc, path, name, a.span)
+                };
+                let higher = found_sym
+                    .as_ref()
+                    .map(|s| s.param_arities.iter().any(|&x| x > 0))
+                    .unwrap_or(false);
+                let found = found_sym.map(|s| {
+                    (
+                        if higher && !subst {
+                            usize::MAX
+                        } else {
+                            s.arity
+                        },
+                        s.level,
+                    )
+                });
                 match found {
                     None => {
                         if path.is_empty() {
                             let loc = sc.loc(a.span);
-                            self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", name));
+                            self.err(
+                                code::SYMBOL_UNDEFINED,
+                                &loc,
+                                format!("Unknown operator: `{}'.", name),
+                            );
                         }
                         0
                     }
@@ -1760,14 +2169,31 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Resolve `M(..)!N(..)!name` through module definitions.
-    fn resolve_path(&mut self, sc: &mut Scope, path: &[(String, Vec<Expr>)], name: &str, span: Span) -> Option<Sym> {
-        let full = format!("{}!{}", path.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("!"), name);
+    fn resolve_path(
+        &mut self,
+        sc: &mut Scope,
+        path: &[(String, Vec<Expr>)],
+        name: &str,
+        span: Span,
+    ) -> Option<Sym> {
+        let full = format!(
+            "{}!{}",
+            path.iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join("!"),
+            name
+        );
         let first = &path[0].0;
         let s0 = match sc.lookup(first).cloned() {
             Some(s) => s,
             None => {
                 let loc = sc.loc(span);
-                self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", full));
+                self.err(
+                    code::SYMBOL_UNDEFINED,
+                    &loc,
+                    format!("Unknown operator: `{}'.", full),
+                );
                 return None;
             }
         };
@@ -1791,7 +2217,11 @@ impl<'a> Analyzer<'a> {
                 Some(_) => return None,
                 None => {
                     let loc = sc.loc(span);
-                    self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", full));
+                    self.err(
+                        code::SYMBOL_UNDEFINED,
+                        &loc,
+                        format!("Unknown operator: `{}'.", full),
+                    );
                     return None;
                 }
             }
@@ -1804,13 +2234,24 @@ impl<'a> Analyzer<'a> {
             Some(s) if !s.local => Some(s.clone()),
             _ => {
                 let loc = sc.loc(span);
-                self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", full));
+                self.err(
+                    code::SYMBOL_UNDEFINED,
+                    &loc,
+                    format!("Unknown operator: `{}'.", full),
+                );
                 None
             }
         }
     }
 
-    fn op_app(&mut self, sc: &mut Scope, path: &[(String, Vec<Expr>)], name: &str, args: &[Expr], span: Span) -> u8 {
+    fn op_app(
+        &mut self,
+        sc: &mut Scope,
+        path: &[(String, Vec<Expr>)],
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> u8 {
         // Arguments of path components.
         let mut lvl = 0;
         let selector = !path.is_empty();
@@ -1845,7 +2286,11 @@ impl<'a> Analyzer<'a> {
                 }
                 None => {
                     let loc = sc.loc(span);
-                    self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", name));
+                    self.err(
+                        code::SYMBOL_UNDEFINED,
+                        &loc,
+                        format!("Unknown operator: `{}'.", name),
+                    );
                     for a in args {
                         self.expr(sc, a);
                     }
@@ -1855,7 +2300,11 @@ impl<'a> Analyzer<'a> {
         } else if path.iter().any(|(n, _)| is_selector(n)) || is_selector(name) {
             if !is_selector(&path[0].0) && sc.lookup(&path[0].0).is_none() {
                 let loc = sc.loc(span);
-                self.err(code::SYMBOL_UNDEFINED, &loc, format!("Unknown operator: `{}'.", path[0].0));
+                self.err(
+                    code::SYMBOL_UNDEFINED,
+                    &loc,
+                    format!("Unknown operator: `{}'.", path[0].0),
+                );
             }
             None
         } else {
@@ -1864,7 +2313,14 @@ impl<'a> Analyzer<'a> {
         let full = if path.is_empty() {
             name.to_string()
         } else {
-            format!("{}!{}", path.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("!"), name)
+            format!(
+                "{}!{}",
+                path.iter()
+                    .map(|(n, _)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join("!"),
+                name
+            )
         };
         let Some(sym) = sym else {
             for a in args {
@@ -1874,12 +2330,20 @@ impl<'a> Analyzer<'a> {
         };
         if sym.kind == Kind::TheoremAP {
             let loc = sc.loc(span);
-            self.err(code::ASSUME_PROVE_USED_WHERE_EXPRESSION_REQUIRED, &loc, "ASSUME/PROVE used where an expression is required.");
+            self.err(
+                code::ASSUME_PROVE_USED_WHERE_EXPRESSION_REQUIRED,
+                &loc,
+                "ASSUME/PROVE used where an expression is required.",
+            );
             return lvl;
         }
         if let (Kind::ModDef(_), true) = (&sym.kind, sym.arity == args.len()) {
             let loc = sc.loc(span);
-            self.err(code::OPERATOR_NAME_INCOMPLETE, &loc, format!("Operator name {} is incomplete.", full));
+            self.err(
+                code::OPERATOR_NAME_INCOMPLETE,
+                &loc,
+                format!("Operator name {} is incomplete.", full),
+            );
             return lvl;
         }
         if sym.arity != args.len() {
@@ -1904,12 +2368,16 @@ impl<'a> Analyzer<'a> {
         // Arguments of an instance `I(a)!Op`: constraints of the substituted
         // declarations.
         if path.len() == 1 {
-            if let Some(Sym { inst: Some(inst), .. }) = sc.lookup(&path[0].0).cloned() {
+            if let Some(Sym {
+                inst: Some(inst), ..
+            }) = sc.lookup(&path[0].0).cloned()
+            {
                 if let Some(occ) = &sym.occ_max {
                     for (j, pname) in inst.0.iter().enumerate() {
                         let al = path_levels[0].get(j).copied().unwrap_or(0);
                         for (d, e) in inst.1.iter() {
-                            if matches!(&e.kind, ExprKind::OpApp { path, name, args } if path.is_empty() && args.is_empty() && name == pname) {
+                            if matches!(&e.kind, ExprKind::OpApp { path, name, args } if path.is_empty() && args.is_empty() && name == pname)
+                            {
                                 if let Some(&m) = occ.get(d) {
                                     if al > m && bad_arg.is_none() {
                                         bad_arg = Some(j);
@@ -1975,7 +2443,23 @@ fn occ_max_at(e: &Expr, start: u8) -> HashMap<String, u8> {
                 args.iter().for_each(|x| go(x, cur, out));
             }
             Op { name, args } => {
-                let c = if matches!(name.as_str(), "=" | "/=" | "\\in" | "\\notin" | "\\subseteq" | "\\" | "\\intersect" | "\\union" | "SUBSET" | "UNION" | "DOMAIN") { two } else { cur };
+                let c = if matches!(
+                    name.as_str(),
+                    "=" | "/="
+                        | "\\in"
+                        | "\\notin"
+                        | "\\subseteq"
+                        | "\\"
+                        | "\\intersect"
+                        | "\\union"
+                        | "SUBSET"
+                        | "UNION"
+                        | "DOMAIN"
+                ) {
+                    two
+                } else {
+                    cur
+                };
                 args.iter().for_each(|x| go(x, c, out));
             }
             Prime(a) | Unchanged(a) => go(a, cur.min(1), out),
@@ -1993,7 +2477,13 @@ fn occ_max_at(e: &Expr, start: u8) -> HashMap<String, u8> {
                 go(b, two, out);
             }
             And(v) | Or(v) => v.iter().for_each(|x| go(x, cur, out)),
-            Not(a) | Always(a) | Eventually(a) | Label(_, a) | Lambda(_, a) | TemporalForall(_, a) | TemporalExists(_, a) => go(a, cur, out),
+            Not(a)
+            | Always(a)
+            | Eventually(a)
+            | Label(_, a)
+            | Lambda(_, a)
+            | TemporalForall(_, a)
+            | TemporalExists(_, a) => go(a, cur, out),
             Implies(a, b) | Equiv(a, b) | LeadsTo(a, b) | WhilePlus(a, b) => {
                 go(a, cur, out);
                 go(b, cur, out);
@@ -2021,7 +2511,9 @@ fn occ_max_at(e: &Expr, start: u8) -> HashMap<String, u8> {
                 go(b, cur, out);
             }
             Forall(bs, b) | Exists(bs, b) => {
-                bs.iter().filter_map(|x| x.set.as_ref()).for_each(|x| go(x, two, out));
+                bs.iter()
+                    .filter_map(|x| x.set.as_ref())
+                    .for_each(|x| go(x, two, out));
                 go(b, cur, out);
             }
             Choose(bd, b) | SetFilter(bd, b) => {
@@ -2031,7 +2523,9 @@ fn occ_max_at(e: &Expr, start: u8) -> HashMap<String, u8> {
                 go(b, two, out);
             }
             SetMap(b, bs) | FunDef(bs, b) => {
-                bs.iter().filter_map(|x| x.set.as_ref()).for_each(|x| go(x, two, out));
+                bs.iter()
+                    .filter_map(|x| x.set.as_ref())
+                    .for_each(|x| go(x, two, out));
                 go(b, two, out);
             }
             SetEnum(v) | Tuple(v) | Times(v) => v.iter().for_each(|x| go(x, two, out)),
@@ -2078,7 +2572,11 @@ fn built_from_declarations(sc: &Scope, e: &Expr) -> bool {
             found = true;
         }
         if let Some(s) = sc.lookup(n) {
-            if matches!(s.kind, Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound) || s.decl_built {
+            if matches!(
+                s.kind,
+                Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound
+            ) || s.decl_built
+            {
                 found = true;
             }
         }
@@ -2089,8 +2587,8 @@ fn built_from_declarations(sc: &Scope, e: &Expr) -> bool {
 fn has_binder(e: &Expr) -> bool {
     use ExprKind::*;
     match &e.kind {
-        Forall(..) | Exists(..) | Choose(..) | SetFilter(..) | SetMap(..) | FunDef(..) | Lambda(..)
-        | TemporalForall(..) | TemporalExists(..) => true,
+        Forall(..) | Exists(..) | Choose(..) | SetFilter(..) | SetMap(..) | FunDef(..)
+        | Lambda(..) | TemporalForall(..) | TemporalExists(..) => true,
         Let(defs, b) => {
             defs.iter().any(|d| match &d.kind {
                 DefKind::Op { params, body } => !params.is_empty() || has_binder(body),
@@ -2118,11 +2616,30 @@ fn for_children(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             path.iter().for_each(|(_, a)| a.iter().for_each(&mut *f));
             args.iter().for_each(&mut *f);
         }
-        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => args.iter().for_each(&mut *f),
-        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
-        | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => f(a),
-        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
-        | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => {
+        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => {
+            args.iter().for_each(&mut *f)
+        }
+        Not(a)
+        | Prime(a)
+        | Unchanged(a)
+        | Enabled(a)
+        | Always(a)
+        | Eventually(a)
+        | Lambda(_, a)
+        | Label(_, a)
+        | Field(a, _)
+        | TemporalForall(_, a)
+        | TemporalExists(_, a) => f(a),
+        Implies(a, b)
+        | Equiv(a, b)
+        | FunSet(a, b)
+        | BoxAction(a, b)
+        | AngleAction(a, b)
+        | LeadsTo(a, b)
+        | WF(a, b)
+        | SF(a, b)
+        | Cdot(a, b)
+        | WhilePlus(a, b) => {
             f(a);
             f(b)
         }
@@ -2188,11 +2705,30 @@ fn walk_names(e: &Expr, f: &mut dyn FnMut(&str)) {
             f(name);
             args.iter().for_each(|x| sub(x, f))
         }
-        And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => args.iter().for_each(|x| sub(x, f)),
-        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
-        | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => sub(a, f),
-        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
-        | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => {
+        And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => {
+            args.iter().for_each(|x| sub(x, f))
+        }
+        Not(a)
+        | Prime(a)
+        | Unchanged(a)
+        | Enabled(a)
+        | Always(a)
+        | Eventually(a)
+        | Lambda(_, a)
+        | Label(_, a)
+        | Field(a, _)
+        | TemporalForall(_, a)
+        | TemporalExists(_, a) => sub(a, f),
+        Implies(a, b)
+        | Equiv(a, b)
+        | FunSet(a, b)
+        | BoxAction(a, b)
+        | AngleAction(a, b)
+        | LeadsTo(a, b)
+        | WF(a, b)
+        | SF(a, b)
+        | Cdot(a, b)
+        | WhilePlus(a, b) => {
             sub(a, f);
             sub(b, f)
         }
@@ -2252,25 +2788,55 @@ fn walk_names(e: &Expr, f: &mut dyn FnMut(&str)) {
 }
 
 fn is_appl(e: &Expr) -> bool {
-    !matches!(e.kind, ExprKind::Num(_) | ExprKind::Str(_) | ExprKind::Decimal(..))
+    !matches!(
+        e.kind,
+        ExprKind::Num(_) | ExprKind::Str(_) | ExprKind::Decimal(..)
+    )
 }
 
 /// Does `name` occur free-ish in `e` (as an identifier or operator name)?
 fn occurs(e: &Expr, name: &str) -> bool {
     use ExprKind::*;
     let any = |v: &[Expr]| v.iter().any(|x| occurs(x, name));
-    let bnd = |bs: &[Bound]| bs.iter().any(|b| b.set.as_ref().map(|s| occurs(s, name)).unwrap_or(false));
+    let bnd = |bs: &[Bound]| {
+        bs.iter()
+            .any(|b| b.set.as_ref().map(|s| occurs(s, name)).unwrap_or(false))
+    };
     match &e.kind {
         Num(_) | Decimal(..) | Str(_) | Bool(_) | At => false,
-        OpApp { path, name: n, args } => n == name || any(args) || path.iter().any(|(p, a)| p == name || any(a)),
+        OpApp {
+            path,
+            name: n,
+            args,
+        } => n == name || any(args) || path.iter().any(|(p, a)| p == name || any(a)),
         Op { name: n, args } => n == name || any(args),
         And(v) | Or(v) | SetEnum(v) | Tuple(v) | Times(v) => any(v),
-        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
-        | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => occurs(a, name),
-        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
-        | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => occurs(a, name) || occurs(b, name),
+        Not(a)
+        | Prime(a)
+        | Unchanged(a)
+        | Enabled(a)
+        | Always(a)
+        | Eventually(a)
+        | Lambda(_, a)
+        | Label(_, a)
+        | Field(a, _)
+        | TemporalForall(_, a)
+        | TemporalExists(_, a) => occurs(a, name),
+        Implies(a, b)
+        | Equiv(a, b)
+        | FunSet(a, b)
+        | BoxAction(a, b)
+        | AngleAction(a, b)
+        | LeadsTo(a, b)
+        | WF(a, b)
+        | SF(a, b)
+        | Cdot(a, b)
+        | WhilePlus(a, b) => occurs(a, name) || occurs(b, name),
         If(a, b, c) => occurs(a, name) || occurs(b, name) || occurs(c, name),
-        Case(arms, o) => arms.iter().any(|(a, b)| occurs(a, name) || occurs(b, name)) || o.as_ref().map(|x| occurs(x, name)).unwrap_or(false),
+        Case(arms, o) => {
+            arms.iter().any(|(a, b)| occurs(a, name) || occurs(b, name))
+                || o.as_ref().map(|x| occurs(x, name)).unwrap_or(false)
+        }
         Let(defs, body) => {
             occurs(body, name)
                 || defs.iter().any(|d| match &d.kind {
@@ -2279,7 +2845,9 @@ fn occurs(e: &Expr, name: &str) -> bool {
                 })
         }
         Forall(bs, b) | Exists(bs, b) | SetMap(b, bs) | FunDef(bs, b) => bnd(bs) || occurs(b, name),
-        Choose(bd, b) | SetFilter(bd, b) => bd.set.as_ref().map(|s| occurs(s, name)).unwrap_or(false) || occurs(b, name),
+        Choose(bd, b) | SetFilter(bd, b) => {
+            bd.set.as_ref().map(|s| occurs(s, name)).unwrap_or(false) || occurs(b, name)
+        }
         FunApp(f, a) => occurs(f, name) || any(a),
         Record(fs) | RecordSet(fs) => fs.iter().any(|(_, x)| occurs(x, name)),
         Except(f, upds) => {
@@ -2337,7 +2905,15 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
         .iter()
         .cloned()
         .enumerate()
-        .map(|(i, m)| (m, a.msg_module.get(i).cloned().unwrap_or_else(|| ms.root.clone())))
+        .map(|(i, m)| {
+            (
+                m,
+                a.msg_module
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| ms.root.clone()),
+            )
+        })
         .collect();
     let mut order = a.file_order.clone();
     for (_, m) in &msgs {
@@ -2348,7 +2924,11 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
     let mut out = String::new();
     let mut shown = Errors::new();
     for m in &order {
-        let mine: Vec<&ErrorDetails> = msgs.iter().filter(|(_, mm)| mm == m).map(|(d, _)| d).collect();
+        let mine: Vec<&ErrorDetails> = msgs
+            .iter()
+            .filter(|(_, mm)| mm == m)
+            .map(|(d, _)| d)
+            .collect();
         for d in mine.iter().filter(|d| !is_level_code(d.code)) {
             shown.add(d.code, Some(&d.location), d.message.clone());
         }
@@ -2396,28 +2976,46 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
                 }
                 i += 1;
             }
-            let all: Vec<&RecordInfo> = mods.iter().filter_map(|n| a.lint.get(n)).flat_map(|l| l.records.iter()).collect();
-            let same_domain =
-                |r1: &RecordInfo, r2: &RecordInfo| r1.fields.len() == r2.fields.len() && r1.fields.iter().all(|f| r2.fields.contains(f));
+            let all: Vec<&RecordInfo> = mods
+                .iter()
+                .filter_map(|n| a.lint.get(n))
+                .flat_map(|l| l.records.iter())
+                .collect();
+            let same_domain = |r1: &RecordInfo, r2: &RecordInfo| {
+                r1.fields.len() == r2.fields.len()
+                    && r1.fields.iter().all(|f| r2.fields.contains(f))
+            };
             for r in &ml.records {
                 for (i, f) in r.fields.iter().enumerate() {
                     let Some(sloc) = ml.syms.get(f) else { continue };
                     if r.built[i] || r.built.iter().any(|b| *b) {
                         continue;
                     }
-                    if all.iter().filter(|r2| same_domain(r2, r)).any(|r2| r2.built.iter().any(|b| *b)) {
+                    if all
+                        .iter()
+                        .filter(|r2| same_domain(r2, r))
+                        .any(|r2| r2.built.iter().any(|b| *b))
+                    {
                         continue;
                     }
                     let msg = format!(
                         "The field name \"{0}\" in the record constructor is identical to the existing definition or declaration\nnamed {0}, located at {1}.\nThe field in the record will not take the value of the {0} definition or declaration.\nIn TLA+, field names in records are strings, regardless of any similarly named declarations or definitions.\nTherefore, DOMAIN [{0} |-> ...] = {{\"{0}\"}} holds true.",
                         f, sloc
                     );
-                    let d = ErrorDetails { code: code::RECORD_CONSTRUCTOR_FIELD_NAME_CLASH, location: r.field_locs[i].clone(), message: msg };
+                    let d = ErrorDetails {
+                        code: code::RECORD_CONSTRUCTOR_FIELD_NAME_CLASH,
+                        location: r.field_locs[i].clone(),
+                        message: msg,
+                    };
                     out.push_str(&format!("{}\n\n\n\n", d));
                     shown.add(d.code, Some(&d.location), d.message.clone());
                 }
             }
         }
     }
-    SanyReport { output: out, failed, errors: shown }
+    SanyReport {
+        output: out,
+        failed,
+        errors: shown,
+    }
 }

@@ -177,7 +177,11 @@ pub struct Compiler<'a> {
 }
 
 fn err<T>(msg: impl Into<String>, module: &str, span: Span) -> CResult<T> {
-    Err(CompileError { msg: msg.into(), module: module.to_string(), span })
+    Err(CompileError {
+        msg: msg.into(),
+        module: module.to_string(),
+        span,
+    })
 }
 
 impl<'a> Compiler<'a> {
@@ -195,7 +199,10 @@ impl<'a> Compiler<'a> {
             // TLC orders state variables like SANY's getVariableDecls() (a
             // reversed java.util.Hashtable enumeration); this order determines
             // state printing and fingerprints.
-            vars: tla_front::java_variable_order(ms).iter().map(|v| intern(v)).collect(),
+            vars: tla_front::java_variable_order(ms)
+                .iter()
+                .map(|v| intern(v))
+                .collect(),
             consts: vec![],
             module_names: vec![],
             root_ctx: 0,
@@ -214,17 +221,34 @@ impl<'a> Compiler<'a> {
     }
 
     /// Get or build the context for `module` under instance `inst`.
-    fn ctx_for(&mut self, module: &str, inst: Option<Rc<InstInfo>>, inst_key: usize) -> CResult<usize> {
+    fn ctx_for(
+        &mut self,
+        module: &str,
+        inst: Option<Rc<InstInfo>>,
+        inst_key: usize,
+    ) -> CResult<usize> {
         if let Some(&c) = self.ctx_cache.get(&(module.to_string(), inst_key)) {
             return Ok(c);
         }
         let m = match self.ms.get(module) {
             Some(m) => m.clone(),
-            None => return err(format!("Cannot find source file for module {}", module), module, Span::default()),
+            None => {
+                return err(
+                    format!("Cannot find source file for module {}", module),
+                    module,
+                    Span::default(),
+                )
+            }
         };
         let mod_idx = self.mod_idx(module);
         let id = self.ctxs.len();
-        self.ctxs.push(Ctx { module: m.clone(), mod_idx, ns: HashMap::new(), inst: inst.clone(), inst_key });
+        self.ctxs.push(Ctx {
+            module: m.clone(),
+            mod_idx,
+            ns: HashMap::new(),
+            inst: inst.clone(),
+            inst_key,
+        });
         self.ctx_cache.insert((module.to_string(), inst_key), id);
         let mut ns: HashMap<String, (Entry, bool)> = HashMap::new();
         // A nested module sees the enclosing module's symbols defined before it.
@@ -298,10 +322,20 @@ impl<'a> Compiler<'a> {
                             Entry::InstDef(self.inst_defs.len() - 1)
                         }
                         _ => {
-                            if let Some(b) = if is_std || crate::builtins::has_community_overrides(module) { override_for(module, &d.name) } else { None } {
+                            if let Some(b) =
+                                if is_std || crate::builtins::has_community_overrides(module) {
+                                    override_for(module, &d.name)
+                                } else {
+                                    None
+                                }
+                            {
                                 Entry::Bi(b)
                             } else {
-                                let op = self.new_op(d.clone(), id, inst.as_ref().map(|i| i.total).unwrap_or(0));
+                                let op = self.new_op(
+                                    d.clone(),
+                                    id,
+                                    inst.as_ref().map(|i| i.total).unwrap_or(0),
+                                );
                                 Entry::Op(op)
                             }
                         }
@@ -309,7 +343,15 @@ impl<'a> Compiler<'a> {
                     ns.insert(d.name.clone(), (entry, d.local));
                 }
                 Unit::Instance(i) => {
-                    let c = self.make_instance(id, i, vec![], inst.as_ref().map(|x| x.total).unwrap_or(0), None, None, i.span)?;
+                    let c = self.make_instance(
+                        id,
+                        i,
+                        vec![],
+                        inst.as_ref().map(|x| x.total).unwrap_or(0),
+                        None,
+                        None,
+                        i.span,
+                    )?;
                     let entries: Vec<(String, Entry)> = self.ctxs[c]
                         .ns
                         .iter()
@@ -321,9 +363,17 @@ impl<'a> Compiler<'a> {
                         ns.insert(k, (e, i.local));
                     }
                 }
-                Unit::Recursive(_) | Unit::Assume(..) | Unit::Theorem(..) | Unit::TheoremFull(_) | Unit::UseOrHide(_) | Unit::Separator => {}
+                Unit::Recursive(_)
+                | Unit::Assume(..)
+                | Unit::Theorem(..)
+                | Unit::TheoremFull(_)
+                | Unit::UseOrHide(_)
+                | Unit::Separator => {}
                 Unit::Module(inner) => {
-                    self.nested_outer.entry(inner.name.clone()).or_default().insert(inst_key, ns.clone());
+                    self.nested_outer
+                        .entry(inner.name.clone())
+                        .or_default()
+                        .insert(inst_key, ns.clone());
                 }
             }
         }
@@ -363,7 +413,8 @@ impl<'a> Compiler<'a> {
                     Some(l) => format!("{}!{}", l, self.ops.last().unwrap().name),
                     None => self.ops.last().unwrap().name.clone(),
                 };
-                self.ops.last_mut().unwrap().inst_action = Some((name, info.def_span, info.def_module));
+                self.ops.last_mut().unwrap().inst_action =
+                    Some((name, info.def_span, info.def_module));
             }
         }
         self.op_src.push((d, ctx));
@@ -383,14 +434,20 @@ impl<'a> Compiler<'a> {
             }
             seen.push(m.to_string());
             let Some(md) = ms.get(m) else { return false };
-            md.units.iter().any(|u| matches!(u, Unit::Variables(_) | Unit::Constants(_)))
+            md.units
+                .iter()
+                .any(|u| matches!(u, Unit::Variables(_) | Unit::Constants(_)))
                 || md.extends.iter().any(|e| go(ms, e, seen))
         }
         go(self.ms, module, &mut vec![])
     }
 
     fn is_inline_ctx(&self, ctx: usize) -> bool {
-        self.ctxs[ctx].inst.as_ref().map(|i| i.let_scope.is_some()).unwrap_or(false)
+        self.ctxs[ctx]
+            .inst
+            .as_ref()
+            .map(|i| i.let_scope.is_some())
+            .unwrap_or(false)
     }
 
     /// Expand a call to an operator of a LET-level instance inline.
@@ -405,7 +462,11 @@ impl<'a> Compiler<'a> {
         self.inline_depth += 1;
         if self.inline_depth > 64 {
             self.inline_depth = 0;
-            return err("Recursive operator in a LET-level INSTANCE is not supported", &self.mname(ctx), sp);
+            return err(
+                "Recursive operator in a LET-level INSTANCE is not supported",
+                &self.mname(ctx),
+                sp,
+            );
         }
         let (d, octx) = self.op_src[id].clone();
         let r = (|| -> CResult<IrRef> {
@@ -414,11 +475,19 @@ impl<'a> Compiler<'a> {
                     let mut defs = vec![];
                     for a in args {
                         let ir = self.expr(ctx, scope, a)?;
-                        defs.push(LetDef { name: String::new(), arity: 0, body: ir, fcn: None });
+                        defs.push(LetDef {
+                            name: String::new(),
+                            arity: 0,
+                            body: ir,
+                            fcn: None,
+                        });
                     }
                     let base = scope.len();
                     for p in params {
-                        scope.push(ScopeEnt { name: p.name().to_string(), kind: SK::LetDef(0) });
+                        scope.push(ScopeEnt {
+                            name: p.name().to_string(),
+                            kind: SK::LetDef(0),
+                        });
                     }
                     let b = self.expr(octx, scope, body);
                     scope.truncate(base);
@@ -428,7 +497,11 @@ impl<'a> Compiler<'a> {
                     }
                     Ok(self.mk(ctx, IrKind::Let(Arc::new(defs), b), sp))
                 }
-                _ => err("Function definitions in a LET-level INSTANCE are not supported", &self.mname(ctx), sp),
+                _ => err(
+                    "Function definitions in a LET-level INSTANCE are not supported",
+                    &self.mname(ctx),
+                    sp,
+                ),
             }
         })();
         self.inline_depth -= 1;
@@ -563,7 +636,12 @@ impl<'a> Compiler<'a> {
             let (d, ctx) = self.op_src[id].clone();
             self.current_op = Some(d.name.clone());
             let prefix = self.ctxs[ctx].prefix();
-            let mut scope: Vec<ScopeEnt> = (0..prefix).map(|_| ScopeEnt { name: String::new(), kind: SK::Hidden }).collect();
+            let mut scope: Vec<ScopeEnt> = (0..prefix)
+                .map(|_| ScopeEnt {
+                    name: String::new(),
+                    kind: SK::Hidden,
+                })
+                .collect();
             match &d.kind {
                 DefKind::Op { params, body } => {
                     for p in params {
@@ -582,7 +660,8 @@ impl<'a> Compiler<'a> {
                     scope.truncate(scope.len() - n);
                     let mname = self.module_names[self.ctxs[ctx].mod_idx as usize].clone();
                     self.ops[id].fcn = Some((bs, ir));
-                    self.ops[id].body = Some(Ir::new(IrKind::RecFcn(id), d.span, self.ctxs[ctx].mod_idx));
+                    self.ops[id].body =
+                        Some(Ir::new(IrKind::RecFcn(id), d.span, self.ctxs[ctx].mod_idx));
                     let _ = mname;
                 }
                 DefKind::Inst { .. } => unreachable!(),
@@ -610,7 +689,12 @@ impl<'a> Compiler<'a> {
         None
     }
 
-    fn bounds(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, bs: &[ast::Bound]) -> CResult<Vec<BoundIr>> {
+    fn bounds(
+        &mut self,
+        ctx: usize,
+        scope: &mut Vec<ScopeEnt>,
+        bs: &[ast::Bound],
+    ) -> CResult<Vec<BoundIr>> {
         // All bound sets are evaluated outside the scope of the bound variables
         // (TLC's ContextEnumerator evaluates every domain in the enclosing
         // context), so each set is compiled in the scope before any bound
@@ -633,13 +717,19 @@ impl<'a> Compiler<'a> {
             match &b.pat {
                 ast::BoundPat::Names(ns) => {
                     for n in ns {
-                        scope.push(ScopeEnt { name: n.clone(), kind: SK::Val });
+                        scope.push(ScopeEnt {
+                            name: n.clone(),
+                            kind: SK::Val,
+                        });
                     }
                     out.push(BoundIr::Names(ns.len(), set));
                 }
                 ast::BoundPat::Tuple(ns) => {
                     for n in ns {
-                        scope.push(ScopeEnt { name: n.clone(), kind: SK::Val });
+                        scope.push(ScopeEnt {
+                            name: n.clone(),
+                            kind: SK::Val,
+                        });
                     }
                     out.push(BoundIr::Tuple(ns.len(), set));
                 }
@@ -653,7 +743,12 @@ impl<'a> Compiler<'a> {
         scope.truncate(scope.len() - n);
     }
 
-    fn exprs(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, es: &[ast::Expr]) -> CResult<Vec<IrRef>> {
+    fn exprs(
+        &mut self,
+        ctx: usize,
+        scope: &mut Vec<ScopeEnt>,
+        es: &[ast::Expr],
+    ) -> CResult<Vec<IrRef>> {
         es.iter().map(|e| self.expr(ctx, scope, e)).collect()
     }
 
@@ -665,20 +760,32 @@ impl<'a> Compiler<'a> {
                 Err(_) => return err(format!("Integer overflow: {}", n), &self.mname(ctx), sp),
             },
             ExprKind::Decimal(a, b) => {
-                return err(format!("TLC does not support real numbers: {}.{}", a, b), &self.mname(ctx), sp)
+                return err(
+                    format!("TLC does not support real numbers: {}.{}", a, b),
+                    &self.mname(ctx),
+                    sp,
+                )
             }
             ExprKind::Str(s) => IrKind::Lit(Value::str(s)),
             ExprKind::Bool(b) => IrKind::Lit(Value::Bool(*b)),
-            ExprKind::OpApp { path, name, args } => return self.op_app(ctx, scope, path, name, args, sp),
+            ExprKind::OpApp { path, name, args } => {
+                return self.op_app(ctx, scope, path, name, args, sp)
+            }
             ExprKind::Op { name, args } => return self.builtin_op(ctx, scope, name, args, sp),
             ExprKind::And(v) => IrKind::And(self.exprs(ctx, scope, v)?),
             ExprKind::Or(v) => IrKind::Or(self.exprs(ctx, scope, v)?),
             ExprKind::Not(a) => IrKind::Not(self.expr(ctx, scope, a)?),
-            ExprKind::Implies(a, b) => IrKind::Implies(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
-            ExprKind::Equiv(a, b) => IrKind::Equiv(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
-            ExprKind::If(c, a, b) => {
-                IrKind::If(self.expr(ctx, scope, c)?, self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?)
+            ExprKind::Implies(a, b) => {
+                IrKind::Implies(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?)
             }
+            ExprKind::Equiv(a, b) => {
+                IrKind::Equiv(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?)
+            }
+            ExprKind::If(c, a, b) => IrKind::If(
+                self.expr(ctx, scope, c)?,
+                self.expr(ctx, scope, a)?,
+                self.expr(ctx, scope, b)?,
+            ),
             ExprKind::Case(arms, other) => {
                 let mut v = vec![];
                 for (c, r) in arms {
@@ -695,7 +802,10 @@ impl<'a> Compiler<'a> {
                 // All LET definitions are in scope of each other (later ones
                 // after earlier ones; RECURSIVE permits forward references).
                 for d in defs {
-                    scope.push(ScopeEnt { name: d.name.clone(), kind: SK::LetDef(d.arity()) });
+                    scope.push(ScopeEnt {
+                        name: d.name.clone(),
+                        kind: SK::LetDef(d.arity()),
+                    });
                 }
                 let mut lets = vec![];
                 for d in defs.iter() {
@@ -709,14 +819,24 @@ impl<'a> Compiler<'a> {
                             }
                             let ir = self.expr(ctx, scope, body)?;
                             scope.truncate(scope.len() - params.len());
-                            lets.push(LetDef { name: d.name.clone(), arity: params.len(), body: ir, fcn: None });
+                            lets.push(LetDef {
+                                name: d.name.clone(),
+                                arity: params.len(),
+                                body: ir,
+                                fcn: None,
+                            });
                         }
                         DefKind::Fun { bounds, body } => {
                             let bs = self.bounds(ctx, scope, bounds)?;
                             let ir = self.expr(ctx, scope, body)?;
                             Self::pop(scope, &bs);
                             let placeholder = self.mk(ctx, IrKind::Lit(Value::Bool(false)), d.span);
-                            lets.push(LetDef { name: d.name.clone(), arity: 0, body: placeholder, fcn: Some((bs, ir)) });
+                            lets.push(LetDef {
+                                name: d.name.clone(),
+                                arity: 0,
+                                body: placeholder,
+                                fcn: Some((bs, ir)),
+                            });
                         }
                         DefKind::Inst { params, inst } => {
                             self.inst_defs.push(InstDefInfo {
@@ -732,7 +852,12 @@ impl<'a> Compiler<'a> {
                             let pos = base + lets.len();
                             scope[pos].kind = SK::Inst(idx);
                             let placeholder = self.mk(ctx, IrKind::Lit(Value::Bool(false)), d.span);
-                            lets.push(LetDef { name: d.name.clone(), arity: 0, body: placeholder, fcn: None });
+                            lets.push(LetDef {
+                                name: d.name.clone(),
+                                arity: 0,
+                                body: placeholder,
+                                fcn: None,
+                            });
                         }
                     }
                 }
@@ -761,7 +886,10 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::TemporalForall(ids, body) | ExprKind::TemporalExists(ids, body) => {
                 for n in ids {
-                    scope.push(ScopeEnt { name: n.clone(), kind: SK::Val });
+                    scope.push(ScopeEnt {
+                        name: n.clone(),
+                        kind: SK::Val,
+                    });
                 }
                 let b = self.expr(ctx, scope, body)?;
                 scope.truncate(scope.len() - ids.len());
@@ -774,7 +902,10 @@ impl<'a> Compiler<'a> {
             ExprKind::Choose(b, body) => {
                 if b.set.is_none() {
                     for n in b.names() {
-                        scope.push(ScopeEnt { name: n, kind: SK::Val });
+                        scope.push(ScopeEnt {
+                            name: n,
+                            kind: SK::Val,
+                        });
                     }
                     let body = self.expr(ctx, scope, body)?;
                     scope.truncate(scope.len() - b.names().len());
@@ -806,7 +937,9 @@ impl<'a> Compiler<'a> {
                 Self::pop(scope, &b);
                 IrKind::FunDef(b, body)
             }
-            ExprKind::FunSet(a, b) => IrKind::FunSet(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::FunSet(a, b) => {
+                IrKind::FunSet(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?)
+            }
             ExprKind::FunApp(f, args) => {
                 let f = self.expr(ctx, scope, f)?;
                 let arg = if args.len() == 1 {
@@ -819,12 +952,18 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Record(fs) => {
                 let names = fs.iter().map(|(n, _)| intern(n)).collect();
-                let vals = fs.iter().map(|(_, v)| self.expr(ctx, scope, v)).collect::<CResult<_>>()?;
+                let vals = fs
+                    .iter()
+                    .map(|(_, v)| self.expr(ctx, scope, v))
+                    .collect::<CResult<_>>()?;
                 IrKind::Record(names, vals)
             }
             ExprKind::RecordSet(fs) => {
                 let names = fs.iter().map(|(n, _)| intern(n)).collect();
-                let vals = fs.iter().map(|(_, v)| self.expr(ctx, scope, v)).collect::<CResult<_>>()?;
+                let vals = fs
+                    .iter()
+                    .map(|(_, v)| self.expr(ctx, scope, v))
+                    .collect::<CResult<_>>()?;
                 IrKind::RecordSet(names, vals)
             }
             ExprKind::Field(r, f) => {
@@ -851,7 +990,10 @@ impl<'a> Compiler<'a> {
                             }
                         }
                     }
-                    scope.push(ScopeEnt { name: "@".into(), kind: SK::Val });
+                    scope.push(ScopeEnt {
+                        name: "@".into(),
+                        kind: SK::Val,
+                    });
                     let v = self.expr(ctx, scope, v)?;
                     scope.pop();
                     out.push((p, v));
@@ -869,7 +1011,10 @@ impl<'a> Compiler<'a> {
                         if path.is_empty()
                             && args.is_empty()
                             && Self::lookup_scope(scope, name).is_none()
-                            && matches!(self.ctxs[ctx].ns.get(name.as_str()), Some((Entry::Subst, _))) =>
+                            && matches!(
+                                self.ctxs[ctx].ns.get(name.as_str()),
+                                Some((Entry::Subst, _))
+                            ) =>
                     {
                         Some(name.clone())
                     }
@@ -895,22 +1040,31 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Unchanged(a) => IrKind::Unchanged(self.expr(ctx, scope, a)?),
             ExprKind::Enabled(a) => IrKind::Enabled(self.expr(ctx, scope, a)?),
-            ExprKind::BoxAction(a, v) => IrKind::BoxAction(self.expr(ctx, scope, a)?, self.expr(ctx, scope, v)?),
+            ExprKind::BoxAction(a, v) => {
+                IrKind::BoxAction(self.expr(ctx, scope, a)?, self.expr(ctx, scope, v)?)
+            }
             ExprKind::AngleAction(a, v) => {
                 IrKind::AngleAction(self.expr(ctx, scope, a)?, self.expr(ctx, scope, v)?)
             }
             ExprKind::Always(a) => IrKind::Always(self.expr(ctx, scope, a)?),
             ExprKind::Eventually(a) => IrKind::Eventually(self.expr(ctx, scope, a)?),
-            ExprKind::LeadsTo(a, b) => IrKind::LeadsTo(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::LeadsTo(a, b) => {
+                IrKind::LeadsTo(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?)
+            }
             ExprKind::WF(v, a) => IrKind::WF(self.expr(ctx, scope, v)?, self.expr(ctx, scope, a)?),
             ExprKind::SF(v, a) => IrKind::SF(self.expr(ctx, scope, v)?, self.expr(ctx, scope, a)?),
-            ExprKind::Cdot(a, b) => IrKind::Cdot(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?),
+            ExprKind::Cdot(a, b) => {
+                IrKind::Cdot(self.expr(ctx, scope, a)?, self.expr(ctx, scope, b)?)
+            }
             ExprKind::WhilePlus(..) => {
                 return err("TLC cannot handle the -+-> operator.", &self.mname(ctx), sp)
             }
             ExprKind::Lambda(ps, body) => {
                 for p in ps {
-                    scope.push(ScopeEnt { name: p.clone(), kind: SK::Val });
+                    scope.push(ScopeEnt {
+                        name: p.clone(),
+                        kind: SK::Val,
+                    });
                 }
                 let b = self.expr(ctx, scope, body)?;
                 scope.truncate(scope.len() - ps.len());
@@ -965,7 +1119,15 @@ impl<'a> Compiler<'a> {
     /// instance-parameter prefix is passed through.
     fn prefix_args(&self, ctx: usize, scope: &[ScopeEnt], n: usize, sp: Span) -> Vec<IrRef> {
         let _ = ctx;
-        (0..n).map(|i| Ir::new(IrKind::Local(scope.len() - 1 - i), sp, self.ctxs[ctx].mod_idx)).collect()
+        (0..n)
+            .map(|i| {
+                Ir::new(
+                    IrKind::Local(scope.len() - 1 - i),
+                    sp,
+                    self.ctxs[ctx].mod_idx,
+                )
+            })
+            .collect()
     }
 
     fn arg(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, a: &ast::Expr) -> CResult<IrRef> {
@@ -1019,7 +1181,14 @@ impl<'a> Compiler<'a> {
                     }
                     _ => {
                         return err(
-                            format!("Unknown operator: `{}!{}'.", path.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("!"), name),
+                            format!(
+                                "Unknown operator: `{}!{}'.",
+                                path.iter()
+                                    .map(|(n, _)| n.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("!"),
+                                name
+                            ),
                             &self.mname(ctx),
                             sp,
                         )
@@ -1032,12 +1201,20 @@ impl<'a> Compiler<'a> {
             if let Some((k, kind)) = Self::lookup_scope(scope, name) {
                 let kd = match kind {
                     SK::Inst(_) => {
-                        return err(format!("Instance {} used as an expression", name), &self.mname(ctx), sp);
+                        return err(
+                            format!("Instance {} used as an expression", name),
+                            &self.mname(ctx),
+                            sp,
+                        );
                     }
                     SK::Val | SK::Hidden => {
                         if !args.is_empty() {
                             // Function-valued parameter applied with () is an error in TLA+.
-                            return err(format!("{} is not an operator", name), &self.mname(ctx), sp);
+                            return err(
+                                format!("{} is not an operator", name),
+                                &self.mname(ctx),
+                                sp,
+                            );
                         }
                         IrKind::Local(k)
                     }
@@ -1069,8 +1246,17 @@ impl<'a> Compiler<'a> {
             // `[M] name <- rhs` replaces the definition of `name` in module M,
             // i.e. every reference that resolves to M's definition.
             let defined_in = self.defining_module(ctx, name);
-            let key = (defined_in.unwrap_or_else(|| self.ctxs[ctx].module.name.clone()), name.to_string());
-            if let Some(rhs) = self.ov.mod_subst.get(&key).cloned().filter(|r| self.current_op.as_deref() != Some(r.as_str())) {
+            let key = (
+                defined_in.unwrap_or_else(|| self.ctxs[ctx].module.name.clone()),
+                name.to_string(),
+            );
+            if let Some(rhs) = self
+                .ov
+                .mod_subst
+                .get(&key)
+                .cloned()
+                .filter(|r| self.current_op.as_deref() != Some(r.as_str()))
+            {
                 return self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
             }
         }
@@ -1085,7 +1271,11 @@ impl<'a> Compiler<'a> {
                         return Ok(self.mk(ctx, k, sp));
                     }
                 }
-                return err(format!("Unknown operator: `{}'.", name), &self.mname(ctx), sp);
+                return err(
+                    format!("Unknown operator: `{}'.", name),
+                    &self.mname(ctx),
+                    sp,
+                );
             }
         };
         let kind = match entry {
@@ -1105,7 +1295,11 @@ impl<'a> Compiler<'a> {
             }
             Entry::Lit(v) => IrKind::Lit(v),
             Entry::Bi(b) => {
-                let b = if b == Bi::TLCEval && self.ctxs[ctx].inst.is_some() { Bi::TLCEvalCtx } else { b };
+                let b = if b == Bi::TLCEval && self.ctxs[ctx].inst.is_some() {
+                    Bi::TLCEvalCtx
+                } else {
+                    b
+                };
                 if args.is_empty() && b.arity() > 0 {
                     IrKind::BuiltinRef(b)
                 } else {
@@ -1121,11 +1315,18 @@ impl<'a> Compiler<'a> {
                 if args.is_empty() && own > 0 {
                     if prefix > 0 {
                         if via_path {
-                            return err("Passing an instance operator as an argument is not supported yet", &self.mname(ctx), sp);
+                            return err(
+                                "Passing an instance operator as an argument is not supported yet",
+                                &self.mname(ctx),
+                                sp,
+                            );
                         }
                         // LAMBDA p1..pn : Op(<instance params>, p1..pn)
                         for _ in 0..own {
-                            scope.push(ScopeEnt { name: String::new(), kind: SK::Val });
+                            scope.push(ScopeEnt {
+                                name: String::new(),
+                                kind: SK::Val,
+                            });
                         }
                         let mut all = self.prefix_args(ctx, scope, prefix, sp);
                         for j in 0..own {
@@ -1139,13 +1340,12 @@ impl<'a> Compiler<'a> {
                 } else {
                     if args.len() != own {
                         return err(
-                            format!(
-                                "The operator {} requires {} arguments.",
-                                name,
-                                own
-                            ),
+                            format!("The operator {} requires {} arguments.", name, own),
                             &self.mname(ctx),
-                            Span { col: sp.col + name.chars().count() as u32, ..sp },
+                            Span {
+                                col: sp.col + name.chars().count() as u32,
+                                ..sp
+                            },
                         );
                     }
                     let mut all = if via_path {
@@ -1164,7 +1364,11 @@ impl<'a> Compiler<'a> {
                 }
             }
             Entry::InstDef(_) => {
-                return err(format!("Instance {} used as an expression", name), &self.mname(ctx), sp)
+                return err(
+                    format!("Instance {} used as an expression", name),
+                    &self.mname(ctx),
+                    sp,
+                )
             }
             Entry::Subst => {
                 let r = self.subst_ref(cur, scope, name, args, sp)?;
@@ -1189,7 +1393,9 @@ impl<'a> Compiler<'a> {
             for u in &md.units {
                 match u {
                     Unit::Def(d) if d.name == name => return Some(m.to_string()),
-                    Unit::Constants(cs) if cs.iter().any(|c| c.name == name) => return Some(m.to_string()),
+                    Unit::Constants(cs) if cs.iter().any(|c| c.name == name) => {
+                        return Some(m.to_string())
+                    }
                     _ => {}
                 }
             }
@@ -1208,7 +1414,9 @@ impl<'a> Compiler<'a> {
     fn keyword_op_value(&self, ctx: usize, name: &str, sp: Span) -> Option<IrKind> {
         let l = |k: usize| self.mk(ctx, IrKind::Local(k), sp);
         // Binary operators: params a (Local 1), b (Local 0).
-        let bin = |f: &dyn Fn(IrRef, IrRef) -> IrKind| Some(IrKind::Lambda(2, self.mk(ctx, f(l(1), l(0)), sp)));
+        let bin = |f: &dyn Fn(IrRef, IrRef) -> IrKind| {
+            Some(IrKind::Lambda(2, self.mk(ctx, f(l(1), l(0)), sp)))
+        };
         let un = |f: &dyn Fn(IrRef) -> IrKind| Some(IrKind::Lambda(1, self.mk(ctx, f(l(0)), sp)));
         match name {
             "=>" => bin(&|a, b| IrKind::Implies(a, b)),
@@ -1235,7 +1443,9 @@ impl<'a> Compiler<'a> {
             "UNCHANGED" => un(&|a| IrKind::Unchanged(a)),
             "'" => un(&|a| IrKind::Prime(a)),
             // TLC cannot evaluate -+->; passing it around is fine.
-            "-+->" => bin(&|_, _| IrKind::ChooseUnbounded(self.mk(ctx, IrKind::Lit(Value::Bool(true)), sp))),
+            "-+->" => bin(&|_, _| {
+                IrKind::ChooseUnbounded(self.mk(ctx, IrKind::Lit(Value::Bool(true)), sp))
+            }),
             _ => None,
         }
     }
@@ -1244,7 +1454,12 @@ impl<'a> Compiler<'a> {
         self.consts[i].clone()
     }
 
-    fn args_ir(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, args: &[ast::Expr]) -> CResult<Vec<IrRef>> {
+    fn args_ir(
+        &mut self,
+        ctx: usize,
+        scope: &mut Vec<ScopeEnt>,
+        args: &[ast::Expr],
+    ) -> CResult<Vec<IrRef>> {
         args.iter().map(|a| self.arg(ctx, scope, a)).collect()
     }
 
@@ -1257,7 +1472,10 @@ impl<'a> Compiler<'a> {
         args: &[ast::Expr],
         sp: Span,
     ) -> CResult<IrRef> {
-        let info = self.ctxs[inst_ctx].inst.clone().expect("subst outside instance");
+        let info = self.ctxs[inst_ctx]
+            .inst
+            .clone()
+            .expect("subst outside instance");
         let parent = info.parent;
         let parent_prefix = self.ctxs[parent].prefix();
         // Build the substitution scope: parent prefix (hidden), instance params
@@ -1265,13 +1483,26 @@ impl<'a> Compiler<'a> {
         let mut sscope: Vec<ScopeEnt> = Vec::with_capacity(scope.len());
         for (i, ent) in scope.iter().enumerate() {
             if let Some(ls) = info.let_scope {
-                sscope.push(if i < ls { ent.clone() } else { ScopeEnt { name: String::new(), kind: SK::Hidden } });
+                sscope.push(if i < ls {
+                    ent.clone()
+                } else {
+                    ScopeEnt {
+                        name: String::new(),
+                        kind: SK::Hidden,
+                    }
+                });
                 continue;
             }
             if i >= parent_prefix && i < parent_prefix + info.own_params.len() {
-                sscope.push(ScopeEnt { name: info.own_params[i - parent_prefix].clone(), kind: SK::Val });
+                sscope.push(ScopeEnt {
+                    name: info.own_params[i - parent_prefix].clone(),
+                    kind: SK::Val,
+                });
             } else {
-                sscope.push(ScopeEnt { name: String::new(), kind: SK::Hidden });
+                sscope.push(ScopeEnt {
+                    name: String::new(),
+                    kind: SK::Hidden,
+                });
             }
         }
         // Compile argument expressions in the *current* scope and splice them in
@@ -1286,14 +1517,22 @@ impl<'a> Compiler<'a> {
                     // Operator substitution: `F <- G` or `F <- LAMBDA x : ...`.
                     let f = self.arg(parent, &mut sscope, &e)?;
                     let a = self.args_ir(inst_ctx, scope, args)?;
-                    return Ok(Ir::new(apply_op_value(f, a), sp, self.ctxs[inst_ctx].mod_idx));
+                    return Ok(Ir::new(
+                        apply_op_value(f, a),
+                        sp,
+                        self.ctxs[inst_ctx].mod_idx,
+                    ));
                 }
             }
             None => {
                 // Implicit substitution: same name in the instantiating context.
                 if args.is_empty() {
                     let fake = Rc::new(ast::ExprNode {
-                        kind: ExprKind::OpApp { path: vec![], name: name.to_string(), args: vec![] },
+                        kind: ExprKind::OpApp {
+                            path: vec![],
+                            name: name.to_string(),
+                            args: vec![],
+                        },
                         span: sp,
                     });
                     self.expr(parent, &mut sscope, &fake)?
@@ -1301,12 +1540,20 @@ impl<'a> Compiler<'a> {
                     let a: Vec<ast::Expr> = args.to_vec();
                     let _ = a;
                     let fake = Rc::new(ast::ExprNode {
-                        kind: ExprKind::OpApp { path: vec![], name: name.to_string(), args: vec![] },
+                        kind: ExprKind::OpApp {
+                            path: vec![],
+                            name: name.to_string(),
+                            args: vec![],
+                        },
                         span: sp,
                     });
                     let f = self.arg(parent, &mut sscope, &fake)?;
                     let a = self.args_ir(inst_ctx, scope, args)?;
-                    return Ok(Ir::new(apply_op_value(f, a), sp, self.ctxs[inst_ctx].mod_idx));
+                    return Ok(Ir::new(
+                        apply_op_value(f, a),
+                        sp,
+                        self.ctxs[inst_ctx].mod_idx,
+                    ));
                 }
             }
         };
@@ -1362,7 +1609,11 @@ fn mark_primed_all(spec: &mut Spec) {
     loop {
         let mut changed = false;
         for i in 0..n {
-            let body_p = spec.ops[i].body.as_ref().map(|b| primed(b, &flags)).unwrap_or(false);
+            let body_p = spec.ops[i]
+                .body
+                .as_ref()
+                .map(|b| primed(b, &flags))
+                .unwrap_or(false);
             let fcn_p = spec.ops[i]
                 .fcn
                 .as_ref()
@@ -1396,11 +1647,17 @@ fn mark_primed_all(spec: &mut Spec) {
             if st[i] {
                 continue;
             }
-            let b = spec.ops[i].body.as_ref().map(|b| uses_state(b, &st)).unwrap_or(false)
+            let b = spec.ops[i]
+                .body
+                .as_ref()
+                .map(|b| uses_state(b, &st))
+                .unwrap_or(false)
                 || spec.ops[i]
                     .fcn
                     .as_ref()
-                    .map(|(bs, b)| bs.iter().any(|x| uses_state(x.set(), &st)) || uses_state(b, &st))
+                    .map(|(bs, b)| {
+                        bs.iter().any(|x| uses_state(x.set(), &st)) || uses_state(b, &st)
+                    })
                     .unwrap_or(false);
             if b {
                 st[i] = true;
@@ -1442,10 +1699,12 @@ fn mark_state(ir: &IrRef, ops: &[bool]) -> bool {
 fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
     use IrKind::*;
     match &ir.kind {
-        Var(_) | PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..)
-        | Always(_) | Eventually(_) | LeadsTo(..) | WF(..) | SF(..) | TemporalExists(..)
-        | TemporalForall(..) | Cdot(..) => true,
-        Call(id, args) => ops.get(*id).copied().unwrap_or(true) || args.iter().any(|a| uses_state(a, ops)),
+        Var(_) | PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_)
+        | BoxAction(..) | AngleAction(..) | Always(_) | Eventually(_) | LeadsTo(..) | WF(..)
+        | SF(..) | TemporalExists(..) | TemporalForall(..) | Cdot(..) => true,
+        Call(id, args) => {
+            ops.get(*id).copied().unwrap_or(true) || args.iter().any(|a| uses_state(a, ops))
+        }
         // TLCGet is annotated minLevel = 1 (@Evaluation in TLCGetSet.java): it
         // is never part of a precomputed constant definition.
         Builtin(Bi::TLCGet, _) => true,
@@ -1463,16 +1722,46 @@ fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
 pub fn for_children(ir: &IrRef, f: &mut dyn FnMut(&IrRef)) {
     use IrKind::*;
     match &ir.kind {
-        Builtin(_, a) | And(a) | Or(a) | SetEnum(a) | Tuple(a) | Times(a) | Record(_, a) | RecordSet(_, a)
-        | Call(_, a) | CallLocal(_, a) => a.iter().for_each(&mut *f),
+        Builtin(_, a)
+        | And(a)
+        | Or(a)
+        | SetEnum(a)
+        | Tuple(a)
+        | Times(a)
+        | Record(_, a)
+        | RecordSet(_, a)
+        | Call(_, a)
+        | CallLocal(_, a) => a.iter().for_each(&mut *f),
         ApplyOp(g, a) => {
             f(g);
             a.iter().for_each(&mut *f);
         }
-        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a)
-        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) | SubstPrime(_, a) | SubstRef(_, a) => f(a),
-        Implies(a, b) | Equiv(a, b) | Eq(a, b) | Neq(a, b) | In(a, b) | NotIn(a, b) | FunSet(a, b)
-        | FunApp(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b) | SF(a, b)
+        Not(a)
+        | Prime(a)
+        | Unchanged(a)
+        | Enabled(a)
+        | Always(a)
+        | Eventually(a)
+        | Lambda(_, a)
+        | ChooseUnbounded(a)
+        | TemporalExists(_, a)
+        | TemporalForall(_, a)
+        | Closed(a, _)
+        | SubstPrime(_, a)
+        | SubstRef(_, a) => f(a),
+        Implies(a, b)
+        | Equiv(a, b)
+        | Eq(a, b)
+        | Neq(a, b)
+        | In(a, b)
+        | NotIn(a, b)
+        | FunSet(a, b)
+        | FunApp(a, b)
+        | BoxAction(a, b)
+        | AngleAction(a, b)
+        | LeadsTo(a, b)
+        | WF(a, b)
+        | SF(a, b)
         | Cdot(a, b) => {
             f(a);
             f(b);
@@ -1529,7 +1818,8 @@ pub fn primed(ir: &IrRef, ops: &[bool]) -> bool {
     use IrKind::*;
     let p = match &ir.kind {
         Lit(_) | Var(_) | Local(_) | OpRef(_) | BuiltinRef(_) | LocalOpRef(_) => false,
-        PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_) | BoxAction(..) | AngleAction(..) => {
+        PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_) | BoxAction(..)
+        | AngleAction(..) => {
             // still visit children to set their flags
             visit_children(ir, ops);
             true
@@ -1559,16 +1849,46 @@ fn visit_children(ir: &IrRef, ops: &[bool]) -> bool {
     let mut p = false;
     let mut v = |x: &IrRef| p |= primed(x, ops);
     match &ir.kind {
-        Builtin(_, a) | And(a) | Or(a) | SetEnum(a) | Tuple(a) | Times(a) | Record(_, a) | RecordSet(_, a)
-        | Call(_, a) | CallLocal(_, a) => a.iter().for_each(&mut v),
+        Builtin(_, a)
+        | And(a)
+        | Or(a)
+        | SetEnum(a)
+        | Tuple(a)
+        | Times(a)
+        | Record(_, a)
+        | RecordSet(_, a)
+        | Call(_, a)
+        | CallLocal(_, a) => a.iter().for_each(&mut v),
         ApplyOp(f, a) => {
             v(f);
             a.iter().for_each(&mut v);
         }
-        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a)
-        | ChooseUnbounded(a) | TemporalExists(_, a) | TemporalForall(_, a) | Closed(a, _) | SubstPrime(_, a) | SubstRef(_, a) => v(a),
-        Implies(a, b) | Equiv(a, b) | Eq(a, b) | Neq(a, b) | In(a, b) | NotIn(a, b) | FunSet(a, b)
-        | FunApp(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b) | SF(a, b)
+        Not(a)
+        | Prime(a)
+        | Unchanged(a)
+        | Enabled(a)
+        | Always(a)
+        | Eventually(a)
+        | Lambda(_, a)
+        | ChooseUnbounded(a)
+        | TemporalExists(_, a)
+        | TemporalForall(_, a)
+        | Closed(a, _)
+        | SubstPrime(_, a)
+        | SubstRef(_, a) => v(a),
+        Implies(a, b)
+        | Equiv(a, b)
+        | Eq(a, b)
+        | Neq(a, b)
+        | In(a, b)
+        | NotIn(a, b)
+        | FunSet(a, b)
+        | FunApp(a, b)
+        | BoxAction(a, b)
+        | AngleAction(a, b)
+        | LeadsTo(a, b)
+        | WF(a, b)
+        | SF(a, b)
         | Cdot(a, b) => {
             v(a);
             v(b);

@@ -9,13 +9,23 @@ fn trace(t: &ModelCheckerTestCase) -> Vec<Vec<String>> {
 /// `CommonTestCase.assertTraceWith`.
 fn assert_trace(t: &ModelCheckerTestCase, expected: &[&str]) {
     let recs = trace(t);
-    assert_eq!(recs.len(), expected.len(), "trace length; output:\n{}", t.output);
+    assert_eq!(
+        recs.len(),
+        expected.len(),
+        "trace length; output:\n{}",
+        t.output
+    );
     for (i, (r, e)) in recs.iter().zip(expected.iter()).enumerate() {
         if i == 0 && !t.is_extended_tlc_state() {
             assert_eq!(r[1], "<Initial predicate>");
         } else {
             assert_ne!(r[1], "<Initial predicate>");
-            assert!(!r[1].starts_with("<Action"), "state {} info {}", i + 1, r[1]);
+            assert!(
+                !r[1].starts_with("<Action"),
+                "state {} info {}",
+                i + 1,
+                r[1]
+            );
         }
         assert_eq!(r[2].trim(), *e, "state {}; output:\n{}", i + 1, t.output);
         assert_eq!(r[0], (i + 1).to_string());
@@ -65,7 +75,10 @@ fn loop_test() {
 /// tlc2.tool.liveness.LoopTestWeakFair
 #[test]
 fn loop_test_weak_fair() {
-    let t = Setup::new("SystemLoop").path("Loop").args(&["-config", "SystemLoopWeakFair"]).run();
+    let t = Setup::new("SystemLoop")
+        .path("Loop")
+        .args(&["-config", "SystemLoopWeakFair"])
+        .run();
     t.assert_recorded(ec::TLC_FINISHED);
     t.assert_not_recorded(ec::GENERAL);
     t.assert_stats("5", "4", "0");
@@ -79,7 +92,9 @@ fn loop_test_weak_fair() {
 /// tlc2.tool.liveness.ErrorTraceConstructionTest
 #[test]
 fn error_trace_construction() {
-    let t = Setup::new("ErrorTraceConstructionMC").path("symmetry").run();
+    let t = Setup::new("ErrorTraceConstructionMC")
+        .path("symmetry")
+        .run();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS);
     t.assert_recorded(ec::TLC_FINISHED);
     t.assert_stats("9", "8", "0");
@@ -98,16 +113,26 @@ fn error_trace_construction() {
             "/\\ x = 0\n/\\ y = 7",
         ],
     );
-    assert_back_to_state(&t, 4, Some("<N7 line 32, col 7 to line 34, col 15 of module ErrorTraceConstruction>"));
+    assert_back_to_state(
+        &t,
+        4,
+        Some("<N7 line 32, col 7 to line 34, col 15 of module ErrorTraceConstruction>"),
+    );
 }
 
 /// tlc2.tool.liveness.Github604Test
 #[test]
 fn github604() {
-    let t = Setup::new("Github604").args(&["-config", "Github604.tla"]).run();
+    let t = Setup::new("Github604")
+        .args(&["-config", "Github604.tla"])
+        .run();
     t.assert_recorded(ec::TLC_FINISHED);
     t.assert_not_recorded(ec::GENERAL);
-    assert!(t.recorded_with_string_values(ec::TLC_SEARCH_DEPTH, &["2"]), "{}", t.output);
+    assert!(
+        t.recorded_with_string_values(ec::TLC_SEARCH_DEPTH, &["2"]),
+        "{}",
+        t.output
+    );
     t.assert_stats("17", "4", "0");
 }
 
@@ -122,7 +147,9 @@ fn empty_order_of_solutions() {
 /// tlc2.tool.liveness.BidirectionalTransitions1Test
 #[test]
 fn bidirectional_transitions1() {
-    let t = Setup::new("BidirectionalTransitions").args(&["-config", "BidirectionalTransitions1.cfg"]).run();
+    let t = Setup::new("BidirectionalTransitions")
+        .args(&["-config", "BidirectionalTransitions1.cfg"])
+        .run();
     t.assert_recorded(ec::TLC_FINISHED);
     t.assert_not_recorded(ec::GENERAL);
     t.assert_stats("13", "3", "0");
@@ -132,7 +159,9 @@ fn bidirectional_transitions1() {
 /// tlc2.tool.liveness.BidirectionalTransitions2Test
 #[test]
 fn bidirectional_transitions2() {
-    let t = Setup::new("BidirectionalTransitions").args(&["-config", "BidirectionalTransitions2.cfg"]).run();
+    let t = Setup::new("BidirectionalTransitions")
+        .args(&["-config", "BidirectionalTransitions2.cfg"])
+        .run();
     t.assert_recorded(ec::TLC_FINISHED);
     t.assert_not_recorded(ec::GENERAL);
     t.assert_stats("9", "4", "0");
@@ -150,7 +179,9 @@ fn two_phase_commit() {
 /// tlc2.tool.liveness.Github710aTest (without the POSTCONDITION checks)
 #[test]
 fn github710a() {
-    let t = Setup::new("Github710a").args(&["-config", "Github710.cfg"]).run();
+    let t = Setup::new("Github710a")
+        .args(&["-config", "Github710.cfg"])
+        .run();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY);
     assert!(t.recorded_with_string_values(ec::TLC_SEARCH_DEPTH, &["2"]));
     t.assert_stats("5", "2", "0");
@@ -161,7 +192,9 @@ fn github710a() {
 /// tlc2.tool.liveness.Github710bTest (without the POSTCONDITION checks)
 #[test]
 fn github710b() {
-    let t = Setup::new("Github710b").args(&["-config", "Github710.cfg"]).run();
+    let t = Setup::new("Github710b")
+        .args(&["-config", "Github710.cfg"])
+        .run();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY);
     assert!(t.recorded_with_string_values(ec::TLC_SEARCH_DEPTH, &["3"]));
     t.assert_stats("3", "3", "1");
@@ -186,7 +219,9 @@ fn github710d() {
 /// tlc2.tool.liveness.Github710dFairTest
 #[test]
 fn github710d_fair() {
-    let t = Setup::new("Github710d").args(&["-config", "Github710dFair.cfg"]).run();
+    let t = Setup::new("Github710d")
+        .args(&["-config", "Github710dFair.cfg"])
+        .run();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS);
     t.assert_recorded(ec::TLC_FINISHED);
     assert!(t.recorded_with_string_values(ec::TLC_STATS, &["4", "4"]));

@@ -13,7 +13,12 @@ pub struct Span {
 
 impl Span {
     pub fn join(self, other: Span) -> Span {
-        Span { line: self.line, col: self.col, end_line: other.end_line, end_col: other.end_col }
+        Span {
+            line: self.line,
+            col: self.col,
+            end_line: other.end_line,
+            end_col: other.end_col,
+        }
     }
 }
 
@@ -198,7 +203,10 @@ pub enum ProofKind {
     /// `[PROOF] BY ...`
     By(Rc<UseOrHide>),
     /// A structured proof; `level` is the proof level (SANY's `getProofLevel`).
-    Steps { level: i32, steps: Vec<ProofStep> },
+    Steps {
+        level: i32,
+        steps: Vec<ProofStep>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -286,10 +294,17 @@ pub enum ExprKind {
     /// (`Op!(a, b)`). Proof step references (`<1>2`) are a bare `name`.
     /// A bare operator symbol used as an argument (`F(+)`) is `name: "+"`
     /// with no args.
-    OpApp { path: Vec<(String, Vec<Expr>)>, name: String, args: Vec<Expr> },
+    OpApp {
+        path: Vec<(String, Vec<Expr>)>,
+        name: String,
+        args: Vec<Expr>,
+    },
     /// Built-in prefix/infix/postfix operators that may be user-defined
     /// (+, \cup, ...). `name` is the canonical operator symbol.
-    Op { name: String, args: Vec<Expr> },
+    Op {
+        name: String,
+        args: Vec<Expr>,
+    },
     /// Conjunction/disjunction lists (bulleted or infix) are kept as `And`/`Or`.
     And(Vec<Expr>),
     Or(Vec<Expr>),

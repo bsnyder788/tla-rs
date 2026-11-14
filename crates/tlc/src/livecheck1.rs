@@ -45,7 +45,15 @@ struct BNode {
 
 impl BNode {
     fn new(fp: u64, tidx: i32, slen: usize) -> Self {
-        BNode { fp, tidx, checks: vec![false; slen], nexts: vec![], acts: vec![], number: 0, parent: None }
+        BNode {
+            fp,
+            tidx,
+            checks: vec![false; slen],
+            nexts: vec![],
+            acts: vec![],
+            number: 0,
+            parent: None,
+        }
     }
     fn get_number(&self) -> u64 {
         self.number & !MSB
@@ -112,7 +120,11 @@ pub enum Live1Result {
 }
 
 /// `LiveCheck1.checkTrace`.
-pub fn check_trace(lc: &LiveCheck, trace: &[TraceState], printer: &dyn TracePrinter) -> VResult<Live1Result> {
+pub fn check_trace(
+    lc: &LiveCheck,
+    trace: &[TraceState],
+    printer: &dyn TracePrinter,
+) -> VResult<Live1Result> {
     if trace.is_empty() {
         return Ok(Live1Result::Ok);
     }
@@ -120,7 +132,10 @@ pub fn check_trace(lc: &LiveCheck, trace: &[TraceState], printer: &dyn TracePrin
         let mut c = LiveCheck1 {
             lc,
             trace,
-            g: Graph { nodes: vec![], alen: lc.oss[soln].check_action.len() },
+            g: Graph {
+                nodes: vec![],
+                alen: lc.oss[soln].check_action.len(),
+            },
             oos: soln,
             pem: 0,
             com_stack: vec![],
@@ -184,7 +199,8 @@ impl<'a> LiveCheck1<'a> {
                         }
                         Some(d) => {
                             if !self.g.trans_exists(src, d) {
-                                let a = os.check_action(&spec, &src_state.state, &dest_state.state)?;
+                                let a =
+                                    os.check_action(&spec, &src_state.state, &dest_state.state)?;
                                 self.g.add_transition(src, d, &a);
                             }
                             src = d;
@@ -218,7 +234,8 @@ impl<'a> LiveCheck1<'a> {
                     let dest_state = &self.trace[i];
                     let dfp = dest_state.fp;
                     check_state_res = os.check_state(&spec, &dest_state.state)?;
-                    check_action_res = os.check_action(&spec, &src_state.state, &dest_state.state)?;
+                    check_action_res =
+                        os.check_action(&spec, &src_state.state, &dest_state.state)?;
                     for &src in &src_nodes {
                         let t = self.g.nodes[src].tidx as usize;
                         for &t1 in &tb.nodes[t].nexts {
@@ -240,7 +257,8 @@ impl<'a> LiveCheck1<'a> {
                             }
                         }
                     }
-                    check_action_res = os.check_action(&spec, &dest_state.state, &dest_state.state)?;
+                    check_action_res =
+                        os.check_action(&spec, &dest_state.state, &dest_state.state)?;
                     let mut j = 0;
                     while j < dest_nodes.len() {
                         let src = dest_nodes[j];
@@ -281,7 +299,10 @@ impl<'a> LiveCheck1<'a> {
     fn fulfills(&self, node: usize, promise: usize) -> bool {
         let os = self.os();
         match &os.tableau {
-            Some(tb) => is_fulfilling(&tb.nodes[self.g.nodes[node].tidx as usize].par, &os.promises[promise]),
+            Some(tb) => is_fulfilling(
+                &tb.nodes[self.g.nodes[node].tidx as usize].par,
+                &os.promises[promise],
+            ),
             None => true,
         }
     }
@@ -321,7 +342,9 @@ impl<'a> LiveCheck1<'a> {
                 self.start_third_num = self.third_num;
                 for j in (0..nodes.len()).rev() {
                     let n1 = nodes[j];
-                    if self.g.nodes[n1].get_number() < self.start_third_num && self.check_sccs1(n1)?.is_none() {
+                    if self.g.nodes[n1].get_number() < self.start_third_num
+                        && self.check_sccs1(n1)?.is_none()
+                    {
                         return Ok(false);
                     }
                 }
@@ -361,7 +384,9 @@ impl<'a> LiveCheck1<'a> {
             let dest = self.g.nodes[node].nexts[i];
             let mut dest_num = self.g.nodes[dest].get_number();
             if self.num_first_com <= dest_num && self.g.check_actions(node, i, &ea) {
-                if dest_num < self.start_second_num || (self.num_second_com <= dest_num && dest_num < self.start_third_num) {
+                if dest_num < self.start_second_num
+                    || (self.num_second_com <= dest_num && dest_num < self.start_third_num)
+                {
                     match self.check_sccs1(dest)? {
                         Some(n) => dest_num = n,
                         None => return Ok(None),
@@ -372,7 +397,10 @@ impl<'a> LiveCheck1<'a> {
                 }
             }
         }
-        if lowlink == self.g.nodes[node].get_number() && self.extract_component1(node) && self.check_subcomponent(node)? {
+        if lowlink == self.g.nodes[node].get_number()
+            && self.extract_component1(node)
+            && self.check_subcomponent(node)?
+        {
             return Ok(None);
         }
         Ok(Some(lowlink))
@@ -559,7 +587,12 @@ impl<'a> LiveCheck1<'a> {
                 while next2.is_none() {
                     cur = match cycle_stack.pop() {
                         Some(c) => c,
-                        None => return Err(crate::value::EvalError::code(ec::TLC_LIVE_BEGRAPH_FAILED_TO_CONSTRUCT, vec![])),
+                        None => {
+                            return Err(crate::value::EvalError::code(
+                                ec::TLC_LIVE_BEGRAPH_FAILED_TO_CONSTRUCT,
+                                vec![],
+                            ))
+                        }
                     };
                     for i in 0..self.g.nodes[cur].nexts.len() {
                         let n1 = self.g.nodes[cur].nexts[i];
@@ -635,7 +668,8 @@ impl<'a> LiveCheck1<'a> {
         }
         let n = self.trace.len();
         let idxs: Vec<usize> = idxs.into_iter().map(|i| i.min(n - 1)).collect();
-        let states: Vec<Arc<Vec<Value>>> = idxs.iter().map(|&i| self.trace[i].state.clone()).collect();
+        let states: Vec<Arc<Vec<Value>>> =
+            idxs.iter().map(|&i| self.trace[i].state.clone()).collect();
         let violated = self.lc.violated_properties(&states, cycle_pos - 1);
         mp::print_error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &violated);
         mp::print_error(ec::TLC_COUNTER_EXAMPLE, &[]);

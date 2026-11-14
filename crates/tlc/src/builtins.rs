@@ -96,11 +96,12 @@ impl Bi {
     pub fn arity(self) -> usize {
         use Bi::*;
         match self {
-            Boolean | StringSet | Nat | Int | Real | Infinity | JavaTime | Any | EmptyBag | Trace => 0,
+            Boolean | StringSet | Nat | Int | Real | Infinity | JavaTime | Any | EmptyBag
+            | Trace => 0,
             Subset | Union | Domain | Neg | Seq | Len | Head | Tail | IsFiniteSet | Cardinality
-            | PrintT | TLCGet | Permutations | RandomElement | ToString | TLCEval | TLCEvalCtx | TLCModelValue
-            | TLCNoOp | TLCFP | BagToSet | SetToBag | SubBag | BagCardinality | IsABag | BagUnion
-            | RandomSubsetSet => 1,
+            | PrintT | TLCGet | Permutations | RandomElement | ToString | TLCEval | TLCEvalCtx
+            | TLCModelValue | TLCNoOp | TLCFP | BagToSet | SetToBag | SubBag | BagCardinality
+            | IsABag | BagUnion | RandomSubsetSet => 1,
             SubSeq | RandomSetOfSubsets => 3,
             _ => 2,
         }

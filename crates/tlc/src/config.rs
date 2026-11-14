@@ -160,11 +160,17 @@ impl ModelConfig {
     }
     /// Lookup in `getOverrides()`.
     pub fn get_override(&self, name: &str) -> Option<&str> {
-        self.overrides.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.overrides
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
     /// `getOverridenSpecNameForConfigName`
     pub fn get_overriden_spec_name_for_config_name(&self, config_name: &str) -> Option<&str> {
-        self.overrides_reverse_map.iter().find(|(k, _)| k == config_name).map(|(_, v)| v.as_str())
+        self.overrides_reverse_map
+            .iter()
+            .find(|(k, _)| k == config_name)
+            .map(|(_, v)| v.as_str())
     }
     pub fn get_mod_overrides(&self) -> &[(String, Vec<(String, String)>)] {
         &self.mod_overrides
@@ -296,11 +302,19 @@ impl ConfigError {
     /// with the subscribed MP recorders.
     pub fn config_file(code: i32, params: Vec<String>) -> Self {
         mp::record(code, &params);
-        ConfigError { kind: ConfigErrorKind::ConfigFile, code, params }
+        ConfigError {
+            kind: ConfigErrorKind::ConfigFile,
+            code,
+            params,
+        }
     }
 
     fn number_format(input: &str) -> Self {
-        ConfigError { kind: ConfigErrorKind::NumberFormat, code: ec::GENERAL, params: vec![input.to_string()] }
+        ConfigError {
+            kind: ConfigErrorKind::NumberFormat,
+            code: ec::GENERAL,
+            params: vec![input.to_string()],
+        }
     }
 
     /// Java's `getMessage()` of the exception. For ConfigFileException this
@@ -348,7 +362,10 @@ pub fn parse(src: &str, file_name: &str) -> Result<ModelConfig, ConfigError> {
     } else {
         src.to_string()
     };
-    let mut cfg = ModelConfig { config_file_name: file_name.to_string(), ..Default::default() };
+    let mut cfg = ModelConfig {
+        config_file_name: file_name.to_string(),
+        ..Default::default()
+    };
     Parser::new(&text).parse(&mut cfg)?;
     Ok(cfg)
 }
@@ -433,12 +450,16 @@ fn is_config_marker(line: &str, name: &str) -> bool {
         return false;
     }
     let rest = line[dashes..].trim_start_matches(is_java_ws);
-    let Some(rest) = rest.strip_prefix("CONFIG") else { return false };
+    let Some(rest) = rest.strip_prefix("CONFIG") else {
+        return false;
+    };
     let after_ws = rest.trim_start_matches(is_java_ws);
     if after_ws.len() == rest.len() {
         return false; // \s+ requires at least one whitespace
     }
-    let Some(rest) = after_ws.strip_prefix(name) else { return false };
+    let Some(rest) = after_ws.strip_prefix(name) else {
+        return false;
+    };
     let rest = rest.trim_start_matches(is_java_ws);
     rest.len() >= 4 && rest.chars().all(|c| c == '-')
 }
@@ -465,30 +486,280 @@ struct Token {
 /// Fixed-string tokens of the SPEC lexical state (keywords, punctuation,
 /// operators and their Unicode alternatives).
 const FIXED_TOKENS: &[&str] = &[
-    "[", "!", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", ":", "<", "=",
-    ">", "\\", "]", "^", "_", "{", "|", "}", "~", "¬", "×", "÷", "‖", "‥", "…", "‼", "⁇", "⁺",
-    "←", "→", "↝", "↦", "⇒", "⇔", "⇸", "∀", "∃", "∈", "∉", "∘", "∝", "∧", "∨", "∩", "∪", "∷",
-    "∼", "≀", "≃", "≅", "≈", "≍", "≐", "≔", "≜", "≠", "≡", "≤", "≥", "≪", "≫", "≺", "≻", "⊂",
-    "⊃", "⊆", "⊇", "⊎", "⊏", "⊐", "⊑", "⊒", "⊓", "⊔", "⊕", "⊖", "⊗", "⊘", "⊙", "⊢", "⊣", "⊨",
-    "⋅", "⋆", "□", "◇", "●", "◯", "⟨", "⟩", "⩴", "⪯", "⪰", "⫤", "!!", "##", "$$", "%%", "&&",
-    "**", "++", "--", "-.", "->", "-|", "..", "//", "/=", "/\\", "::", ":=", ":>", "<-", "<:",
-    "<<", "<=", "<>", "=<", "==", "=>", "=|", ">=", ">>", "??", "@@", "BY", "IF", "IN", "[]",
-    "\\/", "\\A", "\\E", "\\X", "\\o", "]_", "^#", "^*", "^+", "^^", "|-", "|=", "||", "~>",
-    "⟩_", "(+)", "(-)", "(.)", "(/)", "-|-", "...", "::=", "<=>", ">>_", "DEF", "LET", "NEW",
-    "QED", "SF_", "USE", "WF_", "\\AA", "\\EE", "\\gg", "\\in", "\\ll", "\\wr", "|->", "(\\X)",
-    "-+->", "CASE", "DEFS", "ELSE", "HAVE", "HIDE", "ONLY", "PICK", "TAKE", "THEN", "WITH",
-    "\\cap", "\\cup", "\\div", "\\geq", "\\leq", "\\lor", "\\neg", "\\sim", "AXIOM", "LEMMA",
-    "LOCAL", "OTHER", "PROOF", "PROVE", "STATE", "UNION", "\\cdot", "\\circ", "\\cong",
-    "\\land", "\\lnot", "\\odot", "\\prec", "\\star", "\\succ", "ACTION", "ASSUME", "CHOOSE",
-    "DEFINE", "DOMAIN", "EXCEPT", "LAMBDA", "MODULE", "SUBSET", "\\asymp", "\\doteq",
-    "\\equiv", "\\notin", "\\oplus", "\\simeq", "\\sqcap", "\\sqcup", "\\times", "\\union",
-    "\\uplus", "ACTIONS", "ENABLED", "EXTENDS", "OBVIOUS", "OMITTED", "THEOREM", "WITNESS",
-    "[]PROVE", "\\approx", "\\bullet", "\\exists", "\\forall", "\\ominus", "\\oslash",
-    "\\otimes", "\\preceq", "\\propto", "\\subset", "\\succeq", "\\supset", "CONSTANT",
-    "INSTANCE", "SUFFICES", "TEMPORAL", "VARIABLE", "[]ASSUME", "\\bigcirc", "CONSTANTS",
-    "COROLLARY", "RECURSIVE", "TEMPORALS", "UNCHANGED", "VARIABLES", "\\sqsubset",
-    "\\sqsupset", "\\subseteq", "\\supseteq", "ASSUMPTION", "\\intersect", "PROPOSITION",
-    "\\sqsubseteq", "\\sqsupseteq",
+    "[",
+    "!",
+    "#",
+    "$",
+    "%",
+    "&",
+    "'",
+    "(",
+    ")",
+    "*",
+    "+",
+    ",",
+    "-",
+    ".",
+    "/",
+    ":",
+    "<",
+    "=",
+    ">",
+    "\\",
+    "]",
+    "^",
+    "_",
+    "{",
+    "|",
+    "}",
+    "~",
+    "¬",
+    "×",
+    "÷",
+    "‖",
+    "‥",
+    "…",
+    "‼",
+    "⁇",
+    "⁺",
+    "←",
+    "→",
+    "↝",
+    "↦",
+    "⇒",
+    "⇔",
+    "⇸",
+    "∀",
+    "∃",
+    "∈",
+    "∉",
+    "∘",
+    "∝",
+    "∧",
+    "∨",
+    "∩",
+    "∪",
+    "∷",
+    "∼",
+    "≀",
+    "≃",
+    "≅",
+    "≈",
+    "≍",
+    "≐",
+    "≔",
+    "≜",
+    "≠",
+    "≡",
+    "≤",
+    "≥",
+    "≪",
+    "≫",
+    "≺",
+    "≻",
+    "⊂",
+    "⊃",
+    "⊆",
+    "⊇",
+    "⊎",
+    "⊏",
+    "⊐",
+    "⊑",
+    "⊒",
+    "⊓",
+    "⊔",
+    "⊕",
+    "⊖",
+    "⊗",
+    "⊘",
+    "⊙",
+    "⊢",
+    "⊣",
+    "⊨",
+    "⋅",
+    "⋆",
+    "□",
+    "◇",
+    "●",
+    "◯",
+    "⟨",
+    "⟩",
+    "⩴",
+    "⪯",
+    "⪰",
+    "⫤",
+    "!!",
+    "##",
+    "$$",
+    "%%",
+    "&&",
+    "**",
+    "++",
+    "--",
+    "-.",
+    "->",
+    "-|",
+    "..",
+    "//",
+    "/=",
+    "/\\",
+    "::",
+    ":=",
+    ":>",
+    "<-",
+    "<:",
+    "<<",
+    "<=",
+    "<>",
+    "=<",
+    "==",
+    "=>",
+    "=|",
+    ">=",
+    ">>",
+    "??",
+    "@@",
+    "BY",
+    "IF",
+    "IN",
+    "[]",
+    "\\/",
+    "\\A",
+    "\\E",
+    "\\X",
+    "\\o",
+    "]_",
+    "^#",
+    "^*",
+    "^+",
+    "^^",
+    "|-",
+    "|=",
+    "||",
+    "~>",
+    "⟩_",
+    "(+)",
+    "(-)",
+    "(.)",
+    "(/)",
+    "-|-",
+    "...",
+    "::=",
+    "<=>",
+    ">>_",
+    "DEF",
+    "LET",
+    "NEW",
+    "QED",
+    "SF_",
+    "USE",
+    "WF_",
+    "\\AA",
+    "\\EE",
+    "\\gg",
+    "\\in",
+    "\\ll",
+    "\\wr",
+    "|->",
+    "(\\X)",
+    "-+->",
+    "CASE",
+    "DEFS",
+    "ELSE",
+    "HAVE",
+    "HIDE",
+    "ONLY",
+    "PICK",
+    "TAKE",
+    "THEN",
+    "WITH",
+    "\\cap",
+    "\\cup",
+    "\\div",
+    "\\geq",
+    "\\leq",
+    "\\lor",
+    "\\neg",
+    "\\sim",
+    "AXIOM",
+    "LEMMA",
+    "LOCAL",
+    "OTHER",
+    "PROOF",
+    "PROVE",
+    "STATE",
+    "UNION",
+    "\\cdot",
+    "\\circ",
+    "\\cong",
+    "\\land",
+    "\\lnot",
+    "\\odot",
+    "\\prec",
+    "\\star",
+    "\\succ",
+    "ACTION",
+    "ASSUME",
+    "CHOOSE",
+    "DEFINE",
+    "DOMAIN",
+    "EXCEPT",
+    "LAMBDA",
+    "MODULE",
+    "SUBSET",
+    "\\asymp",
+    "\\doteq",
+    "\\equiv",
+    "\\notin",
+    "\\oplus",
+    "\\simeq",
+    "\\sqcap",
+    "\\sqcup",
+    "\\times",
+    "\\union",
+    "\\uplus",
+    "ACTIONS",
+    "ENABLED",
+    "EXTENDS",
+    "OBVIOUS",
+    "OMITTED",
+    "THEOREM",
+    "WITNESS",
+    "[]PROVE",
+    "\\approx",
+    "\\bullet",
+    "\\exists",
+    "\\forall",
+    "\\ominus",
+    "\\oslash",
+    "\\otimes",
+    "\\preceq",
+    "\\propto",
+    "\\subset",
+    "\\succeq",
+    "\\supset",
+    "CONSTANT",
+    "INSTANCE",
+    "SUFFICES",
+    "TEMPORAL",
+    "VARIABLE",
+    "[]ASSUME",
+    "\\bigcirc",
+    "CONSTANTS",
+    "COROLLARY",
+    "RECURSIVE",
+    "TEMPORALS",
+    "UNCHANGED",
+    "VARIABLES",
+    "\\sqsubset",
+    "\\sqsupset",
+    "\\subseteq",
+    "\\supseteq",
+    "ASSUMPTION",
+    "\\intersect",
+    "PROPOSITION",
+    "\\sqsubseteq",
+    "\\sqsupseteq",
 ];
 
 struct Lexer {
@@ -556,8 +827,17 @@ impl Lexer {
             lines.push(line);
             cols.push(column);
         }
-        let fixed = FIXED_TOKENS.iter().map(|s| s.encode_utf16().collect()).collect();
-        Lexer { buf, lines, cols, pos: 0, fixed }
+        let fixed = FIXED_TOKENS
+            .iter()
+            .map(|s| s.encode_utf16().collect())
+            .collect();
+        Lexer {
+            buf,
+            lines,
+            cols,
+            pos: 0,
+            fixed,
+        }
     }
 
     fn at(&self, i: usize) -> Option<u16> {
@@ -716,9 +996,11 @@ impl Lexer {
             let pred: fn(u16) -> bool = match self.at(p + 1) {
                 Some(x) if x == ch(b'o') || x == ch(b'O') => |x| x >= ch(b'0') && x <= ch(b'7'),
                 Some(x) if x == ch(b'b') || x == ch(b'B') => |x| x == ch(b'0') || x == ch(b'1'),
-                Some(x) if x == ch(b'h') || x == ch(b'H') => {
-                    |x| is_digit(x) || (x >= ch(b'a') && x <= ch(b'f')) || (x >= ch(b'A') && x <= ch(b'F'))
-                }
+                Some(x) if x == ch(b'h') || x == ch(b'H') => |x| {
+                    is_digit(x)
+                        || (x >= ch(b'a') && x <= ch(b'f'))
+                        || (x >= ch(b'A') && x <= ch(b'F'))
+                },
                 _ => return 0,
             };
             let n = self.run_len(p + 2, pred);
@@ -886,7 +1168,11 @@ impl Lexer {
         }
         let image = String::from_utf16_lossy(&self.buf[p..p + best]);
         self.pos = p + best;
-        Ok(Token { kind, image, begin_line: self.lines[p] })
+        Ok(Token {
+            kind,
+            image,
+            begin_line: self.lines[p],
+        })
     }
 
     /// TokenMgrError for a token starting at `start` that dies at `dead`.
@@ -896,7 +1182,11 @@ impl Lexer {
         let (mut line, mut col) = (self.lines[dead], self.cols[dead]);
         if dead + 1 >= self.buf.len() {
             // EOFSeen
-            let after = if dead == start { String::new() } else { String::from_utf16_lossy(&self.buf[start..=dead]) };
+            let after = if dead == start {
+                String::new()
+            } else {
+                String::from_utf16_lossy(&self.buf[start..=dead])
+            };
             if c == ch(b'\n') || c == ch(b'\r') {
                 line += 1;
                 col = 0;
@@ -905,7 +1195,11 @@ impl Lexer {
             }
             lexical_error(true, line, col, &after, c)
         } else {
-            let after = if dead == start { String::new() } else { String::from_utf16_lossy(&self.buf[start..dead]) };
+            let after = if dead == start {
+                String::new()
+            } else {
+                String::from_utf16_lossy(&self.buf[start..dead])
+            };
             lexical_error(false, line, col, &after, c)
         }
     }
@@ -961,7 +1255,10 @@ struct Parser {
 
 impl Parser {
     fn new(text: &str) -> Self {
-        Parser { lexer: Lexer::new(text), begin_line: 1 }
+        Parser {
+            lexer: Lexer::new(text),
+            begin_line: 1,
+        }
     }
 
     fn next(&mut self) -> Result<Token, ConfigError> {
@@ -987,7 +1284,12 @@ impl Parser {
     }
 
     /// Single-identifier directive (INIT, NEXT, ...).
-    fn single(&mut self, slot: &mut String, keyword: &str, loc: &str) -> Result<Token, ConfigError> {
+    fn single(
+        &mut self,
+        slot: &mut String,
+        keyword: &str,
+        loc: &str,
+    ) -> Result<Token, ConfigError> {
         let tt = self.next()?;
         if tt.kind == TokKind::Eof {
             return Err(cfg_err(ec::CFG_MISSING_ID, &[loc, keyword]));
@@ -1030,7 +1332,9 @@ impl Parser {
                 INVARIANT | INVARIANTS => tt = self.list(&mut cfg.invariants)?,
                 PROPERTY | PROPERTIES => tt = self.list(&mut cfg.properties)?,
                 CONSTRAINT | CONSTRAINTS => tt = self.list(&mut cfg.constraints)?,
-                ACTION_CONSTRAINT | ACTION_CONSTRAINTS => tt = self.list(&mut cfg.action_constraints)?,
+                ACTION_CONSTRAINT | ACTION_CONSTRAINTS => {
+                    tt = self.list(&mut cfg.action_constraints)?
+                }
                 POSSIBLE => tt = self.list(&mut cfg.possible)?,
                 CONSTANT | CONSTANTS => {
                     let mut buf = tval.clone();
@@ -1047,7 +1351,10 @@ impl Parser {
                         "TRUE" => true,
                         "FALSE" => false,
                         _ => {
-                            return Err(cfg_err(ec::CFG_EXPECTED_SYMBOL, &[&self.line(), "TRUE or FALSE"]));
+                            return Err(cfg_err(
+                                ec::CFG_EXPECTED_SYMBOL,
+                                &[&self.line(), "TRUE or FALSE"],
+                            ));
                         }
                     };
                     let previous = cfg.check_deadlock.replace(value);
@@ -1057,7 +1364,10 @@ impl Parser {
                     tt = self.next()?;
                 }
                 _ => {
-                    return Err(cfg_err(ec::CFG_EXPECTED_SYMBOL, &[&self.line(), "a keyword"]));
+                    return Err(cfg_err(
+                        ec::CFG_EXPECTED_SYMBOL,
+                        &[&self.line(), "a keyword"],
+                    ));
                 }
             }
         }
@@ -1066,7 +1376,12 @@ impl Parser {
     }
 
     /// Body of a CONSTANT(S) section; returns the token that ended it.
-    fn constants(&mut self, cfg: &mut ModelConfig, buf: &mut String, loc: &str) -> Result<Token, ConfigError> {
+    fn constants(
+        &mut self,
+        cfg: &mut ModelConfig,
+        buf: &mut String,
+        loc: &str,
+    ) -> Result<Token, ConfigError> {
         loop {
             let mut tt = self.next()?;
             if tt.kind == TokKind::Eof {
@@ -1151,11 +1466,19 @@ impl Parser {
                     }
                     tt = self.next_buf(buf)?;
                     let value = self.parse_value(tt, buf)?;
-                    entry(&mut cfg.mod_constants, &mod_name).push(ConstantAssignment { name: lhs, args, value });
+                    entry(&mut cfg.mod_constants, &mod_name).push(ConstantAssignment {
+                        name: lhs,
+                        args,
+                        value,
+                    });
                 } else {
                     // This is a main module override:
                     let value = self.parse_value(tt, buf)?;
-                    cfg.constants.push(ConstantAssignment { name: lhs, args, value });
+                    cfg.constants.push(ConstantAssignment {
+                        name: lhs,
+                        args,
+                        value,
+                    });
                 }
             }
         }
@@ -1174,7 +1497,10 @@ impl Parser {
                 if contents.contains('\\') {
                     return Err(cfg_err(
                         ec::CFG_LEXICAL_ERROR,
-                        &[&format!("escape sequences are not supported in strings at line {}", tt.begin_line)],
+                        &[&format!(
+                            "escape sequences are not supported in strings at line {}",
+                            tt.begin_line
+                        )],
                     ));
                 }
                 return Ok(CfgValue::Str(contents.to_string()));
@@ -1255,7 +1581,12 @@ mod tests {
         assert_eq!(e.code, ec::CFG_LEXICAL_ERROR, "{}", e.message());
         if let Some(l) = line {
             let m = e.message();
-            assert!(m.contains(&format!("at line {}", l)), "expected line {} in: {}", l, m);
+            assert!(
+                m.contains(&format!("at line {}", l)),
+                "expected line {} in: {}",
+                l,
+                m
+            );
         }
     }
 
@@ -1285,17 +1616,26 @@ mod tests {
 
     #[test]
     fn unterminated_string_before_invariant() {
-        assert_lexical_error("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n\"unterminated\nINVARIANT Never\n", Some(4));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n\"unterminated\nINVARIANT Never\n",
+            Some(4),
+        );
     }
 
     #[test]
     fn unterminated_string_at_end_of_file() {
-        assert_lexical_error("INIT Init\nNEXT Next\nINVARIANT Never\n\"unterminated\n", None);
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nINVARIANT Never\n\"unterminated\n",
+            None,
+        );
     }
 
     #[test]
     fn unterminated_string_inside_invariant_list() {
-        assert_lexical_error("INIT Init\nNEXT Next\nINVARIANT Inv \"unterminated\nPROPERTY Prop\n", Some(3));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nINVARIANT Inv \"unterminated\nPROPERTY Prop\n",
+            Some(3),
+        );
     }
 
     #[test]
@@ -1310,26 +1650,41 @@ mod tests {
 
     #[test]
     fn unterminated_block_comment_before_invariant() {
-        assert_lexical_error("INIT Init\nNEXT Next\n(* unterminated\nINVARIANT Never\n", None);
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\n(* unterminated\nINVARIANT Never\n",
+            None,
+        );
     }
 
     #[test]
     fn unterminated_string_constant_value() {
-        assert_lexical_error("INIT Init\nNEXT Next\nCONSTANT N = \"abc\nINVARIANT Never\n", Some(3));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nCONSTANT N = \"abc\nINVARIANT Never\n",
+            Some(3),
+        );
     }
 
     #[test]
     fn unterminated_string_in_constant_set() {
-        assert_lexical_error("INIT Init\nNEXT Next\nCONSTANT N = {1, \"a\nINVARIANT Never\n", Some(3));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nCONSTANT N = {1, \"a\nINVARIANT Never\n",
+            Some(3),
+        );
     }
 
     #[test]
     fn illegal_character_after_constant() {
-        assert_lexical_error("INIT Init\nNEXT Next\nCONSTANT N = 1\n`\nINVARIANT Never\n", Some(4));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nCONSTANT N = 1\n`\nINVARIANT Never\n",
+            Some(4),
+        );
     }
 
     fn constant_value(literal: &str) -> CfgValue {
-        let c = p(&format!("INIT Init\nNEXT Next\nCONSTANT C = {}\nINVARIANT Never\n", literal));
+        let c = p(&format!(
+            "INIT Init\nNEXT Next\nCONSTANT C = {}\nINVARIANT Never\n",
+            literal
+        ));
         assert_eq!(c.get_constants().len(), 1);
         c.get_constants()[0].value.clone()
     }
@@ -1343,7 +1698,10 @@ mod tests {
     fn escape_sequences_rejected() {
         for esc in ["\\\"", "\\\\", "\\t", "\\n", "\\r", "\\f", "\\q"] {
             assert_lexical_error(
-                &format!("INIT Init\nNEXT Next\nCONSTANT C = \"a{}b\"\nINVARIANT Never\n", esc),
+                &format!(
+                    "INIT Init\nNEXT Next\nCONSTANT C = \"a{}b\"\nINVARIANT Never\n",
+                    esc
+                ),
                 Some(3),
             );
         }
@@ -1351,24 +1709,34 @@ mod tests {
 
     #[test]
     fn escape_sequence_in_nested_set_rejected() {
-        assert_lexical_error("INIT Init\nNEXT Next\nCONSTANT C = {\"ok\", {\"a\\nb\"}}\nINVARIANT Never\n", Some(3));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nCONSTANT C = {\"ok\", {\"a\\nb\"}}\nINVARIANT Never\n",
+            Some(3),
+        );
     }
 
     #[test]
     fn escape_sequence_in_module_constant_rejected() {
-        assert_lexical_error("INIT Init\nNEXT Next\nCONSTANT C = [M] \"a\\nb\"\nINVARIANT Never\n", Some(3));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nCONSTANT C = [M] \"a\\nb\"\nINVARIANT Never\n",
+            Some(3),
+        );
     }
 
     #[test]
     fn escape_sequence_in_parameterized_constant_rejected() {
-        assert_lexical_error("INIT Init\nNEXT Next\nCONSTANT C(\"a\\nb\") = 1\nINVARIANT Never\n", Some(3));
+        assert_lexical_error(
+            "INIT Init\nNEXT Next\nCONSTANT C(\"a\\nb\") = 1\nINVARIANT Never\n",
+            Some(3),
+        );
     }
 
     // --- Exact error texts ---------------------------------------------------
 
     #[test]
     fn lexical_error_messages() {
-        let e = err("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n\"unterminated\nINVARIANT Never\n");
+        let e =
+            err("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n\"unterminated\nINVARIANT Never\n");
         assert_eq!(
             e.message(),
             "TLC found an error in the configuration file:\nLexical error at line 4, column 14.  Encountered: \"\\n\" (10), after : \"\\\"unterminated\""
@@ -1379,21 +1747,30 @@ mod tests {
             "Lexical error at line 3, column 1.  Encountered: \"`\" (96), after : \"\""
         );
         let e = err("INIT Init\n(* unterminated\n");
-        assert_eq!(e.params[0], "Lexical error at line 4, column 0.  Encountered: <EOF> after : \"\"");
+        assert_eq!(
+            e.params[0],
+            "Lexical error at line 4, column 0.  Encountered: <EOF> after : \"\""
+        );
         let e = err("CONSTANT C = \"a\\qb\"\n");
         assert_eq!(
             e.params[0],
             "Lexical error at line 1, column 17.  Encountered: \"q\" (113), after : \"\\\"a\\\\\""
         );
         let e = err("INVARIANT ?x\n");
-        assert_eq!(e.params[0], "Lexical error at line 1, column 12.  Encountered: \"x\" (120), after : \"?\"");
+        assert_eq!(
+            e.params[0],
+            "Lexical error at line 1, column 12.  Encountered: \"x\" (120), after : \"?\""
+        );
         let e = err("CONSTANT C = \"abc");
         assert_eq!(
             e.params[0],
             "Lexical error at line 2, column 0.  Encountered: <EOF> after : \"\\\"abc\\n\""
         );
         let e = err("CONSTANT C = \"a\\nb\"\n");
-        assert_eq!(e.params[0], "escape sequences are not supported in strings at line 1");
+        assert_eq!(
+            e.params[0],
+            "escape sequences are not supported in strings at line 1"
+        );
     }
 
     #[test]
@@ -1490,29 +1867,70 @@ CHECK_DEADLOCK TRUE
         assert_eq!(
             c.constants,
             vec![
-                ConstantAssignment { name: "N".into(), args: vec![], value: Int(3) },
-                ConstantAssignment { name: "S".into(), args: vec![], value: Str("str".into()) },
-                ConstantAssignment { name: "B".into(), args: vec![], value: Bool(true) },
-                ConstantAssignment { name: "E".into(), args: vec![], value: Set(vec![]) },
+                ConstantAssignment {
+                    name: "N".into(),
+                    args: vec![],
+                    value: Int(3)
+                },
+                ConstantAssignment {
+                    name: "S".into(),
+                    args: vec![],
+                    value: Str("str".into())
+                },
+                ConstantAssignment {
+                    name: "B".into(),
+                    args: vec![],
+                    value: Bool(true)
+                },
+                ConstantAssignment {
+                    name: "E".into(),
+                    args: vec![],
+                    value: Set(vec![])
+                },
                 ConstantAssignment {
                     name: "Proc".into(),
                     args: vec![],
                     value: Set(vec![mv("p1"), mv("p2"), Set(vec![Int(1), Str("x".into())])])
                 },
-                ConstantAssignment { name: "F".into(), args: vec![Int(1), mv("a")], value: Bool(false) },
-                ConstantAssignment { name: "inst!Foo!bar".into(), args: vec![], value: Int(1) },
-                ConstantAssignment { name: "M".into(), args: vec![], value: mv("m") },
+                ConstantAssignment {
+                    name: "F".into(),
+                    args: vec![Int(1), mv("a")],
+                    value: Bool(false)
+                },
+                ConstantAssignment {
+                    name: "inst!Foo!bar".into(),
+                    args: vec![],
+                    value: Int(1)
+                },
+                ConstantAssignment {
+                    name: "M".into(),
+                    args: vec![],
+                    value: mv("m")
+                },
             ]
         );
         assert_eq!(c.get_override("Next"), Some("ReDefNext"));
-        assert_eq!(c.get_overriden_spec_name_for_config_name("ReDefNext"), Some("Next"));
+        assert_eq!(
+            c.get_overriden_spec_name_for_config_name("ReDefNext"),
+            Some("Next")
+        );
         assert_eq!(
             c.mod_overrides,
-            vec![("Naturals".to_string(), vec![("Nat".to_string(), "MyNat".to_string())])]
+            vec![(
+                "Naturals".to_string(),
+                vec![("Nat".to_string(), "MyNat".to_string())]
+            )]
         );
         assert_eq!(
             c.mod_constants,
-            vec![("Mod".to_string(), vec![ConstantAssignment { name: "K".into(), args: vec![], value: Int(7) }])]
+            vec![(
+                "Mod".to_string(),
+                vec![ConstantAssignment {
+                    name: "K".into(),
+                    args: vec![],
+                    value: Int(7)
+                }]
+            )]
         );
         assert_eq!(c.invariants, vec!["Inv1", "Inv2", "Inv3"]);
         assert_eq!(c.properties, vec!["P1", "P2", "P3"]);
@@ -1575,7 +1993,8 @@ CHECK_DEADLOCK TRUE
 
     // --- Real configuration files from the Java test suite -------------------
 
-    const TEST_MODEL: &str = "/Users/bsnyder/code/tla-rs-ref/tlaplus/tlatools/org.lamport.tlatools/test-model";
+    const TEST_MODEL: &str =
+        "/Users/bsnyder/code/tla-rs-ref/tlaplus/tlatools/org.lamport.tlatools/test-model";
 
     fn read(rel: &str) -> Option<String> {
         std::fs::read_to_string(format!("{}/{}", TEST_MODEL, rel)).ok()
@@ -1588,7 +2007,12 @@ CHECK_DEADLOCK TRUE
             assert_eq!(c.get_spec(), "LSpec");
             assert_eq!(
                 c.properties,
-                vec!["LM_Inner_LISpec", "LM_Inner_Liveness", "LM_Inner_LivenessProperty", "PermanentlyBusy"]
+                vec![
+                    "LM_Inner_LISpec",
+                    "LM_Inner_Liveness",
+                    "LM_Inner_LivenessProperty",
+                    "PermanentlyBusy"
+                ]
             );
             assert_eq!(c.get_override("Send"), Some("MCSend"));
             assert_eq!(c.get_override("InitMemInt"), Some("MCInitMemInt"));
@@ -1608,7 +2032,10 @@ CHECK_DEADLOCK TRUE
             assert_eq!(c.get_spec(), "Spec");
         }
         if let Some(s) = read("Github1455.cfg") {
-            assert_eq!(parse(&s, "Github1455.cfg").unwrap_err().code, ec::CFG_LEXICAL_ERROR);
+            assert_eq!(
+                parse(&s, "Github1455.cfg").unwrap_err().code,
+                ec::CFG_LEXICAL_ERROR
+            );
         }
         if let Some(s) = read("Alias.tla") {
             let c = parse(&s, "Alias.tla").unwrap();
@@ -1645,7 +2072,12 @@ CHECK_DEADLOCK TRUE
             }
         }
         if !files.is_empty() {
-            assert!(ok * 10 >= files.len() * 9, "{} of {} parsed", ok, files.len());
+            assert!(
+                ok * 10 >= files.len() * 9,
+                "{} of {} parsed",
+                ok,
+                files.len()
+            );
         }
     }
 }

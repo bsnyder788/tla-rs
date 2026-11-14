@@ -10,8 +10,12 @@ use std::path::{Path, PathBuf};
 /// * `suite/test30-true.tla`: `MCSeq(a) = {a}` (`=` instead of `==`).
 /// * `suite/test49b.tla`, `suite/test49c.tla`: `\mod` is not an operator
 ///   (lexed as `\` followed by `mod`).
-pub const SANY_REJECTS: &[&str] =
-    &["pcal/bug-05-12-10.tla", "suite/test30-true.tla", "suite/test49b.tla", "suite/test49c.tla"];
+pub const SANY_REJECTS: &[&str] = &[
+    "pcal/bug-05-12-10.tla",
+    "suite/test30-true.tla",
+    "suite/test49b.tla",
+    "suite/test49c.tla",
+];
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -30,7 +34,11 @@ fn check_dir(dir: &Path, rejects: &[&str]) -> usize {
     files.sort();
     let mut bad = vec![];
     for f in &files {
-        let rel = f.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = f
+            .strip_prefix(dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         let src = match std::fs::read(f) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(_) => continue,
@@ -38,7 +46,13 @@ fn check_dir(dir: &Path, rejects: &[&str]) -> usize {
         let r = tla_front::parse_source(&src, &f.display().to_string());
         let expect_ok = !rejects.contains(&rel.as_str());
         if r.is_ok() != expect_ok {
-            bad.push(format!("{}: {}", rel, r.err().map(|e| e.to_string()).unwrap_or_else(|| "accepted".into())));
+            bad.push(format!(
+                "{}: {}",
+                rel,
+                r.err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "accepted".into())
+            ));
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));

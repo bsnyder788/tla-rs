@@ -21,9 +21,18 @@ fn fp64(c: &mut Criterion) {
         })
     });
     let rec = Value::record(
-        (0..16).map(|i| (tlc::value::intern(&format!("f{}", i)), Value::Interval(0, i))).collect(),
+        (0..16)
+            .map(|i| {
+                (
+                    tlc::value::intern(&format!("f{}", i)),
+                    Value::Interval(0, i),
+                )
+            })
+            .collect(),
     );
-    c.bench_function("fp64/fingerprint_record16", |b| b.iter(|| rec.fingerprint(&fp, fp.new_fp()).unwrap()));
+    c.bench_function("fp64/fingerprint_record16", |b| {
+        b.iter(|| rec.fingerprint(&fp, fp.new_fp()).unwrap())
+    });
 }
 
 fn values(c: &mut Criterion) {
@@ -35,12 +44,19 @@ fn values(c: &mut Criterion) {
     });
     let mut g = c.benchmark_group("value/enumerate");
     for n in [4, 6, 8] {
-        g.bench_with_input(BenchmarkId::new("set_of_fcns_[1..n->0..2]", n), &n, |b, &n| {
-            b.iter(|| {
-                let s = Value::Lazy(Arc::new(LazySet::SetOfFcns(Value::Interval(1, n), Value::Interval(0, 2))));
-                s.to_set_vec().unwrap().len()
-            })
-        });
+        g.bench_with_input(
+            BenchmarkId::new("set_of_fcns_[1..n->0..2]", n),
+            &n,
+            |b, &n| {
+                b.iter(|| {
+                    let s = Value::Lazy(Arc::new(LazySet::SetOfFcns(
+                        Value::Interval(1, n),
+                        Value::Interval(0, 2),
+                    )));
+                    s.to_set_vec().unwrap().len()
+                })
+            },
+        );
         g.bench_with_input(BenchmarkId::new("subset_1..2n", n), &n, |b, &n| {
             b.iter(|| {
                 let s = Value::Lazy(Arc::new(LazySet::Subset(Value::Interval(1, 2 * n))));
@@ -52,7 +68,9 @@ fn values(c: &mut Criterion) {
 }
 
 fn spec_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/specs").join(format!("{}.tla", name))
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../benchmarks/specs")
+        .join(format!("{}.tla", name))
 }
 
 fn model_check(c: &mut Criterion) {

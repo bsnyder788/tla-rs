@@ -29,7 +29,15 @@ fn bugzilla279_subset_of_1_to_8() {
     subsets.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
     let elems: Vec<String> = subsets
         .iter()
-        .map(|s| format!("{{{}}}", s.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")))
+        .map(|s| {
+            format!(
+                "{{{}}}",
+                s.iter()
+                    .map(|i| i.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
         .collect();
     let expected = format!("{{ {} }}", elems.join(",\n  "));
     assert_eq!(ppr(&v), expected);
@@ -49,7 +57,16 @@ fn bugzilla279_short_values() {
 
 #[test]
 fn fits_unchanged() {
-    for s in ["0", "-17", "TRUE", "\"hello world\"", "1..3", "<<>>", "[a |-> 1]", "(1 :> 2)"] {
+    for s in [
+        "0",
+        "-17",
+        "TRUE",
+        "\"hello world\"",
+        "1..3",
+        "<<>>",
+        "[a |-> 1]",
+        "(1 :> 2)",
+    ] {
         assert_eq!(ppr_str(s), s);
     }
     let long = format!("<<{}>>", ["1"; 39].join(", "));
@@ -66,7 +83,13 @@ fn fits_unchanged() {
 #[test]
 fn parse_failures_unchanged() {
     // Underscore is not a letter or digit, so model values like m_1 abort.
-    let s = format!("{{{}}}", (1..30).map(|i| format!("m_{i}")).collect::<Vec<_>>().join(", "));
+    let s = format!(
+        "{{{}}}",
+        (1..30)
+            .map(|i| format!("m_{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     assert_eq!(ppr_str(&s), s);
     // Strings are scanned to the next quote with no escape handling.
     let s = format!("<<\"a\\\"b\", {}>>", ["123456"; 12].join(", "));
@@ -95,9 +118,15 @@ fn parse_failures_unchanged() {
 #[test]
 fn set_and_sequence() {
     assert_eq!(mypp("{1, 2, 3, 4, 5}", 10), "{ 1,\n  2,\n  3,\n  4,\n  5 }");
-    assert_eq!(mypp("<<1, 2, 3, 4, 5>>", 10), "<< 1,\n   2,\n   3,\n   4,\n   5 >>");
+    assert_eq!(
+        mypp("<<1, 2, 3, 4, 5>>", 10),
+        "<< 1,\n   2,\n   3,\n   4,\n   5 >>"
+    );
     // Constants and intervals are never broken.
-    assert_eq!(mypp("{-12345, 1..1000, \"a b c\"}", 6), "{ -12345,\n  1..1000,\n  \"a b c\" }");
+    assert_eq!(
+        mypp("{-12345, 1..1000, \"a b c\"}", 6),
+        "{ -12345,\n  1..1000,\n  \"a b c\" }"
+    );
 }
 
 #[test]
@@ -110,7 +139,10 @@ fn nested_set_in_sequence() {
 
 #[test]
 fn record() {
-    assert_eq!(mypp("[a |-> 1, bb |-> <<1, 2>>]", 12), "[ a |-> 1,\n  bb |->\n      << 1,\n         2 >> ]");
+    assert_eq!(
+        mypp("[a |-> 1, bb |-> <<1, 2>>]", 12),
+        "[ a |-> 1,\n  bb |->\n      << 1,\n         2 >> ]"
+    );
     assert_eq!(
         mypp("[a |-> {1, 2, 3, 4, 5, 6}, b |-> 2]", 16),
         "[ a |->\n      { 1,\n        2,\n        3,\n        4,\n        5,\n        6 },\n  b |-> 2 ]"
@@ -119,7 +151,10 @@ fn record() {
 
 #[test]
 fn function() {
-    assert_eq!(mypp("(1 :> \"a\" @@ 2 :> \"b\")", 12), "( 1 :>\n      \"a\" @@\n  2 :> \"b\" )");
+    assert_eq!(
+        mypp("(1 :> \"a\" @@ 2 :> \"b\")", 12),
+        "( 1 :>\n      \"a\" @@\n  2 :> \"b\" )"
+    );
     // Argument too wide for one line: formatted over several lines itself.
     assert_eq!(
         mypp("(<<1, 2, 3>> :> 1 @@ <<4, 5, 6>> :> 2)", 12),
@@ -143,7 +178,10 @@ fn subset() {
 
 #[test]
 fn whitespace_in_input_is_preserved_in_fitting_subvalues() {
-    assert_eq!(mypp("{ <<1,2>> ,  {3,   4}, 555555 }", 12), "{ <<1,2>>,\n  {3,   4},\n  555555 }");
+    assert_eq!(
+        mypp("{ <<1,2>> ,  {3,   4}, 555555 }", 12),
+        "{ <<1,2>>,\n  {3,   4},\n  555555 }"
+    );
 }
 
 // --- Through Value::to_string at width 80 -----------------------------------
@@ -154,7 +192,10 @@ fn ppr_values_width_80() {
         Value::record(vec![
             (intern("id"), Value::Int(i)),
             (intern("name"), Value::str(&format!("process-{i}"))),
-            (intern("queue"), Value::tuple((0..i).map(Value::Int).collect())),
+            (
+                intern("queue"),
+                Value::tuple((0..i).map(Value::Int).collect()),
+            ),
         ])
     };
     let v = Value::tuple((1..=4).map(|i| rec(i * 4)).collect());

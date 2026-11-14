@@ -104,6 +104,9 @@ mod fp64_unicode_test {
         let f = fp64();
         let r1 = Value::record(vec![(intern(E_ACUTE), Value::Int(1))]);
         let r2 = Value::record(vec![(intern(K_CARON), Value::Int(1))]);
-        assert_ne!(r1.fingerprint(&f, f.new_fp()).unwrap(), r2.fingerprint(&f, f.new_fp()).unwrap());
+        assert_ne!(
+            r1.fingerprint(&f, f.new_fp()).unwrap(),
+            r2.fingerprint(&f, f.new_fp()).unwrap()
+        );
     }
 }

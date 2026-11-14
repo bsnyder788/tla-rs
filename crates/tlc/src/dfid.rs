@@ -2,7 +2,9 @@
 //! `DFIDWorker` and `tlc2.tool.fp.dfid.MemFPIntSet`). Single worker only,
 //! no liveness checking (like TLC).
 
-use crate::checker::{error_text, probability_to_string, state_to_string, trace_state_string, Model};
+use crate::checker::{
+    error_text, probability_to_string, state_to_string, trace_state_string, Model,
+};
 use crate::driver::{Built, Options};
 use crate::ec;
 use crate::enumerate::{init_states, next_states};
@@ -31,7 +33,11 @@ struct FpIntSet {
 
 impl FpIntSet {
     fn new() -> Self {
-        FpIntSet { map: HashMap::new(), level: 1, leveled: 0 }
+        FpIntSet {
+            map: HashMap::new(),
+            level: 1,
+            leveled: 0,
+        }
     }
     fn inc_level(&mut self) {
         self.level += 1;
@@ -57,7 +63,8 @@ impl FpIntSet {
                 old
             }
             None => {
-                self.map.insert(fp, (self.level << 2) | self.leveled | status);
+                self.map
+                    .insert(fp, (self.level << 2) | self.leveled | status);
                 NEW
             }
         }
@@ -83,7 +90,8 @@ impl FpIntSet {
             cap *= 2;
         }
         let mask = cap - 1;
-        let xv = |fp: u64| -> i64 { (((fp >> 32) as i32 as i64) << 32) | ((fp as u32) as i32 as i64) };
+        let xv =
+            |fp: u64| -> i64 { (((fp >> 32) as i32 as i64) << 32) | ((fp as u32) as i32 as i64) };
         let mut buckets: Vec<(u64, i64)> = self.map.keys().map(|&fp| (fp & mask, xv(fp))).collect();
         buckets.sort();
         let mut dis = i64::MAX;
@@ -96,7 +104,11 @@ impl FpIntSet {
                     if ba == bb {
                         dis = dis.min(x.wrapping_sub(y).wrapping_abs());
                     } else {
-                        let d = if x > y { x.wrapping_sub(y) } else { y.wrapping_sub(x) };
+                        let d = if x > y {
+                            x.wrapping_sub(y)
+                        } else {
+                            y.wrapping_sub(x)
+                        };
                         if d >= 0 {
                             dis = dis.min(d);
                         }
@@ -159,7 +171,11 @@ pub fn print_banner(seed: i64, workers: usize, fp_index: usize) {
         ec::TLC_MODE_MC_DFS,
         &[
             workers.to_string(),
-            if workers == 1 { String::new() } else { "s".into() },
+            if workers == 1 {
+                String::new()
+            } else {
+                "s".into()
+            },
             p.cores,
             p.os_name,
             p.os_version,
@@ -200,7 +216,11 @@ struct Dfid<'m> {
 
 /// `MP.ECGeneralMsg(cause, e)` for an evaluation error.
 fn general_msg(cause: &str, e: &EvalError) -> String {
-    let class = if e.eval_exception { "tlc2.tool.EvalException" } else { "java.lang.RuntimeException" };
+    let class = if e.eval_exception {
+        "tlc2.tool.EvalException"
+    } else {
+        "java.lang.RuntimeException"
+    };
     mp::ec_general_msg(cause, class, Some(&error_text(e)))
 }
 
@@ -218,8 +238,18 @@ impl<'m> Dfid<'m> {
         crate::checker::state_fingerprint(&self.m.spec, &self.m.fp, s)
     }
 
-    fn holds(&self, ir: &crate::ir::IrRef, env: &Env, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
-        let ctx = Ctx::new(&self.m.spec, StateView::Full(s0), s1.map(StateView::Full).unwrap_or(StateView::None));
+    fn holds(
+        &self,
+        ir: &crate::ir::IrRef,
+        env: &Env,
+        s0: &[Value],
+        s1: Option<&[Value]>,
+    ) -> VResult<bool> {
+        let ctx = Ctx::new(
+            &self.m.spec,
+            StateView::Full(s0),
+            s1.map(StateView::Full).unwrap_or(StateView::None),
+        );
         eval_bool(&ctx, ir, env)
     }
 
@@ -254,14 +284,26 @@ impl<'m> Dfid<'m> {
                         .iter()
                         .zip(st.iter())
                         .map(|(v, x)| {
-                            format!("/\\ {} = {}\n", v, x.as_ref().map(crate::pretty::ppr).unwrap_or_else(|| "null".into()))
+                            format!(
+                                "/\\ {} = {}\n",
+                                v,
+                                x.as_ref()
+                                    .map(crate::pretty::ppr)
+                                    .unwrap_or_else(|| "null".into())
+                            )
                         })
                         .collect();
-                    return Err(Stop::Err(mp::print_error(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_INITIAL, &[text])));
+                    return Err(Stop::Err(mp::print_error(
+                        ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_INITIAL,
+                        &[text],
+                    )));
                 }
             };
             let init_err = |me: &mut Self, e: &EvalError| -> Stop {
-                mp::print_error(ec::TLC_INITIAL_STATE, &[error_text(e), state_to_string(&spec, &s)]);
+                mp::print_error(
+                    ec::TLC_INITIAL_STATE,
+                    &[error_text(e), state_to_string(&spec, &s)],
+                );
                 me.init_failed()
             };
             runtime().level.store(1, Relaxed);
@@ -298,7 +340,10 @@ impl<'m> Dfid<'m> {
                                 &crate::checker::eval_alias(&spec, &s, &s, 1),
                                 None,
                             );
-                            mp::print_error(ec::TLC_INVARIANT_VIOLATED_INITIAL, &[name.clone(), text]);
+                            mp::print_error(
+                                ec::TLC_INVARIANT_VIOLATED_INITIAL,
+                                &[name.clone(), text],
+                            );
                             if !crate::checker::features().cont {
                                 return Err(Stop::Err(ec::TLC_INVARIANT_VIOLATED_INITIAL));
                             }
@@ -336,7 +381,10 @@ impl<'m> Dfid<'m> {
         let mut sink = |_: &[Option<Value>]| -> VResult<bool> { Ok(true) };
         let failed = init_states(&self.m.spec, &self.m.init, &mut sink).is_err();
         let code = if failed {
-            mp::print_error(ec::TLC_NESTED_EXPRESSION, &["tlc2.tool.impl.FastTool@0".into()])
+            mp::print_error(
+                ec::TLC_NESTED_EXPRESSION,
+                &["tlc2.tool.impl.FastTool@0".into()],
+            )
         } else {
             0
         };
@@ -346,9 +394,15 @@ impl<'m> Dfid<'m> {
 
     fn print_summary(&self) {
         if mp::is_tool() {
-            mp::print_message(ec::TLC_PROGRESS_STATS_DFID, &[self.gen.to_string(), self.fpset.size().to_string()]);
+            mp::print_message(
+                ec::TLC_PROGRESS_STATS_DFID,
+                &[self.gen.to_string(), self.fpset.size().to_string()],
+            );
         }
-        mp::print_message(ec::TLC_STATS_DFID, &[self.gen.to_string(), self.fpset.size().to_string()]);
+        mp::print_message(
+            ec::TLC_STATS_DFID,
+            &[self.gen.to_string(), self.fpset.size().to_string()],
+        );
     }
 
     fn report_success(&self) {
@@ -377,12 +431,24 @@ impl<'m> Dfid<'m> {
         let mut idx = 0;
         while idx < self.cur_level {
             idx += 1;
-            mp::print_state(ec::TLC_STATE_PRINT1, &[idx.to_string(), state_to_string(spec, &self.state_stack[idx - 1])]);
+            mp::print_state(
+                ec::TLC_STATE_PRINT1,
+                &[
+                    idx.to_string(),
+                    state_to_string(spec, &self.state_stack[idx - 1]),
+                ],
+            );
         }
         idx += 1;
-        mp::print_state(ec::TLC_STATE_PRINT1, &[idx.to_string(), state_to_string(spec, s1)]);
+        mp::print_state(
+            ec::TLC_STATE_PRINT1,
+            &[idx.to_string(), state_to_string(spec, s1)],
+        );
         if let Some(s2) = s2 {
-            mp::print_state(ec::TLC_STATE_PRINT1, &[(idx + 1).to_string(), state_to_string(spec, s2)]);
+            mp::print_state(
+                ec::TLC_STATE_PRINT1,
+                &[(idx + 1).to_string(), state_to_string(spec, s2)],
+            );
         }
     }
 
@@ -392,16 +458,28 @@ impl<'m> Dfid<'m> {
         mp::print_error(code, params);
         mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
         for idx in 0..=self.cur_level {
-            let prev = if idx == 0 { None } else { Some(&self.state_stack[idx - 1][..]) };
+            let prev = if idx == 0 {
+                None
+            } else {
+                Some(&self.state_stack[idx - 1][..])
+            };
             mp::print_state(
                 ec::TLC_STATE_PRINT2,
-                &[(idx + 1).to_string(), String::new(), trace_state_string(spec, &self.state_stack[idx], prev)],
+                &[
+                    (idx + 1).to_string(),
+                    String::new(),
+                    trace_state_string(spec, &self.state_stack[idx], prev),
+                ],
             );
         }
         let prev = &self.state_stack[self.cur_level];
         mp::print_state(
             ec::TLC_STATE_PRINT2,
-            &[(self.cur_level + 2).to_string(), String::new(), trace_state_string(spec, s2, Some(&prev[..]))],
+            &[
+                (self.cur_level + 2).to_string(),
+                String::new(),
+                trace_state_string(spec, s2, Some(&prev[..])),
+            ],
         );
     }
 
@@ -445,7 +523,12 @@ impl<'m> Dfid<'m> {
             };
             if let Err(e) = r {
                 if self.set_err_k(ec::GENERAL, true, cur) {
-                    self.print_error_trace(ec::GENERAL, &[general_msg("computing the set of next states", &e)], cur, None);
+                    self.print_error_trace(
+                        ec::GENERAL,
+                        &[general_msg("computing the set of next states", &e)],
+                        cur,
+                        None,
+                    );
                 }
                 return Err(());
             }
@@ -467,12 +550,20 @@ impl<'m> Dfid<'m> {
                                 vec![plural.to_string(), missing.join(", ")]
                             } else {
                                 vec![
-                                    self.m.actions[ai].name.clone().unwrap_or_else(|| "UnnamedAction".into()),
+                                    self.m.actions[ai]
+                                        .name
+                                        .clone()
+                                        .unwrap_or_else(|| "UnnamedAction".into()),
                                     plural.to_string(),
                                     missing.join(", "),
                                 ]
                             };
-                            self.print_error_trace(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, &params, cur, None);
+                            self.print_error_trace(
+                                ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT,
+                                &params,
+                                cur,
+                                None,
+                            );
                         }
                         return Ok(all_non_leaf);
                     }
@@ -538,17 +629,32 @@ impl<'m> Dfid<'m> {
                             Ok(true) => {}
                             Ok(false) => {
                                 if crate::checker::features().cont {
-                                    self.print_trace(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
+                                    self.print_trace(
+                                        ec::TLC_INVARIANT_VIOLATED_BEHAVIOR,
+                                        std::slice::from_ref(name),
+                                        cur,
+                                        Some(&succ),
+                                    );
                                     break;
                                 }
                                 if self.set_err_k(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, false, cur) {
-                                    self.print_trace(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
+                                    self.print_trace(
+                                        ec::TLC_INVARIANT_VIOLATED_BEHAVIOR,
+                                        std::slice::from_ref(name),
+                                        cur,
+                                        Some(&succ),
+                                    );
                                 }
                                 return Ok(all_non_leaf);
                             }
                             Err(_) => {
                                 if self.set_err_k(ec::TLC_INVARIANT_EVALUATION_FAILED, true, cur) {
-                                    self.print_trace(ec::TLC_INVARIANT_EVALUATION_FAILED, std::slice::from_ref(name), cur, Some(&succ));
+                                    self.print_trace(
+                                        ec::TLC_INVARIANT_EVALUATION_FAILED,
+                                        std::slice::from_ref(name),
+                                        cur,
+                                        Some(&succ),
+                                    );
                                 }
                                 return Ok(all_non_leaf);
                             }
@@ -562,17 +668,34 @@ impl<'m> Dfid<'m> {
                         Ok(true) => {}
                         Ok(false) => {
                             if crate::checker::features().cont {
-                                self.print_trace(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
+                                self.print_trace(
+                                    ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
+                                    std::slice::from_ref(name),
+                                    cur,
+                                    Some(&succ),
+                                );
                                 break;
                             }
-                            if self.set_err_k(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, false, cur) {
-                                self.print_trace(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, std::slice::from_ref(name), cur, Some(&succ));
+                            if self.set_err_k(ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, false, cur)
+                            {
+                                self.print_trace(
+                                    ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
+                                    std::slice::from_ref(name),
+                                    cur,
+                                    Some(&succ),
+                                );
                             }
                             return Ok(all_non_leaf);
                         }
                         Err(_) => {
-                            if self.set_err_k(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED, true, cur) {
-                                self.print_trace(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED, std::slice::from_ref(name), cur, Some(&succ));
+                            if self.set_err_k(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED, true, cur)
+                            {
+                                self.print_trace(
+                                    ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
+                                    std::slice::from_ref(name),
+                                    cur,
+                                    Some(&succ),
+                                );
                             }
                             return Ok(all_non_leaf);
                         }
@@ -593,7 +716,12 @@ impl<'m> Dfid<'m> {
         Ok(all_non_leaf)
     }
 
-    fn get_init(&mut self, rng: &mut RandomGenerator, init_len: &mut usize, inits: &mut [(State, u64)]) -> Option<usize> {
+    fn get_init(
+        &mut self,
+        rng: &mut RandomGenerator,
+        init_len: &mut usize,
+        inits: &mut [(State, u64)],
+    ) -> Option<usize> {
         while *init_len > 0 {
             let index = (rng.next_double() * *init_len as f64).floor() as usize;
             let st = self.fpset.get_status(inits[index].1);
@@ -626,7 +754,10 @@ impl<'m> Dfid<'m> {
     /// `DFIDWorker.run` up to `to_level`.
     fn run_worker(&mut self, to_level: usize, max: usize) {
         let mut rng = RandomGenerator::new(0);
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         rng.set_seed(t as i64);
         let s = rng.next_long();
         rng.set_seed(s);
@@ -639,8 +770,12 @@ impl<'m> Dfid<'m> {
         self.cur_level = 0;
         self.stop_code = 0;
         self.more_level = false;
-        let mut inits: Vec<(State, u64)> =
-            self.init_states.iter().cloned().zip(self.init_fps.iter().cloned()).collect();
+        let mut inits: Vec<(State, u64)> = self
+            .init_states
+            .iter()
+            .cloned()
+            .zip(self.init_fps.iter().cloned())
+            .collect();
         let mut init_len = inits.len();
         while self.stop_code == 0 {
             let index = match self.get_init(&mut rng, &mut init_len, &mut inits) {
@@ -739,7 +874,10 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
     if let Err(Stop::Err(code)) = d.do_init() {
         return code;
     }
-    mp::print_message(ec::TLC_INIT_GENERATED4, &[d.gen.to_string(), d.init_states.len().to_string()]);
+    mp::print_message(
+        ec::TLC_INIT_GENERATED4,
+        &[d.gen.to_string(), d.init_states.len().to_string()],
+    );
     d.update_runtime();
     if m.actions.is_empty() {
         d.report_success();
@@ -769,7 +907,11 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
         }
         mp::print_message(
             ec::TLC_PROGRESS_START_STATS_DFID,
-            &[level.to_string(), d.gen.to_string(), d.fpset.size().to_string()],
+            &[
+                level.to_string(),
+                d.gen.to_string(),
+                d.fpset.size().to_string(),
+            ],
         );
         d.fpset.inc_level();
         crate::modules::reset_random();

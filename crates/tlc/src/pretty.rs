@@ -27,7 +27,9 @@ pub fn ppr_str(s: &str) -> String {
 
 /// `PrettyPrint.mypp`.
 pub fn mypp(s: &str, width: usize) -> String {
-    let p = Parser { s: s.encode_utf16().collect() };
+    let p = Parser {
+        s: s.encode_utf16().collect(),
+    };
     let tree = match p.parse(0) {
         Ok(t) => t,
         Err(()) => return s.to_string(),
@@ -66,7 +68,12 @@ struct Node {
 
 impl Node {
     fn new(first: usize, last: usize, kind: Kind) -> Node {
-        Node { kind, first, last, children: Vec::new() }
+        Node {
+            kind,
+            first,
+            last,
+            children: Vec::new(),
+        }
     }
     fn length(&self) -> i64 {
         self.last as i64 - self.first as i64 + 1
@@ -363,12 +370,12 @@ impl Parser {
             Kind::Sequence => {
                 self.format_simple(v, width, trailer, leftpad, "<< ", " >>", "   ", ",")
             }
-            Kind::Function => {
-                self.format_pairs_value(v, width, trailer, leftpad, "( ", " )", "  ", " @@", " :>", "    ")
-            }
-            Kind::Record => {
-                self.format_pairs_value(v, width, trailer, leftpad, "[ ", " ]", "  ", ",", " |->", "    ")
-            }
+            Kind::Function => self.format_pairs_value(
+                v, width, trailer, leftpad, "( ", " )", "  ", " @@", " :>", "    ",
+            ),
+            Kind::Record => self.format_pairs_value(
+                v, width, trailer, leftpad, "[ ", " ]", "  ", ",", " |->", "    ",
+            ),
             Kind::Subset => {
                 self.format_simple(v, width, trailer, leftpad, "SUBSET ", " ", " ", ",")
             }
@@ -433,7 +440,11 @@ impl Parser {
             let val = &pair.children[1];
             if i + 1 < n {
                 if arg.length() + divlen + 1 + val.length() + seplen <= width {
-                    pp += &format!("{}{div} {}{sep}\n{leftpad}", self.value(arg)?, self.value(val)?);
+                    pp += &format!(
+                        "{}{div} {}{sep}\n{leftpad}",
+                        self.value(arg)?,
+                        self.value(val)?
+                    );
                     continue;
                 }
                 let a = if arg.length() + divlen <= width {

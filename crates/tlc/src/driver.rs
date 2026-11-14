@@ -2,14 +2,14 @@
 //! builds the model, runs the model checker, and prints TLC's messages.
 
 use crate::checker::{location, split_actions, Checker, Model, Outcome};
-use crate::liveness::{self, level::has_free_locals, specproc, LiveCheck, LiveTool, TemporalPred};
-use crate::liveness::specproc::{ConfigNames, NameRef};
 use crate::compile::{Compiler, Overrides, Spec};
 use crate::config::{self, CfgValue, ModelConfig};
 use crate::ec;
 use crate::eval::{eval_bool, Ctx, Env, StateView};
 use crate::fp64::Fp64;
 use crate::ir::*;
+use crate::liveness::specproc::{ConfigNames, NameRef};
+use crate::liveness::{self, level::has_free_locals, specproc, LiveCheck, LiveTool, TemporalPred};
 use crate::mp;
 use crate::value::Value;
 use std::path::{Path, PathBuf};
@@ -66,7 +66,14 @@ pub struct SimArgs {
 
 impl Default for SimArgs {
     fn default() -> Self {
-        SimArgs { depth: 100, aril: 0, num: i64::MAX, file: None, generate: false, dfid_max: -1 }
+        SimArgs {
+            depth: 100,
+            aril: 0,
+            num: i64::MAX,
+            file: None,
+            generate: false,
+            dfid_max: -1,
+        }
     }
 }
 
@@ -117,22 +124,27 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
         let a = &args[i];
         let next = |i: &mut usize| -> Result<String, String> {
             *i += 1;
-            args.get(*i).cloned().ok_or_else(|| format!("Error: expect an argument for {}", a))
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| format!("Error: expect an argument for {}", a))
         };
         match a.as_str() {
             "-config" => opts.config = Some(PathBuf::from(next(&mut i)?)),
             "-deadlock" => opts.check_deadlock = false,
             "-workers" => {
                 let v = next(&mut i)?;
-                opts.workers = if v == "auto" { 1 } else { v.parse().map_err(|_| format!("bad -workers {}", v))? };
+                opts.workers = if v == "auto" {
+                    1
+                } else {
+                    v.parse().map_err(|_| format!("bad -workers {}", v))?
+                };
             }
             "-fp" => opts.fp_index = next(&mut i)?.parse().map_err(|_| "bad -fp".to_string())?,
             "-tool" => opts.tool = true,
             "-lncheck" => {
-                opts.lncheck = args
-                    .get(i + 1)
-                    .map(|s| s.to_lowercase())
-                    .ok_or_else(|| "Error: expect a strategy such as final for -lncheck option.".to_string())?;
+                opts.lncheck = args.get(i + 1).map(|s| s.to_lowercase()).ok_or_else(|| {
+                    "Error: expect a strategy such as final for -lncheck option.".to_string()
+                })?;
                 i += 1;
             }
             "-difftrace" => opts.diff_trace = true,
@@ -141,11 +153,15 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 opts.sim.generate |= a == "-generate";
                 // Optional "num=..,file=..,stats=..,sched=.." argument.
                 if let Some(n) = args.get(i + 1) {
-                    if ["stats=", "file=", "num=", "sched"].iter().any(|k| n.contains(k)) {
+                    if ["stats=", "file=", "num=", "sched"]
+                        .iter()
+                        .any(|k| n.contains(k))
+                    {
                         i += 1;
                         for arg in n.split(',') {
                             if let Some(v) = arg.strip_prefix("num=") {
-                                opts.sim.num = v.parse().map_err(|_| format!("Error: bad num= {}", v))?;
+                                opts.sim.num =
+                                    v.parse().map_err(|_| format!("Error: bad num= {}", v))?;
                             } else if let Some(v) = arg.strip_prefix("file=") {
                                 opts.sim.file = Some(v.to_string());
                             }
@@ -158,16 +174,24 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "-depth" => {
                 let v = next(&mut i)?;
-                opts.sim.depth =
-                    v.parse().map_err(|_| format!("Error: An integer for trace length required. But encountered {}", v))?;
+                opts.sim.depth = v.parse().map_err(|_| {
+                    format!(
+                        "Error: An integer for trace length required. But encountered {}",
+                        v
+                    )
+                })?;
             }
             "-aril" => {
                 let v = next(&mut i)?;
-                opts.sim.aril = v.parse().map_err(|_| format!("Error: An integer for aril required. But encountered {}", v))?;
+                opts.sim.aril = v.parse().map_err(|_| {
+                    format!("Error: An integer for aril required. But encountered {}", v)
+                })?;
             }
             "-dfid" => {
                 let v = next(&mut i)?;
-                let d = v.parse::<i32>().map_err(|_| "Error: expect a nonnegative integer for -dfid option.".to_string())?;
+                let d = v.parse::<i32>().map_err(|_| {
+                    "Error: expect a nonnegative integer for -dfid option.".to_string()
+                })?;
                 if d < 0 {
                     return Err("Error: expect a nonnegative integer for -dfid option.".into());
                 }
@@ -177,9 +201,13 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             "-debugger" => {
                 opts.debugger = Some(4712);
                 if let Some(n) = args.get(i + 1) {
-                    if ["port=", "nosuspend", "nohalt", "suspend", "halt"].iter().any(|k| n.contains(k)) {
+                    if ["port=", "nosuspend", "nohalt", "suspend", "halt"]
+                        .iter()
+                        .any(|k| n.contains(k))
+                    {
                         if let Some(p) = n.split("port=").nth(1) {
-                            let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+                            let digits: String =
+                                p.chars().take_while(|c| c.is_ascii_digit()).collect();
                             if let Ok(port) = digits.parse() {
                                 opts.debugger = Some(port);
                             }
@@ -196,7 +224,12 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "-invlevel" => {
                 let v = next(&mut i)?;
-                v.parse::<i32>().map_err(|_| format!("Error: An integer for -invlevel required. But encountered {}", v))?;
+                v.parse::<i32>().map_err(|_| {
+                    format!(
+                        "Error: An integer for -invlevel required. But encountered {}",
+                        v
+                    )
+                })?;
                 // Java: "LET _T == INSTANCE TLC _N == INSTANCE Naturals IN
                 // _N!<(_T!TLCGet(\"level\"), n)"; built directly as IR.
                 opts.invs.push(format!("\u{1}invlevel:{}", v));
@@ -205,7 +238,10 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 let mb = next(&mut i)?;
                 let parts: Vec<&str> = mb.split('!').collect();
                 if !mb.contains('!') {
-                    return Err(format!("Module!Operator for postCondition required. Encountered: {}", mb));
+                    return Err(format!(
+                        "Module!Operator for postCondition required. Encountered: {}",
+                        mb
+                    ));
                 }
                 if parts.len() != 2 {
                     return Err(format!(
@@ -213,15 +249,21 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                         mb
                     ));
                 }
-                opts.post_conditions.push((parts[0].to_string(), parts[1].to_string()));
+                opts.post_conditions
+                    .push((parts[0].to_string(), parts[1].to_string()));
             }
             "-checkpoint" => {
                 let v = next(&mut i)?;
-                let n = v
-                    .parse::<i64>()
-                    .map_err(|_| format!("Error: An integer for checkpoint interval is required. But encountered {}", v))?;
+                let n = v.parse::<i64>().map_err(|_| {
+                    format!(
+                        "Error: An integer for checkpoint interval is required. But encountered {}",
+                        v
+                    )
+                })?;
                 if n < 0 {
-                    return Err("Error: expect a nonnegative integer for -checkpoint option.".into());
+                    return Err(
+                        "Error: expect a nonnegative integer for -checkpoint option.".into(),
+                    );
                 }
                 opts.checkpoint = Some(n);
             }
@@ -237,18 +279,27 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "-seed" => {
                 let v = next(&mut i)?;
-                opts.seed = Some(v.parse::<i64>().map_err(|_| format!("Error: seed must be a number. But encountered {}", v))?);
+                opts.seed =
+                    Some(v.parse::<i64>().map_err(|_| {
+                        format!("Error: seed must be a number. But encountered {}", v)
+                    })?);
             }
             "-metadir" => opts.metadir = Some(next(&mut i)?),
-            "-fpmem"
-            | "-fpbits" | "-coverage" | "-maxSetSize" | "-userFile" | "-gzip"
-            | "-recover" | "-teSpecOutDir" | "-suppressMessages" | "-messagesAsErrors"
-            => {
+            "-fpmem" | "-fpbits" | "-coverage" | "-maxSetSize" | "-userFile" | "-gzip"
+            | "-recover" | "-teSpecOutDir" | "-suppressMessages" | "-messagesAsErrors" => {
                 next(&mut i)?;
             }
             "-nowarning" => mp::set_warn(false),
-            "-cleanup" | "-noGenerateSpecTE" | "-noTE" | "-noGenerateSpecTEBin"
-            | "-generateSpecTE" | "-modelcheck" | "-terse" | "-debug" | "-nooutput" | "-h"
+            "-cleanup"
+            | "-noGenerateSpecTE"
+            | "-noTE"
+            | "-noGenerateSpecTEBin"
+            | "-generateSpecTE"
+            | "-modelcheck"
+            | "-terse"
+            | "-debug"
+            | "-nooutput"
+            | "-h"
             | "-help" => {}
             "-noTimestamps" => mp::set_no_timestamps(true),
             s if s.starts_with('-') => return Err(format!("Error: unrecognized option: {}", s)),
@@ -282,7 +333,8 @@ fn cfg_value(v: &CfgValue) -> Result<Value, String> {
         CfgValue::Bool(b) => Value::Bool(*b),
         CfgValue::ModelValue(m) => Value::model(m),
         CfgValue::Set(items) => {
-            Value::set_from(items.iter().map(cfg_value).collect::<Result<Vec<_>, _>>()?).map_err(|e| e.msg)?
+            Value::set_from(items.iter().map(cfg_value).collect::<Result<Vec<_>, _>>()?)
+                .map_err(|e| e.msg)?
         }
     })
 }
@@ -331,8 +383,12 @@ pub const SANY_SEMANTIC_ERROR: i32 = -4200;
 fn sany_error(e: crate::compile::CompileError) -> (i32, Vec<String>) {
     // SpecProcessor.processConstants (TLC, not SANY) reports unassigned constants.
     if let Some(rest) = e.msg.strip_prefix("The constant parameter ") {
-        if let Some(name) = rest.strip_suffix(" is not assigned a value by the configuration file.") {
-            return (ec::TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM, vec![name.to_string()]);
+        if let Some(name) = rest.strip_suffix(" is not assigned a value by the configuration file.")
+        {
+            return (
+                ec::TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM,
+                vec![name.to_string()],
+            );
         }
     }
     if e.span.line == 0 {
@@ -371,14 +427,19 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
         }
     };
     let ms = tla_front::load(spec_path, &opts.extra_paths).map_err(|e| general(e.to_string()))?;
-    let cfg = config::parse_file(&cfg_path.to_string_lossy()).map_err(|e| (e.code, e.params.clone()))?;
+    let cfg =
+        config::parse_file(&cfg_path.to_string_lossy()).map_err(|e| (e.code, e.params.clone()))?;
 
     let mut ov = Overrides::default();
     for c in &cfg.constants {
         if !c.args.is_empty() {
-            return Err(general(format!("Constant {} with arguments is not supported yet.", c.name)));
+            return Err(general(format!(
+                "Constant {} with arguments is not supported yet.",
+                c.name
+            )));
         }
-        ov.values.insert(c.name.clone(), cfg_value(&c.value).map_err(general)?);
+        ov.values
+            .insert(c.name.clone(), cfg_value(&c.value).map_err(general)?);
     }
     for (l, r) in &cfg.overrides {
         ov.subst.insert(l.clone(), r.clone());
@@ -412,7 +473,10 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             Ok(ir) => NameRef::Ir(ir),
             Err(e) => {
                 let simple = name.chars().all(|c| c.is_alphanumeric() || c == '_');
-                if simple && e.msg.starts_with("Unknown operator") && e.msg.contains(&format!("`{}'", name)) {
+                if simple
+                    && e.msg.starts_with("Unknown operator")
+                    && e.msg.contains(&format!("`{}'", name))
+                {
                     NameRef::Undefined
                 } else {
                     NameRef::Error(e.msg)
@@ -421,29 +485,46 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
         }
     };
     let spec_name = cfg.get_spec().to_string();
-    let names_spec = if spec_name.is_empty() { None } else { Some((spec_name.clone(), name_ref(&mut comp, &spec_name))) };
+    let names_spec = if spec_name.is_empty() {
+        None
+    } else {
+        Some((spec_name.clone(), name_ref(&mut comp, &spec_name)))
+    };
     let init = if cfg.get_init().is_empty() {
         None
     } else {
-        Some((cfg.get_init().to_string(), name_ref(&mut comp, cfg.get_init())))
+        Some((
+            cfg.get_init().to_string(),
+            name_ref(&mut comp, cfg.get_init()),
+        ))
     };
     let next = if cfg.get_next().is_empty() {
         None
     } else {
-        Some((cfg.get_next().to_string(), name_ref(&mut comp, cfg.get_next())))
+        Some((
+            cfg.get_next().to_string(),
+            name_ref(&mut comp, cfg.get_next()),
+        ))
     };
-    let mut invariants: Vec<(String, NameRef)> =
-        cfg.get_invariants().iter().map(|n| (n.clone(), name_ref(&mut comp, n))).collect();
+    let mut invariants: Vec<(String, NameRef)> = cfg
+        .get_invariants()
+        .iter()
+        .map(|n| (n.clone(), name_ref(&mut comp, n)))
+        .collect();
     // ALIAS, VIEW, SYMMETRY, POSTCONDITION, _POSSIBLE (Spec.getAliasSpec & co.).
     let mut extra = ExtraNames::default();
     {
-        let def = |comp: &mut Compiler, kind: &str, name: &str| -> Result<IrRef, (i32, Vec<String>)> {
-            match name_ref(comp, name) {
-                NameRef::Ir(ir) => Ok(ir),
-                NameRef::Undefined => Err((ec::TLC_CONFIG_SPECIFIED_NOT_DEFINED, vec![kind.into(), name.into()])),
-                NameRef::Error(m) => Err(general(m)),
-            }
-        };
+        let def =
+            |comp: &mut Compiler, kind: &str, name: &str| -> Result<IrRef, (i32, Vec<String>)> {
+                match name_ref(comp, name) {
+                    NameRef::Ir(ir) => Ok(ir),
+                    NameRef::Undefined => Err((
+                        ec::TLC_CONFIG_SPECIFIED_NOT_DEFINED,
+                        vec![kind.into(), name.into()],
+                    )),
+                    NameRef::Error(m) => Err(general(m)),
+                }
+            };
         if !cfg.get_alias().is_empty() {
             extra.alias = Some(def(&mut comp, "alias", cfg.get_alias())?);
         }
@@ -455,19 +536,27 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             extra.symmetry = Some((n.clone(), def(&mut comp, "symmetry function", &n)?));
         }
         for n in cfg.get_post_conditions() {
-            extra.post_conditions.push((n.clone(), def(&mut comp, "post condition", n)?));
+            extra
+                .post_conditions
+                .push((n.clone(), def(&mut comp, "post condition", n)?));
         }
         for (_m, op) in &opts.post_conditions {
-            extra.post_conditions.push((op.clone(), def(&mut comp, "post condition", op)?));
+            extra
+                .post_conditions
+                .push((op.clone(), def(&mut comp, "post condition", op)?));
         }
         for n in cfg.get_possible() {
-            extra.possible.push((n.clone(), def(&mut comp, "possible", n)?));
+            extra
+                .possible
+                .push((n.clone(), def(&mut comp, "possible", n)?));
         }
         for (k, e) in opts.invs.iter().enumerate() {
             let name = format!(
                 "__DebuggerExpr__{}",
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
-                    as u64
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0) as u64
                     + k as u64
             );
             if let Some(n) = e.strip_prefix("\u{1}invlevel:") {
@@ -510,7 +599,11 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             }
         }
     }
-    let properties = cfg.get_properties().iter().map(|n| (n.clone(), name_ref(&mut comp, n))).collect();
+    let properties = cfg
+        .get_properties()
+        .iter()
+        .map(|n| (n.clone(), name_ref(&mut comp, n)))
+        .collect();
     let mut constraints = vec![];
     for c in cfg.get_constraints() {
         constraints.push(name_expr(&mut comp, c)?);
@@ -541,8 +634,22 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             }
         }
     }
-    let names = ConfigNames { spec: names_spec, init, next, invariants, properties, var_locs };
-    Ok(Compiled { spec: Arc::new(spec), cfg, names, constraints, action_constraints, extra })
+    let names = ConfigNames {
+        spec: names_spec,
+        init,
+        next,
+        invariants,
+        properties,
+        var_locs,
+    };
+    Ok(Compiled {
+        spec: Arc::new(spec),
+        cfg,
+        names,
+        constraints,
+        action_constraints,
+        extra,
+    })
 }
 
 /// Process the configuration (SpecProcessor.processConfig) and build the model.
@@ -555,16 +662,27 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         if !spec.consts.iter().any(|k| k == l) {
             continue;
         }
-        let Some(&id) = spec.root_ops.get(r) else { continue };
+        let Some(&id) = spec.root_ops.get(r) else {
+            continue;
+        };
         let op = &spec.ops[id];
-        let Some(body) = op.body.as_ref() else { continue };
+        let Some(body) = op.body.as_ref() else {
+            continue;
+        };
         if op.nargs != 0 || !body.uses_state() {
             continue;
         }
         let ctx = Ctx::new(&spec, StateView::None, StateView::None);
         if let Err(e) = crate::eval::eval(&ctx, body, &Env::empty()) {
-            let addendum = if e.eval_exception { String::new() } else { format!(" - specifically: {}", crate::checker::error_text(&e)) };
-            return Err((ec::TLC_CONFIG_SUBSTITUTION_NON_CONSTANT, vec![l.clone(), r.clone(), addendum]));
+            let addendum = if e.eval_exception {
+                String::new()
+            } else {
+                format!(" - specifically: {}", crate::checker::error_text(&e))
+            };
+            return Err((
+                ec::TLC_CONFIG_SUBSTITUTION_NON_CONSTANT,
+                vec![l.clone(), r.clone(), addendum],
+            ));
         }
     }
     // TLCStateInfo.toInfo of an initial state (TLCStateMutExt): the last
@@ -573,7 +691,11 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         Some((ir, _)) => match &ir.kind {
             IrKind::Call(id, args) if args.is_empty() && spec.ops[*id].body.is_some() => {
                 let op = &spec.ops[*id];
-                format!("<{} {}>", op.name, location(&spec, op.body.as_ref().unwrap()))
+                format!(
+                    "<{} {}>",
+                    op.name,
+                    location(&spec, op.body.as_ref().unwrap())
+                )
             }
             _ => format!("<Initial predicate {}>", location(&spec, ir)),
         },
@@ -590,7 +712,8 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
             if env.0.is_some() && has_free_locals(ir) {
                 // Keep the conjunct's own context (Java: each init Action has a Context).
                 let c = Ir::new(IrKind::Closed(ir.clone(), env.clone()), ir.span, ir.module);
-                c.primed.store(ir.is_primed(), std::sync::atomic::Ordering::Relaxed);
+                c.primed
+                    .store(ir.is_primed(), std::sync::atomic::Ordering::Relaxed);
                 irs.push(c);
                 continue;
             }
@@ -603,11 +726,17 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         split_actions(&spec, n, env, None, &mut actions);
     }
     let triple = |v: &[TemporalPred]| -> Vec<(String, IrRef, Env)> {
-        v.iter().map(|t| (t.name.clone(), t.ir.clone(), t.env.clone())).collect()
+        v.iter()
+            .map(|t| (t.name.clone(), t.ir.clone(), t.env.clone()))
+            .collect()
     };
     let check_deadlock = opts.check_deadlock && c.cfg.get_check_deadlock();
     let spec_name = c.cfg.get_spec().to_string();
-    let spec_loc = spec.root_ops.get(&spec_name).map(|&id| specproc::op_location(&spec, id)).unwrap_or_default();
+    let spec_loc = spec
+        .root_ops
+        .get(&spec_name)
+        .map(|&id| specproc::op_location(&spec, id))
+        .unwrap_or_default();
     let model = Model {
         spec,
         init: init_ir,
@@ -620,7 +749,9 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         check_deadlock,
         fp: Fp64::new(opts.fp_index),
     };
-    crate::eval::runtime().checker.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::eval::runtime()
+        .checker
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(Built {
         model,
         cfg: c.cfg,
@@ -665,13 +796,32 @@ fn def_body_location(spec: &Spec, ir: &IrRef) -> String {
 /// A symmetry permutation as (from, to) pairs.
 type Perm = Vec<(Value, Value)>;
 
-fn symmetry_perms(spec: &Arc<Spec>, cfg: &ModelConfig, name: &str, ir: &IrRef) -> Result<Vec<Perm>, (i32, Vec<String>)> {
+fn symmetry_perms(
+    spec: &Arc<Spec>,
+    cfg: &ModelConfig,
+    name: &str,
+    ir: &IrRef,
+) -> Result<Vec<Perm>, (i32, Vec<String>)> {
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
     let gen_err = |m: &str| (ec::GENERAL, vec![m.to_string()]);
-    let fcns = crate::eval::eval(&ctx, ir, &Env::empty()).map_err(|e| (e.code.unwrap_or(ec::GENERAL), if e.code.is_some() { e.params.clone() } else { vec![e.msg.clone()] }))?;
+    let fcns = crate::eval::eval(&ctx, ir, &Env::empty()).map_err(|e| {
+        (
+            e.code.unwrap_or(ec::GENERAL),
+            if e.code.is_some() {
+                e.params.clone()
+            } else {
+                vec![e.msg.clone()]
+            },
+        )
+    })?;
     let elems = match &fcns {
         Value::Set(_) | Value::Interval(..) => fcns.to_set_vec().map_err(|e| gen_err(&e.msg))?,
-        _ => return Err(gen_err(&format!("The symmetry operator must specify a set of functions.\n{}", def_body_location(spec, ir)))),
+        _ => {
+            return Err(gen_err(&format!(
+                "The symmetry operator must specify a set of functions.\n{}",
+                def_body_location(spec, ir)
+            )))
+        }
     };
     let mut gens: Vec<Vec<(Value, Value)>> = vec![];
     for f in elems.iter() {
@@ -687,14 +837,20 @@ fn symmetry_perms(spec: &Arc<Spec>, cfg: &ModelConfig, name: &str, ir: &IrRef) -
                         perm.push((d.clone(), r.clone()));
                     }
                 }
-                _ => return Err(gen_err("Symmetry function must have model values as domain and range.")),
+                _ => {
+                    return Err(gen_err(
+                        "Symmetry function must have model values as domain and range.",
+                    ))
+                }
             }
         }
         gens.push(perm);
     }
     // Arguments of the body (e.g. Permutations(A) \cup Permutations(B)).
     let body = match &ir.kind {
-        IrKind::Call(id, a) if a.is_empty() => spec.ops[*id].body.clone().unwrap_or_else(|| ir.clone()),
+        IrKind::Call(id, a) if a.is_empty() => {
+            spec.ops[*id].body.clone().unwrap_or_else(|| ir.clone())
+        }
         _ => ir.clone(),
     };
     let args: Vec<IrRef> = match &body.kind {
@@ -710,7 +866,9 @@ fn symmetry_perms(spec: &Arc<Spec>, cfg: &ModelConfig, name: &str, ir: &IrRef) -
             IrKind::Call(id, x) if x.is_empty() => spec.ops[*id].name.clone(),
             _ => def_body_location(spec, &inner),
         };
-        cfg.get_overriden_spec_name_for_config_name(&n).map(|s| s.to_string()).unwrap_or(n)
+        cfg.get_overriden_spec_name_for_config_name(&n)
+            .map(|s| s.to_string())
+            .unwrap_or(n)
     };
     let mut offenders: Vec<String> = vec![];
     let nontrivial: Vec<&Vec<(Value, Value)>> = gens.iter().filter(|p| !p.is_empty()).collect();
@@ -719,7 +877,10 @@ fn symmetry_perms(spec: &Arc<Spec>, cfg: &ModelConfig, name: &str, ir: &IrRef) -
             offenders.push(arg_name(a));
         }
     } else {
-        let members: Vec<&Value> = nontrivial.iter().flat_map(|p| p.iter().map(|(d, _)| d)).collect();
+        let members: Vec<&Value> = nontrivial
+            .iter()
+            .flat_map(|p| p.iter().map(|(d, _)| d))
+            .collect();
         for a in &args {
             let set = match &a.kind {
                 IrKind::Builtin(crate::builtins::Bi::Permutations, x) if x.len() == 1 => {
@@ -730,7 +891,12 @@ fn symmetry_perms(spec: &Arc<Spec>, cfg: &ModelConfig, name: &str, ir: &IrRef) -
             if let Some(sv) = set {
                 let found = sv
                     .to_set_vec()
-                    .map(|v| v.iter().any(|e| matches!(e, Value::Model(_)) && members.iter().any(|m| m.equals(e).unwrap_or(false))))
+                    .map(|v| {
+                        v.iter().any(|e| {
+                            matches!(e, Value::Model(_))
+                                && members.iter().any(|m| m.equals(e).unwrap_or(false))
+                        })
+                    })
                     .unwrap_or(false);
                 if !found {
                     offenders.push(arg_name(a));
@@ -761,7 +927,10 @@ fn symmetry_perms(spec: &Arc<Spec>, cfg: &ModelConfig, name: &str, ir: &IrRef) -
         v.join(",")
     };
     let apply = |p: &Vec<(Value, Value)>, x: &Value| -> Value {
-        p.iter().find(|(a, _)| a.equals(x).unwrap_or(false)).map(|(_, b)| b.clone()).unwrap_or_else(|| x.clone())
+        p.iter()
+            .find(|(a, _)| a.equals(x).unwrap_or(false))
+            .map(|(_, b)| b.clone())
+            .unwrap_or_else(|| x.clone())
     };
     let mut seen = std::collections::HashSet::new();
     let mut group: Vec<Vec<(Value, Value)>> = vec![];
@@ -811,10 +980,18 @@ fn location_record(spec: &Spec, ir: &Ir) -> Value {
         (crate::value::intern("beginLine"), i(sp.line)),
         (crate::value::intern("beginColumn"), i(sp.col)),
         (crate::value::intern("endLine"), i(sp.end_line)),
-        (crate::value::intern("endColumn"), i(sp.end_col.saturating_sub(1))),
+        (
+            crate::value::intern("endColumn"),
+            i(sp.end_col.saturating_sub(1)),
+        ),
         (
             crate::value::intern("module"),
-            Value::str(spec.module_names.get(ir.module as usize).map(|s| s.as_str()).unwrap_or("?")),
+            Value::str(
+                spec.module_names
+                    .get(ir.module as usize)
+                    .map(|s| s.as_str())
+                    .unwrap_or("?"),
+            ),
         ),
     ])
 }
@@ -822,7 +999,10 @@ fn location_record(spec: &Spec, ir: &Ir) -> Value {
 /// `RecordValue(Action)`: [name |-> .., location |-> ..].
 fn action_record(spec: &Spec, name: Option<&str>, ir: &Ir) -> Value {
     Value::record(vec![
-        (crate::value::intern("name"), Value::str(name.unwrap_or("UnnamedAction"))),
+        (
+            crate::value::intern("name"),
+            Value::str(name.unwrap_or("UnnamedAction")),
+        ),
         (crate::value::intern("location"), location_record(spec, ir)),
     ])
 }
@@ -834,13 +1014,23 @@ fn spec_info_value(built: &Built) -> Value {
     let set = |v: Vec<Value>| Value::set_from(v).unwrap_or_else(|_| Value::empty_set());
     let body = |ir: &IrRef| -> IrRef {
         match &ir.kind {
-            IrKind::Call(id, a) if a.is_empty() => spec.ops[*id].body.clone().unwrap_or_else(|| ir.clone()),
+            IrKind::Call(id, a) if a.is_empty() => {
+                spec.ops[*id].body.clone().unwrap_or_else(|| ir.clone())
+            }
             _ => ir.clone(),
         }
     };
-    let named = |v: &[(String, IrRef, Env)]| set(v.iter().map(|(n, ir, _)| action_record(spec, Some(n), &body(ir))).collect());
+    let named = |v: &[(String, IrRef, Env)]| {
+        set(v
+            .iter()
+            .map(|(n, ir, _)| action_record(spec, Some(n), &body(ir)))
+            .collect())
+    };
     let temporal = |v: &[TemporalPred], named: bool| {
-        set(v.iter().map(|t| action_record(spec, if named { Some(&t.name) } else { None }, &t.ir)).collect())
+        set(v
+            .iter()
+            .map(|t| action_record(spec, if named { Some(&t.name) } else { None }, &t.ir))
+            .collect())
     };
     let inits = match &m.init.kind {
         IrKind::And(items) => items.clone(),
@@ -848,18 +1038,57 @@ fn spec_info_value(built: &Built) -> Value {
     };
     let k = crate::value::intern;
     Value::record(vec![
-        (k("inits"), set(inits.iter().map(|ir| match &ir.kind {
-            IrKind::Call(id, a) if a.is_empty() => action_record(spec, Some(&spec.ops[*id].name), &body(ir)),
-            _ => action_record(spec, None, ir),
-        }).collect())),
-        (k("actions"), set(m.actions.iter().map(|a| action_record(spec, a.name.as_deref(), &a.ir)).collect())),
+        (
+            k("inits"),
+            set(inits
+                .iter()
+                .map(|ir| match &ir.kind {
+                    IrKind::Call(id, a) if a.is_empty() => {
+                        action_record(spec, Some(&spec.ops[*id].name), &body(ir))
+                    }
+                    _ => action_record(spec, None, ir),
+                })
+                .collect()),
+        ),
+        (
+            k("actions"),
+            set(m
+                .actions
+                .iter()
+                .map(|a| action_record(spec, a.name.as_deref(), &a.ir))
+                .collect()),
+        ),
         (k("temporals"), temporal(&built.temporals, false)),
         (k("invariants"), named(&m.invariants)),
         (k("impliedinits"), named(&m.implied_inits)),
-        (k("impliedtemporals"), temporal(&built.implied_temporals, true)),
-        (k("variables"), set(spec.vars.iter().map(|v| Value::record(vec![(k("name"), Value::str(v.as_str()))])).collect())),
-        (k("actionconstraints"), set(m.action_constraints.iter().map(|c| action_record(spec, None, &body(c))).collect())),
-        (k("constraints"), set(m.constraints.iter().map(|c| action_record(spec, None, &body(c))).collect())),
+        (
+            k("impliedtemporals"),
+            temporal(&built.implied_temporals, true),
+        ),
+        (
+            k("variables"),
+            set(spec
+                .vars
+                .iter()
+                .map(|v| Value::record(vec![(k("name"), Value::str(v.as_str()))]))
+                .collect()),
+        ),
+        (
+            k("actionconstraints"),
+            set(m
+                .action_constraints
+                .iter()
+                .map(|c| action_record(spec, None, &body(c)))
+                .collect()),
+        ),
+        (
+            k("constraints"),
+            set(m
+                .constraints
+                .iter()
+                .map(|c| action_record(spec, None, &body(c)))
+                .collect()),
+        ),
         (k("impliedactions"), named(&m.implied_actions)),
     ])
 }
@@ -881,7 +1110,11 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         ..Default::default()
     };
     for (n, ir) in &ex.post_conditions {
-        f.post_conditions.push(crate::checker::PostCond { name: n.clone(), ir: ir.clone(), location: def_body_location(spec, ir) });
+        f.post_conditions.push(crate::checker::PostCond {
+            name: n.clone(),
+            ir: ir.clone(),
+            location: def_body_location(spec, ir),
+        });
     }
     let mut lv = liveness::level::Leveler::new(spec);
     for (n, ir) in &ex.possible {
@@ -889,14 +1122,28 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         if level >= 3 {
             return Err((
                 ec::TLC_CONFIG_ID_HAS_VALUE,
-                vec!["possible".into(), n.clone(), "a temporal formula; only state- and action-level predicates are supported".into()],
+                vec![
+                    "possible".into(),
+                    n.clone(),
+                    "a temporal formula; only state- and action-level predicates are supported"
+                        .into(),
+                ],
             ));
         }
-        f.possible.push(crate::checker::Possible { name: n.clone(), ir: ir.clone(), action_level: level >= 2 });
+        f.possible.push(crate::checker::Possible {
+            name: n.clone(),
+            ir: ir.clone(),
+            action_level: level >= 2,
+        });
     }
     crate::checker::reset_possible_counts();
-    *crate::eval::runtime().spec_info.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(built));
-    *crate::checker::CURRENT_SPEC.write().unwrap_or_else(|e| e.into_inner()) = Some(spec.clone());
+    *crate::eval::runtime()
+        .spec_info
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(built));
+    *crate::checker::CURRENT_SPEC
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Some(spec.clone());
     crate::checker::set_features(f.clone());
     if let Some((n, ir)) = &ex.symmetry {
         f.perms = symmetry_perms(spec, &built.cfg, n, ir)?;
@@ -916,7 +1163,11 @@ fn setup_liveness(built: &Built, opts: &Options) -> Result<Option<LiveCheck>, i3
         let _ = mp::print_warning(ec::TLC_FEATURE_UNSUPPORTED_LIVENESS_SYMMETRY, &[]);
     }
     let m = &built.model;
-    let oss = match liveness::solution::process_liveness(&m.spec, &built.temporals, &built.implied_temporals) {
+    let oss = match liveness::solution::process_liveness(
+        &m.spec,
+        &built.temporals,
+        &built.implied_temporals,
+    ) {
         Ok(o) => o,
         Err(e) => return Err(liveness::report_error(&e)),
     };
@@ -944,7 +1195,10 @@ pub(crate) fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
         match eval_bool(&ctx, a, &Env::empty()) {
             Ok(true) => {}
             Ok(false) => {
-                return Some(mp::print_error(ec::TLC_ASSUMPTION_FALSE, &[location(spec, a)]));
+                return Some(mp::print_error(
+                    ec::TLC_ASSUMPTION_FALSE,
+                    &[location(spec, a)],
+                ));
             }
             Err(e) => {
                 return Some(mp::print_error(
@@ -962,17 +1216,29 @@ pub fn run(opts: &Options) -> i32 {
     mp::set_tool(opts.tool);
     crate::checker::set_diff_trace(opts.diff_trace);
     let seed = opts.seed.unwrap_or_else(|| {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         (t as i64) ^ 0x5DEECE66D
     });
     crate::modules::set_random_seed(seed);
     // AbstractChecker.createConfig: the TLCGet("config") record.
     *crate::eval::runtime().config.lock().unwrap() = Some(Value::record(vec![
         (crate::value::intern("mode"), Value::str("bfs")),
-        (crate::value::intern("deadlock"), Value::Bool(opts.check_deadlock)), // refined after the cfg is read
-        (crate::value::intern("worker"), Value::Int(opts.workers as i32)),
+        (
+            crate::value::intern("deadlock"),
+            Value::Bool(opts.check_deadlock),
+        ), // refined after the cfg is read
+        (
+            crate::value::intern("worker"),
+            Value::Int(opts.workers as i32),
+        ),
         (crate::value::intern("seed"), Value::str(&seed.to_string())),
-        (crate::value::intern("fingerprint"), Value::str(&(Fp64::new(opts.fp_index).irred_poly as i64).to_string())),
+        (
+            crate::value::intern("fingerprint"),
+            Value::str(&(Fp64::new(opts.fp_index).irred_poly as i64).to_string()),
+        ),
         (crate::value::intern("install"), Value::str("")),
     ]));
     crate::modules::set_fp_index(opts.fp_index);
@@ -1075,7 +1341,10 @@ pub fn run(opts: &Options) -> i32 {
         return ec::error_constant_to_exit_status(code);
     }
     if let Some(port) = opts.debugger {
-        mp::println(&format!("Debugger is listening on 0.0.0.0/0.0.0.0:{}", port));
+        mp::println(&format!(
+            "Debugger is listening on 0.0.0.0/0.0.0.0:{}",
+            port
+        ));
     }
     if let Some(m) = &built.extra.inv_error {
         let code = mp::print_error(ec::TLC_PARSING_FAILED2, std::slice::from_ref(m));

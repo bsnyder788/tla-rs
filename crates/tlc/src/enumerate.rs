@@ -55,13 +55,31 @@ pub struct Gen<'a, 's> {
 impl<'a, 's> Gen<'a, 's> {
     pub fn new(spec: &'a Arc<Spec>, mode: Mode, s0: &'a [Value], sink: &'a mut Sink<'s>) -> Self {
         let n = spec.vars.len();
-        Gen { spec, mode, s0, st: vec![None; n], sink, stopped: false, extra_generated: 0, enabled_mode: false }
+        Gen {
+            spec,
+            mode,
+            s0,
+            st: vec![None; n],
+            sink,
+            stopped: false,
+            extra_generated: 0,
+            enabled_mode: false,
+        }
     }
 
     fn eval_v(&self, ir: &IrRef, env: &Env) -> VResult<Value> {
         let ctx = match self.mode {
-            Mode::Init => Ctx { spec: self.spec, s0: StateView::Partial(&self.st), s1: StateView::None, primed: true },
-            Mode::Next => Ctx::new(self.spec, StateView::Full(self.s0), StateView::Partial(&self.st)),
+            Mode::Init => Ctx {
+                spec: self.spec,
+                s0: StateView::Partial(&self.st),
+                s1: StateView::None,
+                primed: true,
+            },
+            Mode::Next => Ctx::new(
+                self.spec,
+                StateView::Full(self.s0),
+                StateView::Partial(&self.st),
+            ),
         };
         eval(&ctx, ir, env)
     }
@@ -85,8 +103,17 @@ impl<'a, 's> Gen<'a, 's> {
     fn ctx(&self) -> Ctx<'_> {
         match self.mode {
             // The partial state changes during Init enumeration: never cache lazy values.
-            Mode::Init => Ctx { spec: self.spec, s0: StateView::Partial(&self.st), s1: StateView::None, primed: true },
-            Mode::Next => Ctx::new(self.spec, StateView::Full(self.s0), StateView::Partial(&self.st)),
+            Mode::Init => Ctx {
+                spec: self.spec,
+                s0: StateView::Partial(&self.st),
+                s1: StateView::None,
+                primed: true,
+            },
+            Mode::Next => Ctx::new(
+                self.spec,
+                StateView::Full(self.s0),
+                StateView::Partial(&self.st),
+            ),
         }
     }
 
@@ -159,8 +186,9 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 Ok(())
             }
-            Some(c) if self.st.iter().all(|v| v.is_some())
-                && (self.mode == Mode::Init || crate::mp::is_warn()) =>
+            Some(c)
+                if self.st.iter().all(|v| v.is_some())
+                    && (self.mode == Mode::Init || crate::mp::is_warn()) =>
             {
                 // Tool.getInitStates / getNextStatesAllAssigned: once every
                 // variable is assigned, the pending conjuncts are evaluated as
@@ -190,7 +218,12 @@ impl<'a, 's> Gen<'a, 's> {
                         }
                         ContKind::Changed(v, env) => {
                             let ctx = self.ctx();
-                            let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
+                            let c2 = Ctx {
+                                spec: ctx.spec,
+                                s0: ctx.s1,
+                                s1: StateView::None,
+                                primed: true,
+                            };
                             let after = eval(&c2, v, env)?;
                             let before = eval(&ctx, v, env)?;
                             !after.equals(&before)?
@@ -211,7 +244,12 @@ impl<'a, 's> Gen<'a, 's> {
                 ContKind::Forall(body, envs) => self.forall(body, envs, c.next),
                 ContKind::Changed(v, env) => {
                     let ctx = self.ctx();
-                    let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
+                    let c2 = Ctx {
+                        spec: ctx.spec,
+                        s0: ctx.s1,
+                        s1: StateView::None,
+                        primed: true,
+                    };
                     let after = eval(&c2, v, env)?;
                     let before = eval(&ctx, v, env)?;
                     if !after.equals(&before)? {
@@ -231,7 +269,10 @@ impl<'a, 's> Gen<'a, 's> {
         if items.len() == 1 {
             return self.gen(&items[0], env, cont);
         }
-        let c = Cont { kind: ContKind::Items(&items[1..], env), next: cont };
+        let c = Cont {
+            kind: ContKind::Items(&items[1..], env),
+            next: cont,
+        };
         self.gen(&items[0], env, Some(&c))
     }
 
@@ -242,7 +283,10 @@ impl<'a, 's> Gen<'a, 's> {
         if envs.len() == 1 {
             return self.gen(body, &envs[0], cont);
         }
-        let c = Cont { kind: ContKind::Forall(body, &envs[1..]), next: cont };
+        let c = Cont {
+            kind: ContKind::Forall(body, &envs[1..]),
+            next: cont,
+        };
         self.gen(body, &envs[0], Some(&c))
     }
 
@@ -290,7 +334,9 @@ impl<'a, 's> Gen<'a, 's> {
                 Ok(())
             }
             // Common case `\E x \in S`: iterate the elements directly.
-            Exists(bounds, body) if bounds.len() == 1 && matches!(bounds[0], crate::ir::BoundIr::Names(1, _)) => {
+            Exists(bounds, body)
+                if bounds.len() == 1 && matches!(bounds[0], crate::ir::BoundIr::Names(1, _)) =>
+            {
                 let elems = {
                     let ctx = self.ctx();
                     crate::eval::bound_elems(&ctx, &bounds[0], env)?
@@ -353,7 +399,9 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 match other {
                     Some(o) => self.gen(o, env, cont),
-                    None => Err(EvalError::new("Attempted to evaluate a CASE with no conditions true.")),
+                    None => Err(EvalError::new(
+                        "Attempted to evaluate a CASE with no conditions true.",
+                    )),
                 }
             }
             Let(defs, body) => {
@@ -368,7 +416,11 @@ impl<'a, 's> Gen<'a, 's> {
                 // precomputed it as a constant definition, whose value is then
                 // used as a boolean.
                 if op.constant {
-                    return if self.eval_b(ir, env)? { self.resume(cont) } else { Ok(()) };
+                    return if self.eval_b(ir, env)? {
+                        self.resume(cont)
+                    } else {
+                        Ok(())
+                    };
                 }
                 let e2 = {
                     let ctx = self.ctx();
@@ -434,8 +486,12 @@ impl<'a, 's> Gen<'a, 's> {
             // Tool.enabled OPCODE_eq / OPCODE_in: getPrimedVar resolves a
             // substituted instance variable to its *name*; if a state variable
             // of that name exists it is bound, otherwise the conjunct holds.
-            Eq(lhs, rhs) | In(lhs, rhs) if self.enabled_mode && matches!(lhs.kind, SubstPrime(..)) => {
-                let SubstPrime(name, _) = &lhs.kind else { unreachable!() };
+            Eq(lhs, rhs) | In(lhs, rhs)
+                if self.enabled_mode && matches!(lhs.kind, SubstPrime(..)) =>
+            {
+                let SubstPrime(name, _) = &lhs.kind else {
+                    unreachable!()
+                };
                 let is_in = matches!(ir.kind, In(..));
                 match self.spec.var_index(name) {
                     // The instance variable's name is a state variable: bind it.
@@ -456,15 +512,31 @@ impl<'a, 's> Gen<'a, 's> {
                     Some(i) => {
                         let v = self.eval_v(rhs, env)?;
                         let cur = self.st[i].clone().unwrap();
-                        let ok = if is_in { v.member(&cur)? } else { cur.equals(&v)? };
-                        if ok { self.resume(cont) } else { Ok(()) }
+                        let ok = if is_in {
+                            v.member(&cur)?
+                        } else {
+                            cur.equals(&v)?
+                        };
+                        if ok {
+                            self.resume(cont)
+                        } else {
+                            Ok(())
+                        }
                     }
                     // Otherwise bind by name (TLCStateFun).
                     None => match crate::eval::enabled_binding(name) {
                         Some(cur) => {
                             let v = self.eval_v(rhs, env)?;
-                            let ok = if is_in { v.member(&cur)? } else { cur.equals(&v)? };
-                            if ok { self.resume(cont) } else { Ok(()) }
+                            let ok = if is_in {
+                                v.member(&cur)?
+                            } else {
+                                cur.equals(&v)?
+                            };
+                            if ok {
+                                self.resume(cont)
+                            } else {
+                                Ok(())
+                            }
                         }
                         None => {
                             let v = self.eval_v(rhs, env)?;
@@ -485,9 +557,10 @@ impl<'a, 's> Gen<'a, 's> {
             }
             // Tool.getInitStates/getNextStates OPCODE_subseteq: `x \subseteq S`
             // with x unassigned enumerates SUBSET S.
-            Builtin(crate::builtins::Bi::Subseteq, args) if args.len() == 2 && {
-                matches!(self.target(&args[0], env), Some(i) if self.st[i].is_none())
-            } =>
+            Builtin(crate::builtins::Bi::Subseteq, args)
+                if args.len() == 2 && {
+                    matches!(self.target(&args[0], env), Some(i) if self.st[i].is_none())
+                } =>
             {
                 let i = self.target(&args[0], env).unwrap();
                 let rset = self.eval_v(&args[1], env)?;
@@ -520,7 +593,11 @@ impl<'a, 's> Gen<'a, 's> {
                         if !s.is_set() {
                             return Err(EvalError::new(format!(
                                 "In computing {} states, the right side of \\IN is not a set:\n{}",
-                                if self.mode == Mode::Init { "initial" } else { "next" },
+                                if self.mode == Mode::Init {
+                                    "initial"
+                                } else {
+                                    "next"
+                                },
                                 ppr(&s)
                             )));
                         }
@@ -575,7 +652,10 @@ impl<'a, 's> Gen<'a, 's> {
                 self.unchanged(v, env, cont)
             }
             AngleAction(a, v) if self.mode == Mode::Next => {
-                let c = Cont { kind: ContKind::Changed(v, env), next: cont };
+                let c = Cont {
+                    kind: ContKind::Changed(v, env),
+                    next: cont,
+                };
                 self.gen(a, env, Some(&c))
             }
             Cdot(a, b) if self.mode == Mode::Next => {
@@ -645,7 +725,10 @@ impl<'a, 's> Gen<'a, 's> {
                         // Tool.processUnchangedImplVar
                         let _ = crate::mp::print_warning(
                             crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
-                            &[self.spec.vars[i].to_string(), crate::checker::location(self.spec, &vexpr)],
+                            &[
+                                self.spec.vars[i].to_string(),
+                                crate::checker::location(self.spec, &vexpr),
+                            ],
                         );
                         for a in assigned {
                             self.st[a] = None;
@@ -691,7 +774,9 @@ impl<'a, 's> Gen<'a, 's> {
                 }
             }
             IrKind::Local(k) => match &env.node(*k).slot {
-                Slot::Thunk(t) => self.collect_unchanged(&t.ir.clone(), &t.env.clone(), vars, other)?,
+                Slot::Thunk(t) => {
+                    self.collect_unchanged(&t.ir.clone(), &t.env.clone(), vars, other)?
+                }
                 _ => other.push((e.clone(), env.clone())),
             },
             _ => other.push((e.clone(), env.clone())),
@@ -701,18 +786,20 @@ impl<'a, 's> Gen<'a, 's> {
 }
 
 /// Generate all initial states.
-pub fn init_states(
-    spec: &Arc<Spec>,
-    init: &IrRef,
-    sink: &mut Sink,
-) -> VResult<()> {
+pub fn init_states(spec: &Arc<Spec>, init: &IrRef, sink: &mut Sink) -> VResult<()> {
     let empty: Vec<Value> = vec![];
     let mut g = Gen::new(spec, Mode::Init, &empty, sink);
     g.gen(init, &Env::empty(), None)
 }
 
 /// Generate all successor states of `s0` under `action`.
-pub fn next_states(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value], sink: &mut Sink) -> VResult<()> {
+pub fn next_states(
+    spec: &Arc<Spec>,
+    action: &IrRef,
+    env: &Env,
+    s0: &[Value],
+    sink: &mut Sink,
+) -> VResult<()> {
     next_states_counted(spec, action, env, s0, sink).map(|_| ())
 }
 
@@ -732,7 +819,13 @@ pub fn next_states_counted(
 
 /// Successor enumeration with Tool.enabled semantics (used for subscripted
 /// ENABLED `<<A>>_v` in liveness).
-pub fn next_states_enabled(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value], sink: &mut Sink) -> VResult<()> {
+pub fn next_states_enabled(
+    spec: &Arc<Spec>,
+    action: &IrRef,
+    env: &Env,
+    s0: &[Value],
+    sink: &mut Sink,
+) -> VResult<()> {
     let mut g = Gen::new(spec, Mode::Next, s0, sink);
     g.enabled_mode = true;
     g.gen(action, env, None)

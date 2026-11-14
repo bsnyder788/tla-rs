@@ -78,7 +78,8 @@ impl BigNat {
         }
         // Same bit length: equal iff no bit below the top one is set.
         let top = (m / 32) as usize;
-        let lower_zero = self.0[..top].iter().all(|x| *x == 0) && (self.0[top] & !(1u32 << (m % 32))) == 0;
+        let lower_zero =
+            self.0[..top].iter().all(|x| *x == 0) && (self.0[top] & !(1u32 << (m % 32))) == 0;
         if lower_zero {
             Ordering::Equal
         } else {
@@ -196,7 +197,9 @@ pub fn elements(k: i32, s: &Value) -> VResult<Vec<Value>> {
     let mut out = Vec::with_capacity(cnt as usize);
     let mut idx: Vec<usize> = (0..k).collect();
     for _ in 0..cnt {
-        out.push(Value::Set(Arc::new(idx.iter().map(|&i| base[i].clone()).collect())));
+        out.push(Value::Set(Arc::new(
+            idx.iter().map(|&i| base[i].clone()).collect(),
+        )));
         // nextIndices
         let mut i = k as isize - 1;
         while i >= 0 && idx[i as usize] == n - k + i as usize {
@@ -245,7 +248,9 @@ fn compare_cardinality(k: i32, s: &Value, o: &Value) -> VResult<Option<Ordering>
 /// `KSubsetValue.equals(obj)` for the cases decided without enumeration;
 /// `None` means `convertAndCache().equals(obj)`.
 pub fn equals(k: i32, s: &Value, other: &Value) -> VResult<Option<bool>> {
-    let Value::Lazy(m) = other else { return Ok(None) };
+    let Value::Lazy(m) = other else {
+        return Ok(None);
+    };
     match &**m {
         LazySet::KSubset(k2, s2) => {
             let h1 = has_no_elements(k, s)?;
@@ -278,7 +283,9 @@ pub fn equals(k: i32, s: &Value, other: &Value) -> VResult<Option<bool>> {
 /// `KSubsetValue.compareTo(obj)` for the cases decided without enumeration;
 /// `None` means `convertAndCache().compareTo(obj)`.
 pub fn compare(k: i32, s: &Value, other: &Value) -> VResult<Option<Ordering>> {
-    let Value::Lazy(m) = other else { return Ok(None) };
+    let Value::Lazy(m) = other else {
+        return Ok(None);
+    };
     match &**m {
         LazySet::KSubset(k2, s2) => {
             let k2 = *k2;
@@ -288,7 +295,11 @@ pub fn compare(k: i32, s: &Value, other: &Value) -> VResult<Option<Ordering>> {
                 if h1 && h2 {
                     return Ok(Some(Ordering::Equal));
                 }
-                return Ok(Some(if h1 { Ordering::Less } else { Ordering::Greater }));
+                return Ok(Some(if h1 {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }));
             }
             if k == k2 {
                 if k == 0 {

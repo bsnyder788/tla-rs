@@ -46,7 +46,11 @@ impl LiveTool {
     }
 
     fn holds(&self, ir: &IrRef, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
-        let ctx = Ctx::new(&self.spec, StateView::Full(s0), s1.map(StateView::Full).unwrap_or(StateView::None));
+        let ctx = Ctx::new(
+            &self.spec,
+            StateView::Full(s0),
+            s1.map(StateView::Full).unwrap_or(StateView::None),
+        );
         eval_bool(&ctx, ir, &Env::empty())
     }
 
@@ -124,7 +128,11 @@ pub struct SetOfStates {
 
 impl SetOfStates {
     pub fn new(size: usize) -> Self {
-        SetOfStates { slots: vec![None; size], count: 0, thresh: size / 2 }
+        SetOfStates {
+            slots: vec![None; size],
+            count: 0,
+            thresh: size / 2,
+        }
     }
     pub fn capacity(&self) -> usize {
         self.slots.len()
@@ -191,7 +199,10 @@ pub enum LiveResult {
 
 impl LiveCheck {
     pub fn new(tool: LiveTool, oss: Vec<OrderOfSolution>, checks: Vec<TemporalPred>) -> Self {
-        let graphs = oss.iter().map(|o| BGraph::new(o.tableau.is_some(), o.check_action.len())).collect();
+        let graphs = oss
+            .iter()
+            .map(|o| BGraph::new(o.tableau.is_some(), o.check_action.len()))
+            .collect();
         LiveCheck {
             tool,
             oss,
@@ -231,7 +242,12 @@ impl LiveCheck {
 
     /// `LiveCheck.addNextState`: `succs` includes the stuttering step.
     /// Returns true if an error trace has been printed.
-    pub fn add_next_state(&mut self, s0: &State, fp0: u64, succs: &[(u64, State)]) -> VResult<bool> {
+    pub fn add_next_state(
+        &mut self,
+        s0: &State,
+        fp0: u64,
+        succs: &[(u64, State)],
+    ) -> VResult<bool> {
         let spec = self.tool.spec.clone();
         for i in 0..self.oss.len() {
             let oos = &self.oss[i];
@@ -253,7 +269,14 @@ impl LiveCheck {
         Ok(false)
     }
 
-    fn add_next_plain(&mut self, i: usize, fp0: u64, succs: &[(u64, State)], acts: &[Vec<bool>], cs: &[bool]) {
+    fn add_next_plain(
+        &mut self,
+        i: usize,
+        fp0: u64,
+        succs: &[(u64, State)],
+        acts: &[Vec<bool>],
+        cs: &[bool],
+    ) {
         let g = &mut self.graphs[i];
         let mut node0 = g.get_node(fp0, -1);
         let s = node0.succ_size();
@@ -296,11 +319,15 @@ impl LiveCheck {
             node0.set_check_state(cs);
             for (sidx, (fp1, s1)) in succs.iter().enumerate() {
                 let is_done = self.graphs[i].is_done(*fp1);
-                let nexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx0 as usize].nexts.clone();
+                let nexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx0 as usize]
+                    .nexts
+                    .clone();
                 for t1 in nexts {
                     let t1 = t1 as i32;
                     let recorded = self.graphs[i].is_recorded(*fp1, t1);
-                    if consistency[t1 as usize * n + sidx] && (!recorded || !node0.trans_exists(*fp1, t1)) {
+                    if consistency[t1 as usize * n + sidx]
+                        && (!recorded || !node0.trans_exists(*fp1, t1))
+                    {
                         node0.add_transition(*fp1, t1, Some(&acts[sidx]));
                         if !recorded {
                             self.graphs[i].record_node(*fp1, t1);
@@ -317,7 +344,10 @@ impl LiveCheck {
         }
         if let Some((efp, et)) = error_node {
             let prefix = self.graphs[i].get_path(efp, et).ok_or_else(|| {
-                EvalError::new(format!("Couldn't re-create liveness trace (path) starting at: {} and tidx: {}", efp, et))
+                EvalError::new(format!(
+                    "Couldn't re-create liveness trace (path) starting at: {} and tidx: {}",
+                    efp, et
+                ))
             })?;
             self.print_finite_trace(&prefix)?;
             self.early_error = true;
@@ -328,14 +358,27 @@ impl LiveCheck {
 
     /// `TableauLiveChecker.addNextState(tool, s, fp, tnode, oos, dgraph)`:
     /// a new <<state, tableau>> node for a state that is already done.
-    fn add_next_done(&mut self, i: usize, s: &State, fp: u64, tidx: i32, error_node: &mut Option<(u64, i32)>) -> VResult<()> {
+    fn add_next_done(
+        &mut self,
+        i: usize,
+        s: &State,
+        fp: u64,
+        tidx: i32,
+        error_node: &mut Option<(u64, i32)>,
+    ) -> VResult<()> {
         let spec = self.tool.spec.clone();
         let check_state = self.oss[i].check_state(&spec, s)?;
         let mut node = self.graphs[i].get_node(fp, tidx);
         let num_succ = node.succ_size();
         node.set_check_state(&check_state);
-        let tnexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx as usize].nexts.clone();
-        let stut_acts = if !tnexts.is_empty() { Some(self.oss[i].check_action(&spec, s, s)?) } else { None };
+        let tnexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx as usize]
+            .nexts
+            .clone();
+        let stut_acts = if !tnexts.is_empty() {
+            Some(self.oss[i].check_action(&spec, s, s)?)
+        } else {
+            None
+        };
         for &t1 in &tnexts {
             let t1i = t1 as i32;
             let recorded = self.graphs[i].is_recorded(fp, t1i);
@@ -365,7 +408,8 @@ impl LiveCheck {
                     for &t1 in &tnexts {
                         let t1i = t1 as i32;
                         let recorded = self.graphs[i].is_recorded(fp1, t1i);
-                        let cons = self.oss[i].tableau.as_ref().unwrap().nodes[t1].is_consistent(&spec, &s1)?;
+                        let cons = self.oss[i].tableau.as_ref().unwrap().nodes[t1]
+                            .is_consistent(&spec, &s1)?;
                         if cons && (!recorded || !node.trans_exists(fp1, t1i)) {
                             node.add_transition(fp1, t1i, Some(&acts));
                             if !recorded {
@@ -398,7 +442,11 @@ impl LiveCheck {
             &[
                 "complete".into(),
                 sum.to_string(),
-                if n == 1 { String::new() } else { format!("{} branches of ", n) },
+                if n == 1 {
+                    String::new()
+                } else {
+                    format!("{} branches of ", n)
+                },
             ],
         );
         let mut graphs = std::mem::take(&mut self.graphs);
@@ -407,7 +455,12 @@ impl LiveCheck {
         'outer: for (i, g) in graphs.iter_mut().enumerate() {
             let oos = &self.oss[i];
             for pem in &oos.pems {
-                let mut w = worker::Worker { lc: self, oos, pem, dg: g };
+                let mut w = worker::Worker {
+                    lc: self,
+                    oos,
+                    pem,
+                    dg: g,
+                };
                 match w.check_sccs() {
                     Ok(true) => {
                         found = true;
@@ -424,8 +477,15 @@ impl LiveCheck {
         self.graphs = graphs;
         res?;
         let elapsed = start.elapsed().as_millis() as i64;
-        mp::print_message(ec::TLC_CHECKING_TEMPORAL_PROPS_END, &[crate::driver::format_duration(elapsed)]);
-        Ok(if found { LiveResult::Violated } else { LiveResult::Ok })
+        mp::print_message(
+            ec::TLC_CHECKING_TEMPORAL_PROPS_END,
+            &[crate::driver::format_duration(elapsed)],
+        );
+        Ok(if found {
+            LiveResult::Violated
+        } else {
+            LiveResult::Ok
+        })
     }
 
     // ---------------------------------------------------------- traces
@@ -493,7 +553,11 @@ impl LiveCheck {
         let spec = &self.tool.spec;
         let mut prev: Option<crate::checker::Shown> = None;
         for (i, (s, info)) in states.iter().enumerate() {
-            let succ = if i + 1 < states.len() { &states[i + 1].0 } else { last_succ };
+            let succ = if i + 1 < states.len() {
+                &states[i + 1].0
+            } else {
+                last_succ
+            };
             let prefix: Vec<State> = states[..=i].iter().map(|x| x.0.clone()).collect();
             let shown = crate::checker::eval_alias_trace(spec, s, succ, i + 1, &prefix);
             crate::checker::print_shown(spec, i + 1, info, &shown, prev.as_ref());
@@ -515,7 +579,12 @@ impl LiveCheck {
     }
 
     /// Final part of `LiveWorker.printTrace`.
-    fn print_lasso(&self, prefix: &[u64], mut postfix: Vec<u64>, oos: &OrderOfSolution) -> VResult<()> {
+    fn print_lasso(
+        &self,
+        prefix: &[u64],
+        mut postfix: Vec<u64>,
+        oos: &OrderOfSolution,
+    ) -> VResult<()> {
         let fps = Self::prefix_fps(prefix);
         let mut states = self.states_for(&fps)?;
         let cycle_pos = states.len() - 1;
@@ -579,4 +648,3 @@ pub fn report_error(e: &EvalError) -> i32 {
         None => mp::print_error(ec::GENERAL, &[error_text(e)]),
     }
 }
-

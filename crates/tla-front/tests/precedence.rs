@@ -187,14 +187,25 @@ fn canon(sym: &str, fix: FixKind) -> String {
 fn top(e: &Expr) -> (String, Vec<Expr>) {
     let (n, a): (&str, Vec<Expr>) = match &e.kind {
         ExprKind::And(v) | ExprKind::Or(v) => {
-            let name = if matches!(e.kind, ExprKind::And(_)) { "/\\" } else { "\\/" };
+            let name = if matches!(e.kind, ExprKind::And(_)) {
+                "/\\"
+            } else {
+                "\\/"
+            };
             let mut v = v.clone();
             let r = v.pop().unwrap();
             let l = if v.len() == 1 {
                 v.pop().unwrap()
             } else {
-                let k = if name == "/\\" { ExprKind::And(v) } else { ExprKind::Or(v) };
-                std::rc::Rc::new(tla_front::ast::ExprNode { kind: k, span: e.span })
+                let k = if name == "/\\" {
+                    ExprKind::And(v)
+                } else {
+                    ExprKind::Or(v)
+                };
+                std::rc::Rc::new(tla_front::ast::ExprNode {
+                    kind: k,
+                    span: e.span,
+                })
             };
             (name, vec![l, r])
         }
@@ -237,7 +248,11 @@ fn operator_precedence() {
                 continue;
             }
             // https://github.com/tlaplus/tlaplus/issues/893 (skipped upstream)
-            if op1.fix == Infix && op2.fix == Prefix && op2.symbols[0] == "-" && op2.lower_prec_than(op1) {
+            if op1.fix == Infix
+                && op2.fix == Prefix
+                && op2.symbols[0] == "-"
+                && op2.lower_prec_than(op1)
+            {
                 continue;
             }
             for s1 in op1.symbols {
@@ -248,7 +263,11 @@ fn operator_precedence() {
                     match assume_expr(&module(&expr)) {
                         Err(e) => {
                             if expect_ok {
-                                failures.push(format!("{}: expected success, got {}", expr, e.replace('\n', " ")));
+                                failures.push(format!(
+                                    "{}: expected success, got {}",
+                                    expr,
+                                    e.replace('\n', " ")
+                                ));
                             }
                         }
                         Ok(e) => {
@@ -290,14 +309,24 @@ fn operator_precedence() {
         }
     }
     assert!(count > 10000);
-    assert!(failures.is_empty(), "{} of {} failed:\n{}", failures.len(), count, failures[..failures.len().min(50)].join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {} failed:\n{}",
+        failures.len(),
+        count,
+        failures[..failures.len().min(50)].join("\n")
+    );
 }
 
 /// `getHigherPrecOp`: the operand (for an infix node the non-identifier one).
 fn higher_child(kids: &[Expr]) -> Option<Expr> {
     match kids.len() {
         1 => Some(kids[0].clone()),
-        2 => Some(if is_ident(&kids[0]) { kids[1].clone() } else { kids[0].clone() }),
+        2 => Some(if is_ident(&kids[0]) {
+            kids[1].clone()
+        } else {
+            kids[0].clone()
+        }),
         _ => None,
     }
 }
@@ -325,9 +354,17 @@ fn canonical_operators() {
         let expected = op.symbols[0];
         for s in op.symbols {
             let c = canon(s, op.fix);
-            let exp = if op.fix == Prefix && expected == "-" { "-." } else { expected };
+            let exp = if op.fix == Prefix && expected == "-" {
+                "-."
+            } else {
+                expected
+            };
             assert_eq!(c, exp, "{}", s);
-            assert!(sany_operator(canonical_op(s).unwrap()).is_some() || s == &"-", "{}", s);
+            assert!(
+                sany_operator(canonical_op(s).unwrap()).is_some() || s == &"-",
+                "{}",
+                s
+            );
         }
     }
 }

@@ -31,7 +31,11 @@ fn env_slot(env: &Env, k: usize) -> Option<&Slot> {
 
 impl<'a> Leveler<'a> {
     pub fn new(spec: &'a Spec) -> Self {
-        Leveler { spec, memo: HashMap::new(), depth: 0 }
+        Leveler {
+            spec,
+            memo: HashMap::new(),
+            depth: 0,
+        }
     }
 
     /// Level of `ir` evaluated in `env`.
@@ -148,9 +152,8 @@ impl<'a> Leveler<'a> {
                 let l = self.lvl(a, env, st).max(self.lvl(v, env, st));
                 l.max(ACTION)
             }
-            Always(_) | Eventually(_) | LeadsTo(..) | WF(..) | SF(..) | TemporalExists(..) | TemporalForall(..) => {
-                TEMPORAL
-            }
+            Always(_) | Eventually(_) | LeadsTo(..) | WF(..) | SF(..) | TemporalExists(..)
+            | TemporalForall(..) => TEMPORAL,
             Local(k) => self.local(env, st, *k),
             LocalOpRef(k) => self.local(env, st, *k),
             Call(id, args) => {
@@ -199,8 +202,12 @@ impl<'a> Leveler<'a> {
                 st.truncate(base);
                 l
             }
-            Forall(bs, b) | Exists(bs, b) | FunDef(bs, b) | SetMap(b, bs) => self.bounds_body(bs, b, env, st),
-            Choose(bd, b) | SetFilter(bd, b) => self.bounds_body(std::slice::from_ref(bd), b, env, st),
+            Forall(bs, b) | Exists(bs, b) | FunDef(bs, b) | SetMap(b, bs) => {
+                self.bounds_body(bs, b, env, st)
+            }
+            Choose(bd, b) | SetFilter(bd, b) => {
+                self.bounds_body(std::slice::from_ref(bd), b, env, st)
+            }
             ChooseUnbounded(b) => {
                 st.push(0);
                 let l = self.lvl(b, env, st);

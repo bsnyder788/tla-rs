@@ -47,9 +47,13 @@ fn mk(kind: ExprKind, span: Span) -> Expr {
     Rc::new(ExprNode { kind, span })
 }
 
-
 fn is_positional(s: &str) -> bool {
-    s.as_bytes().first().map(|c| c.is_ascii_digit()).unwrap_or(false) || s == "<<" || s == ">>"
+    s.as_bytes()
+        .first()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+        || s == "<<"
+        || s == ">>"
 }
 
 /// `ArgNum`: the 1-based operand number, if it exists.
@@ -65,7 +69,11 @@ fn label_parts(name: &str) -> (&str, Vec<String>) {
     match name.find('(') {
         Some(i) => (
             &name[..i],
-            name[i + 1..name.len() - 1].split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect(),
+            name[i + 1..name.len() - 1]
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect(),
         ),
         None => (name, vec![]),
     }
@@ -75,13 +83,14 @@ fn label_parts(name: &str) -> (&str, Vec<String>) {
 fn binder(e: &Expr) -> Option<(Vec<String>, Expr)> {
     let names = |bs: &[Bound]| bs.iter().flat_map(|b| b.names()).collect::<Vec<_>>();
     match &e.kind {
-        ExprKind::Forall(bs, b) | ExprKind::Exists(bs, b) | ExprKind::FunDef(bs, b) | ExprKind::SetMap(b, bs) => {
-            Some((names(bs), b.clone()))
-        }
+        ExprKind::Forall(bs, b)
+        | ExprKind::Exists(bs, b)
+        | ExprKind::FunDef(bs, b)
+        | ExprKind::SetMap(b, bs) => Some((names(bs), b.clone())),
         ExprKind::Choose(bd, b) | ExprKind::SetFilter(bd, b) => Some((bd.names(), b.clone())),
-        ExprKind::TemporalForall(ids, b) | ExprKind::TemporalExists(ids, b) | ExprKind::Lambda(ids, b) => {
-            Some((ids.clone(), b.clone()))
-        }
+        ExprKind::TemporalForall(ids, b)
+        | ExprKind::TemporalExists(ids, b)
+        | ExprKind::Lambda(ids, b) => Some((ids.clone(), b.clone())),
         _ => None,
     }
 }
@@ -93,22 +102,41 @@ fn operands(e: &Expr) -> Vec<Expr> {
     match &e.kind {
         OpApp { args, .. } | Op { args, .. } => args.clone(),
         And(v) | Or(v) | SetEnum(v) | Tuple(v) | Times(v) => v.clone(),
-        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) => vec![a.clone()],
-        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b)
-        | WF(a, b) | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => vec![a.clone(), b.clone()],
+        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) => {
+            vec![a.clone()]
+        }
+        Implies(a, b)
+        | Equiv(a, b)
+        | FunSet(a, b)
+        | BoxAction(a, b)
+        | AngleAction(a, b)
+        | LeadsTo(a, b)
+        | WF(a, b)
+        | SF(a, b)
+        | Cdot(a, b)
+        | WhilePlus(a, b) => vec![a.clone(), b.clone()],
         If(a, b, c) => vec![a.clone(), b.clone(), c.clone()],
         Case(arms, other) => {
-            let mut v: Vec<Expr> = arms.iter().map(|(c, r)| mk(Tuple(vec![c.clone(), r.clone()]), sp)).collect();
+            let mut v: Vec<Expr> = arms
+                .iter()
+                .map(|(c, r)| mk(Tuple(vec![c.clone(), r.clone()]), sp))
+                .collect();
             if let Some(o) = other {
                 v.push(mk(Tuple(vec![mk(Bool(true), sp), o.clone()]), sp));
             }
             v
         }
         Let(_, b) => vec![b.clone()],
-        Forall(bs, _) | Exists(bs, _) | FunDef(bs, _) | SetMap(_, bs) => bs.iter().filter_map(|b| b.set.clone()).collect(),
+        Forall(bs, _) | Exists(bs, _) | FunDef(bs, _) | SetMap(_, bs) => {
+            bs.iter().filter_map(|b| b.set.clone()).collect()
+        }
         Choose(bd, _) | SetFilter(bd, _) => bd.set.iter().cloned().collect(),
         FunApp(f, a) => {
-            let arg = if a.len() == 1 { a[0].clone() } else { mk(Tuple(a.clone()), sp) };
+            let arg = if a.len() == 1 {
+                a[0].clone()
+            } else {
+                mk(Tuple(a.clone()), sp)
+            };
             vec![f.clone(), arg]
         }
         Field(r, f) => vec![r.clone(), mk(Str(f.clone()), sp)],
@@ -143,7 +171,10 @@ fn find_label(e: &Expr, name: &str, lets: &mut Vec<Vec<Rc<OpDef>>>) -> Option<(V
         kids.push(b);
     }
     if let Case(arms, o) = &e.kind {
-        kids = arms.iter().flat_map(|(c, r)| [c.clone(), r.clone()]).collect();
+        kids = arms
+            .iter()
+            .flat_map(|(c, r)| [c.clone(), r.clone()])
+            .collect();
         kids.extend(o.iter().cloned());
     }
     if let Except(_, upds) = &e.kind {
@@ -173,7 +204,9 @@ impl<'a> Rewriter<'a> {
                         _ => None,
                     }
                 }
-                Unit::Assume(Some(n), e, _) if n == name => return Some((m.to_string(), Head::Thm(vec![e.clone()], false))),
+                Unit::Assume(Some(n), e, _) if n == name => {
+                    return Some((m.to_string(), Head::Thm(vec![e.clone()], false)))
+                }
                 Unit::TheoremFull(t) if t.name.as_deref() == Some(name) => {
                     return Some((
                         m.to_string(),
@@ -244,7 +277,14 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Try to rewrite a selector reference; `None` if not applicable.
-    fn select(&mut self, m: &str, path: &[(String, Vec<Expr>)], name: &str, args: &[Expr], span: Span) -> Option<Expr> {
+    fn select(
+        &mut self,
+        m: &str,
+        path: &[(String, Vec<Expr>)],
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<Expr> {
         // Head: a definition in `m`, or `Inst!Def` for a named instance.
         let (prefix, owner, head, head_args, rest_start) = {
             // Follow named instances `I(..)!J(..)!...` to the head definition.
@@ -264,7 +304,11 @@ impl<'a> Rewriter<'a> {
         let mut params: Vec<Param> = vec![];
         let mut vals: Vec<Option<Expr>> = vec![];
         let mut lets: Vec<Vec<Rc<OpDef>>> = vec![];
-        let bind = |params: &mut Vec<Param>, vals: &mut Vec<Option<Expr>>, ps: Vec<Param>, a: &[Expr]| -> bool {
+        let bind = |params: &mut Vec<Param>,
+                    vals: &mut Vec<Option<Expr>>,
+                    ps: Vec<Param>,
+                    a: &[Expr]|
+         -> bool {
             if !a.is_empty() && a.len() != ps.len() {
                 return false;
             }
@@ -344,7 +388,12 @@ impl<'a> Rewriter<'a> {
                 }
             }
             let (ps, body) = find_label(&cur, s, &mut lets)?;
-            if !bind(&mut params, &mut vals, ps.into_iter().map(Param::Ident).collect(), a) {
+            if !bind(
+                &mut params,
+                &mut vals,
+                ps.into_iter().map(Param::Ident).collect(),
+                a,
+            ) {
                 return None;
             }
             cur = body;
@@ -365,12 +414,32 @@ impl<'a> Rewriter<'a> {
             Head::Def(d) => d.name.clone(),
             Head::Thm(..) => String::new(),
         };
-        let after = if after.is_empty() { path[rest_start - 1].0.clone() } else { after };
+        let after = if after.is_empty() {
+            path[rest_start - 1].0.clone()
+        } else {
+            after
+        };
         let body = self.expr(&owner, &body);
-        let def = Rc::new(OpDef { name: sname.clone(), local: false, kind: DefKind::Op { params, body }, span });
-        self.synth.push(Synth { module: owner, after, def });
+        let def = Rc::new(OpDef {
+            name: sname.clone(),
+            local: false,
+            kind: DefKind::Op { params, body },
+            span,
+        });
+        self.synth.push(Synth {
+            module: owner,
+            after,
+            def,
+        });
         let args: Vec<Expr> = vals.into_iter().flatten().collect();
-        Some(mk(ExprKind::OpApp { path: prefix, name: sname, args }, span))
+        Some(mk(
+            ExprKind::OpApp {
+                path: prefix,
+                name: sname,
+                args,
+            },
+            span,
+        ))
     }
 
     fn exprs(&mut self, m: &str, v: &[Expr]) -> Vec<Expr> {
@@ -378,24 +447,43 @@ impl<'a> Rewriter<'a> {
     }
 
     fn bound(&mut self, m: &str, b: &Bound) -> Bound {
-        Bound { pat: b.pat.clone(), set: b.set.as_ref().map(|s| self.expr(m, s)) }
+        Bound {
+            pat: b.pat.clone(),
+            set: b.set.as_ref().map(|s| self.expr(m, s)),
+        }
     }
 
     fn def(&mut self, m: &str, d: &Rc<OpDef>) -> Rc<OpDef> {
         let kind = match &d.kind {
-            DefKind::Op { params, body } => DefKind::Op { params: params.clone(), body: self.expr(m, body) },
-            DefKind::Fun { bounds, body } => {
-                DefKind::Fun { bounds: bounds.iter().map(|b| self.bound(m, b)).collect(), body: self.expr(m, body) }
-            }
-            DefKind::Inst { params, inst } => DefKind::Inst { params: params.clone(), inst: self.inst(m, inst) },
+            DefKind::Op { params, body } => DefKind::Op {
+                params: params.clone(),
+                body: self.expr(m, body),
+            },
+            DefKind::Fun { bounds, body } => DefKind::Fun {
+                bounds: bounds.iter().map(|b| self.bound(m, b)).collect(),
+                body: self.expr(m, body),
+            },
+            DefKind::Inst { params, inst } => DefKind::Inst {
+                params: params.clone(),
+                inst: self.inst(m, inst),
+            },
         };
-        Rc::new(OpDef { name: d.name.clone(), local: d.local, kind, span: d.span })
+        Rc::new(OpDef {
+            name: d.name.clone(),
+            local: d.local,
+            kind,
+            span: d.span,
+        })
     }
 
     fn inst(&mut self, m: &str, i: &Instance) -> Instance {
         Instance {
             module: i.module.clone(),
-            subst: i.subst.iter().map(|(n, e)| (n.clone(), self.expr(m, e))).collect(),
+            subst: i
+                .subst
+                .iter()
+                .map(|(n, e)| (n.clone(), self.expr(m, e)))
+                .collect(),
             local: i.local,
             span: i.span,
         }
@@ -406,16 +494,26 @@ impl<'a> Rewriter<'a> {
         let sp = e.span;
         let k = match &e.kind {
             OpApp { path, name, args } => {
-                let path2: Vec<(String, Vec<Expr>)> = path.iter().map(|(n, a)| (n.clone(), self.exprs(m, a))).collect();
+                let path2: Vec<(String, Vec<Expr>)> = path
+                    .iter()
+                    .map(|(n, a)| (n.clone(), self.exprs(m, a)))
+                    .collect();
                 let args2 = self.exprs(m, args);
                 if !path2.is_empty() {
                     if let Some(r) = self.select(m, &path2, name, &args2, sp) {
                         return r;
                     }
                 }
-                OpApp { path: path2, name: name.clone(), args: args2 }
+                OpApp {
+                    path: path2,
+                    name: name.clone(),
+                    args: args2,
+                }
             }
-            Op { name, args } => Op { name: name.clone(), args: self.exprs(m, args) },
+            Op { name, args } => Op {
+                name: name.clone(),
+                args: self.exprs(m, args),
+            },
             And(v) => And(self.exprs(m, v)),
             Or(v) => Or(self.exprs(m, v)),
             SetEnum(v) => SetEnum(self.exprs(m, v)),
@@ -439,21 +537,46 @@ impl<'a> Rewriter<'a> {
             WhilePlus(a, b) => WhilePlus(self.expr(m, a), self.expr(m, b)),
             If(a, b, c) => If(self.expr(m, a), self.expr(m, b), self.expr(m, c)),
             Case(arms, o) => Case(
-                arms.iter().map(|(a, b)| (self.expr(m, a), self.expr(m, b))).collect(),
+                arms.iter()
+                    .map(|(a, b)| (self.expr(m, a), self.expr(m, b)))
+                    .collect(),
                 o.as_ref().map(|x| self.expr(m, x)),
             ),
-            Let(defs, b) => Let(defs.iter().map(|d| self.def(m, d)).collect(), self.expr(m, b)),
-            Forall(bs, b) => Forall(bs.iter().map(|x| self.bound(m, x)).collect(), self.expr(m, b)),
-            Exists(bs, b) => Exists(bs.iter().map(|x| self.bound(m, x)).collect(), self.expr(m, b)),
+            Let(defs, b) => Let(
+                defs.iter().map(|d| self.def(m, d)).collect(),
+                self.expr(m, b),
+            ),
+            Forall(bs, b) => Forall(
+                bs.iter().map(|x| self.bound(m, x)).collect(),
+                self.expr(m, b),
+            ),
+            Exists(bs, b) => Exists(
+                bs.iter().map(|x| self.bound(m, x)).collect(),
+                self.expr(m, b),
+            ),
             TemporalForall(ids, b) => TemporalForall(ids.clone(), self.expr(m, b)),
             TemporalExists(ids, b) => TemporalExists(ids.clone(), self.expr(m, b)),
             Choose(bd, b) => Choose(self.bound(m, bd), self.expr(m, b)),
             SetFilter(bd, b) => SetFilter(self.bound(m, bd), self.expr(m, b)),
-            SetMap(b, bs) => SetMap(self.expr(m, b), bs.iter().map(|x| self.bound(m, x)).collect()),
-            FunDef(bs, b) => FunDef(bs.iter().map(|x| self.bound(m, x)).collect(), self.expr(m, b)),
+            SetMap(b, bs) => SetMap(
+                self.expr(m, b),
+                bs.iter().map(|x| self.bound(m, x)).collect(),
+            ),
+            FunDef(bs, b) => FunDef(
+                bs.iter().map(|x| self.bound(m, x)).collect(),
+                self.expr(m, b),
+            ),
             FunApp(f, a) => FunApp(self.expr(m, f), self.exprs(m, a)),
-            Record(fs) => Record(fs.iter().map(|(n, v)| (n.clone(), self.expr(m, v))).collect()),
-            RecordSet(fs) => RecordSet(fs.iter().map(|(n, v)| (n.clone(), self.expr(m, v))).collect()),
+            Record(fs) => Record(
+                fs.iter()
+                    .map(|(n, v)| (n.clone(), self.expr(m, v)))
+                    .collect(),
+            ),
+            RecordSet(fs) => RecordSet(
+                fs.iter()
+                    .map(|(n, v)| (n.clone(), self.expr(m, v)))
+                    .collect(),
+            ),
             Field(r, f) => Field(self.expr(m, r), f.clone()),
             Except(f, upds) => Except(
                 self.expr(m, f),
@@ -462,7 +585,9 @@ impl<'a> Rewriter<'a> {
                         let p2 = p
                             .iter()
                             .map(|el| match el {
-                                ExceptPathElem::Index(ix) => ExceptPathElem::Index(self.exprs(m, ix)),
+                                ExceptPathElem::Index(ix) => {
+                                    ExceptPathElem::Index(self.exprs(m, ix))
+                                }
                                 f => f.clone(),
                             })
                             .collect();
@@ -504,17 +629,41 @@ impl<'a> Rewriter<'a> {
 fn contains_selector(e: &Expr) -> bool {
     use ExprKind::*;
     let any = |v: &[Expr]| v.iter().any(contains_selector);
-    let bnd = |bs: &[Bound]| bs.iter().any(|b| b.set.as_ref().map(contains_selector).unwrap_or(false));
+    let bnd = |bs: &[Bound]| {
+        bs.iter()
+            .any(|b| b.set.as_ref().map(contains_selector).unwrap_or(false))
+    };
     match &e.kind {
         OpApp { path, args, .. } => !path.is_empty() || any(args),
-        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => any(args),
-        Not(a) | Prime(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) | Lambda(_, a) | Label(_, a)
-        | Field(a, _) | TemporalForall(_, a) | TemporalExists(_, a) => contains_selector(a),
-        Implies(a, b) | Equiv(a, b) | FunSet(a, b) | BoxAction(a, b) | AngleAction(a, b) | LeadsTo(a, b) | WF(a, b)
-        | SF(a, b) | Cdot(a, b) | WhilePlus(a, b) => contains_selector(a) || contains_selector(b),
+        Op { args, .. } | And(args) | Or(args) | SetEnum(args) | Tuple(args) | Times(args) => {
+            any(args)
+        }
+        Not(a)
+        | Prime(a)
+        | Unchanged(a)
+        | Enabled(a)
+        | Always(a)
+        | Eventually(a)
+        | Lambda(_, a)
+        | Label(_, a)
+        | Field(a, _)
+        | TemporalForall(_, a)
+        | TemporalExists(_, a) => contains_selector(a),
+        Implies(a, b)
+        | Equiv(a, b)
+        | FunSet(a, b)
+        | BoxAction(a, b)
+        | AngleAction(a, b)
+        | LeadsTo(a, b)
+        | WF(a, b)
+        | SF(a, b)
+        | Cdot(a, b)
+        | WhilePlus(a, b) => contains_selector(a) || contains_selector(b),
         If(a, b, c) => contains_selector(a) || contains_selector(b) || contains_selector(c),
         Case(arms, o) => {
-            arms.iter().any(|(a, b)| contains_selector(a) || contains_selector(b)) || o.as_ref().map(contains_selector).unwrap_or(false)
+            arms.iter()
+                .any(|(a, b)| contains_selector(a) || contains_selector(b))
+                || o.as_ref().map(contains_selector).unwrap_or(false)
         }
         Let(defs, b) => {
             contains_selector(b)
@@ -523,8 +672,12 @@ fn contains_selector(e: &Expr) -> bool {
                     DefKind::Inst { .. } => false,
                 })
         }
-        Forall(bs, b) | Exists(bs, b) | SetMap(b, bs) | FunDef(bs, b) => bnd(bs) || contains_selector(b),
-        Choose(bd, b) | SetFilter(bd, b) => bd.set.as_ref().map(contains_selector).unwrap_or(false) || contains_selector(b),
+        Forall(bs, b) | Exists(bs, b) | SetMap(b, bs) | FunDef(bs, b) => {
+            bnd(bs) || contains_selector(b)
+        }
+        Choose(bd, b) | SetFilter(bd, b) => {
+            bd.set.as_ref().map(contains_selector).unwrap_or(false) || contains_selector(b)
+        }
         FunApp(f, a) => contains_selector(f) || any(a),
         Record(fs) | RecordSet(fs) => fs.iter().any(|(_, x)| contains_selector(x)),
         Except(f, upds) => contains_selector(f) || upds.iter().any(|(_, v)| contains_selector(v)),
@@ -575,13 +728,23 @@ pub fn rewrite(ms: &mut ModuleSet) {
     let has_thm = |m: &Module| {
         m.units.iter().any(|u| matches!(u, Unit::TheoremFull(t) if t.name.is_some() && matches!(t.stmt, Statement::Expr(_))))
     };
-    if !names.iter().any(|n| ms.get(n).map(|m| module_has_paths(m) || has_thm(m)).unwrap_or(false)) {
+    if !names.iter().any(|n| {
+        ms.get(n)
+            .map(|m| module_has_paths(m) || has_thm(m))
+            .unwrap_or(false)
+    }) {
         return;
     }
-    let mut rw = Rewriter { ms, synth: vec![], count: 0 };
+    let mut rw = Rewriter {
+        ms,
+        synth: vec![],
+        count: 0,
+    };
     let mut new_units: HashMap<String, Vec<Unit>> = HashMap::new();
     for n in &names {
-        let Some(m) = rw.ms.get(n).cloned() else { continue };
+        let Some(m) = rw.ms.get(n).cloned() else {
+            continue;
+        };
         if !module_has_paths(&m) {
             continue;
         }
@@ -594,7 +757,13 @@ pub fn rewrite(ms: &mut ModuleSet) {
     // theorems that are referenced.
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for n in &names {
-        let Some(m) = new_units.get(n).cloned().or_else(|| ms.get(n).map(|m| m.units.clone())) else { continue };
+        let Some(m) = new_units
+            .get(n)
+            .cloned()
+            .or_else(|| ms.get(n).map(|m| m.units.clone()))
+        else {
+            continue;
+        };
         for u in &m {
             let mut note = |e: &Expr| collect_refs(e, &mut used);
             match u {
@@ -636,10 +805,20 @@ pub fn rewrite(ms: &mut ModuleSet) {
                     let def = Rc::new(OpDef {
                         name: tn.clone(),
                         local: false,
-                        kind: DefKind::Op { params: vec![], body: e },
+                        kind: DefKind::Op {
+                            params: vec![],
+                            body: e,
+                        },
                         span: t.span,
                     });
-                    synth.insert(0, Synth { module: n.clone(), after: tn.clone(), def });
+                    synth.insert(
+                        0,
+                        Synth {
+                            module: n.clone(),
+                            after: tn.clone(),
+                            def,
+                        },
+                    );
                 }
             }
         }
@@ -648,7 +827,11 @@ pub fn rewrite(ms: &mut ModuleSet) {
         return;
     }
     for s in synth {
-        let units = new_units.entry(s.module.clone()).or_insert_with(|| ms.get(&s.module).map(|m| m.units.clone()).unwrap_or_default());
+        let units = new_units.entry(s.module.clone()).or_insert_with(|| {
+            ms.get(&s.module)
+                .map(|m| m.units.clone())
+                .unwrap_or_default()
+        });
         let pos = units
             .iter()
             .position(|u| match u {
@@ -681,15 +864,26 @@ pub fn rewrite(ms: &mut ModuleSet) {
             return Some(m.clone());
         }
         let old = ms.get(name)?.clone();
-        let units = new_units.get(name).cloned().unwrap_or_else(|| old.units.clone());
+        let units = new_units
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| old.units.clone());
         let units = units
             .into_iter()
             .map(|u| match u {
-                Unit::Module(inner) => Unit::Module(rebuild(&inner.name, ms, new_units, done).unwrap_or(inner)),
+                Unit::Module(inner) => {
+                    Unit::Module(rebuild(&inner.name, ms, new_units, done).unwrap_or(inner))
+                }
                 u => u,
             })
             .collect();
-        let m = Rc::new(Module { name: old.name.clone(), extends: old.extends.clone(), units, span: old.span, file: old.file.clone() });
+        let m = Rc::new(Module {
+            name: old.name.clone(),
+            extends: old.extends.clone(),
+            units,
+            span: old.span,
+            file: old.file.clone(),
+        });
         done.insert(name.to_string(), m.clone());
         Some(m)
     }

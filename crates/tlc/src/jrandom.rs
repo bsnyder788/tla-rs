@@ -13,7 +13,9 @@ pub struct JavaRandom {
 
 impl JavaRandom {
     pub fn new(seed: i64) -> Self {
-        JavaRandom { seed: (seed ^ MULTIPLIER) & MASK }
+        JavaRandom {
+            seed: (seed ^ MULTIPLIER) & MASK,
+        }
     }
 
     pub fn set_seed(&mut self, seed: i64) {
@@ -56,7 +58,8 @@ impl JavaRandom {
     }
 
     pub fn next_double(&mut self) -> f64 {
-        (((self.next(26) as i64) << 27) + self.next(27) as i64) as f64 * (1.0f64 / (1i64 << 53) as f64)
+        (((self.next(26) as i64) << 27) + self.next(27) as i64) as f64
+            * (1.0f64 / (1i64 << 53) as f64)
     }
 }
 
@@ -71,7 +74,10 @@ pub struct RandomGenerator {
 
 impl RandomGenerator {
     pub fn new(seed: i64) -> Self {
-        RandomGenerator { rng: JavaRandom::new(seed), aril: 0 }
+        RandomGenerator {
+            rng: JavaRandom::new(seed),
+            aril: 0,
+        }
     }
     pub fn set_seed(&mut self, seed: i64) {
         self.rng.set_seed(seed);

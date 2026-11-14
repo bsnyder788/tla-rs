@@ -192,7 +192,11 @@ impl Fp64 {
                 slice[k][i] = (prev >> 8) ^ table[(prev & 0xff) as usize];
             }
         }
-        Fp64 { irred_poly: poly, table, slice }
+        Fp64 {
+            irred_poly: poly,
+            table,
+            slice,
+        }
     }
 
     /// Absorb the 4 bytes of `x` (lowest first), i.e. 4 × `extend_byte`.
@@ -364,13 +368,25 @@ mod tests {
             };
             let mut seed = 0x9e3779b97f4a7c15u64 ^ idx as u64;
             for _ in 0..2000 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let fp = seed;
                 let x = (seed >> 17) as i32;
                 assert_eq!(f.extend_int(fp, x), bytes(fp, &(x as u32).to_le_bytes()));
-                assert_eq!(f.extend_long(fp, seed.rotate_left(13)), bytes(fp, &seed.rotate_left(13).to_le_bytes()));
+                assert_eq!(
+                    f.extend_long(fp, seed.rotate_left(13)),
+                    bytes(fp, &seed.rotate_left(13).to_le_bytes())
+                );
             }
-            for s in ["", "a", "abcdefg", "abcdefgh", "abcdefghi", "the quick brown fox jumps"] {
+            for s in [
+                "",
+                "a",
+                "abcdefg",
+                "abcdefgh",
+                "abcdefghi",
+                "the quick brown fox jumps",
+            ] {
                 assert_eq!(f.extend_str(f.new_fp(), s), bytes(f.new_fp(), s.as_bytes()));
             }
         }

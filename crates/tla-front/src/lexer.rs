@@ -89,19 +89,61 @@ impl fmt::Display for Tok {
 
 /// Reserved words of the SPEC lexical state and their canonical token.
 const KEYWORDS: &[(&str, &str)] = &[
-    ("ACTION", "ACTION"), ("ACTIONS", "ACTION"), ("ASSUME", "ASSUME"), ("ASSUMPTION", "ASSUMPTION"),
-    ("AXIOM", "ASSUMPTION"), ("CASE", "CASE"), ("CHOOSE", "CHOOSE"), ("CONSTANT", "CONSTANT"),
-    ("CONSTANTS", "CONSTANT"), ("ELSE", "ELSE"), ("EXCEPT", "EXCEPT"), ("EXTENDS", "EXTENDS"),
-    ("IF", "IF"), ("INSTANCE", "INSTANCE"), ("LET", "LET"), ("IN", "IN"), ("LOCAL", "LOCAL"),
-    ("MODULE", "MODULE"), ("NEW", "NEW"), ("OTHER", "OTHER"), ("PROPOSITION", "PROPOSITION"),
-    ("LEMMA", "PROPOSITION"), ("COROLLARY", "PROPOSITION"), ("THEN", "THEN"), ("BY", "BY"),
-    ("ONLY", "ONLY"), ("DEFINE", "DEFINE"), ("DEF", "DEF"), ("DEFS", "DEF"), ("THEOREM", "THEOREM"),
-    ("USE", "USE"), ("HIDE", "HIDE"), ("HAVE", "HAVE"), ("OBVIOUS", "OBVIOUS"), ("OMITTED", "OMITTED"),
-    ("LAMBDA", "LAMBDA"), ("TAKE", "TAKE"), ("PROOF", "PROOF"), ("PROVE", "PROVE"), ("QED", "QED"),
-    ("RECURSIVE", "RECURSIVE"), ("STATE", "STATE"), ("TEMPORAL", "TEMPORAL"), ("TEMPORALS", "TEMPORAL"),
-    ("PICK", "PICK"), ("WITNESS", "WITNESS"), ("SUFFICES", "SUFFICES"), ("VARIABLE", "VARIABLE"),
-    ("VARIABLES", "VARIABLE"), ("WITH", "WITH"), ("ENABLED", "ENABLED"), ("UNCHANGED", "UNCHANGED"),
-    ("SUBSET", "SUBSET"), ("UNION", "UNION"), ("DOMAIN", "DOMAIN"),
+    ("ACTION", "ACTION"),
+    ("ACTIONS", "ACTION"),
+    ("ASSUME", "ASSUME"),
+    ("ASSUMPTION", "ASSUMPTION"),
+    ("AXIOM", "ASSUMPTION"),
+    ("CASE", "CASE"),
+    ("CHOOSE", "CHOOSE"),
+    ("CONSTANT", "CONSTANT"),
+    ("CONSTANTS", "CONSTANT"),
+    ("ELSE", "ELSE"),
+    ("EXCEPT", "EXCEPT"),
+    ("EXTENDS", "EXTENDS"),
+    ("IF", "IF"),
+    ("INSTANCE", "INSTANCE"),
+    ("LET", "LET"),
+    ("IN", "IN"),
+    ("LOCAL", "LOCAL"),
+    ("MODULE", "MODULE"),
+    ("NEW", "NEW"),
+    ("OTHER", "OTHER"),
+    ("PROPOSITION", "PROPOSITION"),
+    ("LEMMA", "PROPOSITION"),
+    ("COROLLARY", "PROPOSITION"),
+    ("THEN", "THEN"),
+    ("BY", "BY"),
+    ("ONLY", "ONLY"),
+    ("DEFINE", "DEFINE"),
+    ("DEF", "DEF"),
+    ("DEFS", "DEF"),
+    ("THEOREM", "THEOREM"),
+    ("USE", "USE"),
+    ("HIDE", "HIDE"),
+    ("HAVE", "HAVE"),
+    ("OBVIOUS", "OBVIOUS"),
+    ("OMITTED", "OMITTED"),
+    ("LAMBDA", "LAMBDA"),
+    ("TAKE", "TAKE"),
+    ("PROOF", "PROOF"),
+    ("PROVE", "PROVE"),
+    ("QED", "QED"),
+    ("RECURSIVE", "RECURSIVE"),
+    ("STATE", "STATE"),
+    ("TEMPORAL", "TEMPORAL"),
+    ("TEMPORALS", "TEMPORAL"),
+    ("PICK", "PICK"),
+    ("WITNESS", "WITNESS"),
+    ("SUFFICES", "SUFFICES"),
+    ("VARIABLE", "VARIABLE"),
+    ("VARIABLES", "VARIABLE"),
+    ("WITH", "WITH"),
+    ("ENABLED", "ENABLED"),
+    ("UNCHANGED", "UNCHANGED"),
+    ("SUBSET", "SUBSET"),
+    ("UNION", "UNION"),
+    ("DOMAIN", "DOMAIN"),
 ];
 
 /// The reserved words exactly as SANY reserves them (spellings).
@@ -115,57 +157,230 @@ fn keyword(s: &str) -> Option<&'static str> {
 
 /// Backslash words and their canonical (Rust AST) spelling.
 const BACKSLASH_OPS: &[(&str, &str)] = &[
-    ("\\land", "/\\"), ("\\lor", "\\/"), ("\\lnot", "~"), ("\\neg", "~"),
-    ("\\in", "\\in"), ("\\notin", "\\notin"), ("\\cup", "\\union"), ("\\union", "\\union"),
-    ("\\cap", "\\intersect"), ("\\intersect", "\\intersect"), ("\\subseteq", "\\subseteq"),
-    ("\\subset", "\\subset"), ("\\supseteq", "\\supseteq"), ("\\supset", "\\supset"),
-    ("\\equiv", "<=>"), ("\\leq", "<="), ("\\geq", ">="), ("\\X", "\\X"), ("\\times", "\\X"),
-    ("\\div", "\\div"), ("\\o", "\\o"), ("\\circ", "\\o"), ("\\cdot", "\\cdot"),
-    ("\\approx", "\\approx"), ("\\asymp", "\\asymp"), ("\\bigcirc", "\\bigcirc"),
-    ("\\bullet", "\\bullet"), ("\\cong", "\\cong"), ("\\doteq", "\\doteq"), ("\\gg", "\\gg"),
-    ("\\ll", "\\ll"), ("\\prec", "\\prec"), ("\\preceq", "\\preceq"), ("\\propto", "\\propto"),
-    ("\\sim", "\\sim"), ("\\simeq", "\\simeq"), ("\\sqcap", "\\sqcap"), ("\\sqcup", "\\sqcup"),
-    ("\\sqsubset", "\\sqsubset"), ("\\sqsubseteq", "\\sqsubseteq"), ("\\sqsupset", "\\sqsupset"),
-    ("\\sqsupseteq", "\\sqsupseteq"), ("\\star", "\\star"), ("\\succ", "\\succ"),
-    ("\\succeq", "\\succeq"), ("\\uplus", "\\uplus"), ("\\wr", "\\wr"), ("\\oplus", "(+)"),
-    ("\\ominus", "(-)"), ("\\odot", "(.)"), ("\\oslash", "(/)"), ("\\otimes", "(\\X)"),
-    ("\\A", "\\A"), ("\\E", "\\E"), ("\\forall", "\\A"), ("\\exists", "\\E"), ("\\AA", "\\AA"),
+    ("\\land", "/\\"),
+    ("\\lor", "\\/"),
+    ("\\lnot", "~"),
+    ("\\neg", "~"),
+    ("\\in", "\\in"),
+    ("\\notin", "\\notin"),
+    ("\\cup", "\\union"),
+    ("\\union", "\\union"),
+    ("\\cap", "\\intersect"),
+    ("\\intersect", "\\intersect"),
+    ("\\subseteq", "\\subseteq"),
+    ("\\subset", "\\subset"),
+    ("\\supseteq", "\\supseteq"),
+    ("\\supset", "\\supset"),
+    ("\\equiv", "<=>"),
+    ("\\leq", "<="),
+    ("\\geq", ">="),
+    ("\\X", "\\X"),
+    ("\\times", "\\X"),
+    ("\\div", "\\div"),
+    ("\\o", "\\o"),
+    ("\\circ", "\\o"),
+    ("\\cdot", "\\cdot"),
+    ("\\approx", "\\approx"),
+    ("\\asymp", "\\asymp"),
+    ("\\bigcirc", "\\bigcirc"),
+    ("\\bullet", "\\bullet"),
+    ("\\cong", "\\cong"),
+    ("\\doteq", "\\doteq"),
+    ("\\gg", "\\gg"),
+    ("\\ll", "\\ll"),
+    ("\\prec", "\\prec"),
+    ("\\preceq", "\\preceq"),
+    ("\\propto", "\\propto"),
+    ("\\sim", "\\sim"),
+    ("\\simeq", "\\simeq"),
+    ("\\sqcap", "\\sqcap"),
+    ("\\sqcup", "\\sqcup"),
+    ("\\sqsubset", "\\sqsubset"),
+    ("\\sqsubseteq", "\\sqsubseteq"),
+    ("\\sqsupset", "\\sqsupset"),
+    ("\\sqsupseteq", "\\sqsupseteq"),
+    ("\\star", "\\star"),
+    ("\\succ", "\\succ"),
+    ("\\succeq", "\\succeq"),
+    ("\\uplus", "\\uplus"),
+    ("\\wr", "\\wr"),
+    ("\\oplus", "(+)"),
+    ("\\ominus", "(-)"),
+    ("\\odot", "(.)"),
+    ("\\oslash", "(/)"),
+    ("\\otimes", "(\\X)"),
+    ("\\A", "\\A"),
+    ("\\E", "\\E"),
+    ("\\forall", "\\A"),
+    ("\\exists", "\\E"),
+    ("\\AA", "\\AA"),
     ("\\EE", "\\EE"),
 ];
 
 /// ASCII symbolic tokens (operators and punctuation) and their canonical spelling.
 const SYMBOLS: &[(&str, &str)] = &[
-    ("[]ASSUME", "[]ASSUME"), ("[]PROVE", "[]PROVE"),
-    ("(\\X)", "(\\X)"), ("-+->", "-+->"), ("<=>", "<=>"), ("|->", "|->"), ("::=", "::="),
-    ("...", "..."), ("(+)", "(+)"), ("(-)", "(-)"), ("(.)", "(.)"), ("(/)", "(/)"), (">>_", ">>_"),
+    ("[]ASSUME", "[]ASSUME"),
+    ("[]PROVE", "[]PROVE"),
+    ("(\\X)", "(\\X)"),
+    ("-+->", "-+->"),
+    ("<=>", "<=>"),
+    ("|->", "|->"),
+    ("::=", "::="),
+    ("...", "..."),
+    ("(+)", "(+)"),
+    ("(-)", "(-)"),
+    ("(.)", "(.)"),
+    ("(/)", "(/)"),
+    (">>_", ">>_"),
     ("-|-", "-|-"),
-    ("]_", "]_"), ("==", "=="), ("=>", "=>"), ("=<", "<="), ("=|", "=|"), ("<=", "<="), (">=", ">="),
-    ("/=", "/="), ("/\\", "/\\"), ("\\/", "\\/"), ("<<", "<<"), (">>", ">>"), ("<>", "<>"), ("[]", "[]"),
-    ("->", "->"), ("<-", "<-"), ("::", "::"), (":=", ":="), (":>", ":>"), ("<:", "<:"), ("..", ".."),
-    ("++", "++"), ("--", "--"), ("**", "**"), ("//", "//"), ("^^", "^^"), ("||", "||"), ("&&", "&&"),
-    ("$$", "$$"), ("??", "??"), ("%%", "%%"), ("@@", "@@"), ("!!", "!!"), ("|-", "|-"), ("|=", "|="),
-    ("-|", "-|"), ("~>", "~>"), ("^+", "^+"), ("^*", "^*"), ("^#", "^#"), ("##", "##"), ("-.", "-."),
-    ("(", "("), (")", ")"), ("[", "["), ("]", "]"), ("{", "{"), ("}", "}"), (",", ","), (":", ":"),
-    ("!", "!"), ("'", "'"), ("=", "="), ("#", "/="), ("<", "<"), (">", ">"), ("+", "+"), ("-", "-"),
-    ("*", "*"), ("/", "/"), ("\\", "\\"), ("^", "^"), ("|", "|"), ("&", "&"), ("$", "$"), ("%", "%"),
-    ("~", "~"), (".", "."), ("_", "_"),
+    ("]_", "]_"),
+    ("==", "=="),
+    ("=>", "=>"),
+    ("=<", "<="),
+    ("=|", "=|"),
+    ("<=", "<="),
+    (">=", ">="),
+    ("/=", "/="),
+    ("/\\", "/\\"),
+    ("\\/", "\\/"),
+    ("<<", "<<"),
+    (">>", ">>"),
+    ("<>", "<>"),
+    ("[]", "[]"),
+    ("->", "->"),
+    ("<-", "<-"),
+    ("::", "::"),
+    (":=", ":="),
+    (":>", ":>"),
+    ("<:", "<:"),
+    ("..", ".."),
+    ("++", "++"),
+    ("--", "--"),
+    ("**", "**"),
+    ("//", "//"),
+    ("^^", "^^"),
+    ("||", "||"),
+    ("&&", "&&"),
+    ("$$", "$$"),
+    ("??", "??"),
+    ("%%", "%%"),
+    ("@@", "@@"),
+    ("!!", "!!"),
+    ("|-", "|-"),
+    ("|=", "|="),
+    ("-|", "-|"),
+    ("~>", "~>"),
+    ("^+", "^+"),
+    ("^*", "^*"),
+    ("^#", "^#"),
+    ("##", "##"),
+    ("-.", "-."),
+    ("(", "("),
+    (")", ")"),
+    ("[", "["),
+    ("]", "]"),
+    ("{", "{"),
+    ("}", "}"),
+    (",", ","),
+    (":", ":"),
+    ("!", "!"),
+    ("'", "'"),
+    ("=", "="),
+    ("#", "/="),
+    ("<", "<"),
+    (">", ">"),
+    ("+", "+"),
+    ("-", "-"),
+    ("*", "*"),
+    ("/", "/"),
+    ("\\", "\\"),
+    ("^", "^"),
+    ("|", "|"),
+    ("&", "&"),
+    ("$", "$"),
+    ("%", "%"),
+    ("~", "~"),
+    (".", "."),
+    ("_", "_"),
 ];
 
 /// Unicode token spellings (`tla+.jj` and `Operators.OperatorSynonyms`).
 const UNICODE: &[(char, &str)] = &[
-    ('∀', "\\A"), ('∃', "\\E"), ('≜', "=="), ('⟨', "<<"), ('⟩', ">>"), ('→', "->"), ('←', "<-"),
-    ('↦', "|->"), ('∷', "::"), ('□', "[]"), ('◇', "<>"), ('¬', "~"), ('∧', "/\\"), ('∨', "\\/"),
-    ('∈', "\\in"), ('⁺', "^+"), ('≈', "\\approx"), ('≔', ":="), ('≍', "\\asymp"), ('◯', "\\bigcirc"),
-    ('⩴', "::="), ('●', "\\bullet"), ('∩', "\\intersect"), ('⋅', "\\cdot"), ('∘', "\\o"),
-    ('≅', "\\cong"), ('∪', "\\union"), ('÷', "\\div"), ('≐', "\\doteq"), ('‥', ".."), ('…', "..."),
-    ('≡', "<=>"), ('‼', "!!"), ('≥', ">="), ('≫', "\\gg"), ('⇔', "<=>"), ('⇒', "=>"), ('⫤', "=|"),
-    ('↝', "~>"), ('≤', "<="), ('≪', "\\ll"), ('⊣', "-|"), ('≠', "/="), ('∉', "\\notin"),
-    ('⊙', "(.)"), ('⊖', "(-)"), ('⊕', "(+)"), ('⊘', "(/)"), ('⊗', "(\\X)"), ('⇸', "-+->"),
-    ('≺', "\\prec"), ('⪯', "\\preceq"), ('∝', "\\propto"), ('⁇', "??"), ('⊨', "|="), ('⊢', "|-"),
-    ('∼', "\\sim"), ('≃', "\\simeq"), ('⊓', "\\sqcap"), ('⊔', "\\sqcup"), ('⊏', "\\sqsubset"),
-    ('⊑', "\\sqsubseteq"), ('⊐', "\\sqsupset"), ('⊒', "\\sqsupseteq"), ('⋆', "\\star"),
-    ('⊂', "\\subset"), ('⊆', "\\subseteq"), ('≻', "\\succ"), ('⪰', "\\succeq"), ('⊃', "\\supset"),
-    ('⊇', "\\supseteq"), ('×', "\\X"), ('⊎', "\\uplus"), ('‖', "||"), ('≀', "\\wr"),
+    ('∀', "\\A"),
+    ('∃', "\\E"),
+    ('≜', "=="),
+    ('⟨', "<<"),
+    ('⟩', ">>"),
+    ('→', "->"),
+    ('←', "<-"),
+    ('↦', "|->"),
+    ('∷', "::"),
+    ('□', "[]"),
+    ('◇', "<>"),
+    ('¬', "~"),
+    ('∧', "/\\"),
+    ('∨', "\\/"),
+    ('∈', "\\in"),
+    ('⁺', "^+"),
+    ('≈', "\\approx"),
+    ('≔', ":="),
+    ('≍', "\\asymp"),
+    ('◯', "\\bigcirc"),
+    ('⩴', "::="),
+    ('●', "\\bullet"),
+    ('∩', "\\intersect"),
+    ('⋅', "\\cdot"),
+    ('∘', "\\o"),
+    ('≅', "\\cong"),
+    ('∪', "\\union"),
+    ('÷', "\\div"),
+    ('≐', "\\doteq"),
+    ('‥', ".."),
+    ('…', "..."),
+    ('≡', "<=>"),
+    ('‼', "!!"),
+    ('≥', ">="),
+    ('≫', "\\gg"),
+    ('⇔', "<=>"),
+    ('⇒', "=>"),
+    ('⫤', "=|"),
+    ('↝', "~>"),
+    ('≤', "<="),
+    ('≪', "\\ll"),
+    ('⊣', "-|"),
+    ('≠', "/="),
+    ('∉', "\\notin"),
+    ('⊙', "(.)"),
+    ('⊖', "(-)"),
+    ('⊕', "(+)"),
+    ('⊘', "(/)"),
+    ('⊗', "(\\X)"),
+    ('⇸', "-+->"),
+    ('≺', "\\prec"),
+    ('⪯', "\\preceq"),
+    ('∝', "\\propto"),
+    ('⁇', "??"),
+    ('⊨', "|="),
+    ('⊢', "|-"),
+    ('∼', "\\sim"),
+    ('≃', "\\simeq"),
+    ('⊓', "\\sqcap"),
+    ('⊔', "\\sqcup"),
+    ('⊏', "\\sqsubset"),
+    ('⊑', "\\sqsubseteq"),
+    ('⊐', "\\sqsupset"),
+    ('⊒', "\\sqsupseteq"),
+    ('⋆', "\\star"),
+    ('⊂', "\\subset"),
+    ('⊆', "\\subseteq"),
+    ('≻', "\\succ"),
+    ('⪰', "\\succeq"),
+    ('⊃', "\\supset"),
+    ('⊇', "\\supseteq"),
+    ('×', "\\X"),
+    ('⊎', "\\uplus"),
+    ('‖', "||"),
+    ('≀', "\\wr"),
 ];
 
 /// Canonical (Rust AST) spelling of an operator symbol written in any of its
@@ -212,7 +427,12 @@ fn is_ident_char(c: u8) -> bool {
 
 impl<'a> Lexer<'a> {
     pub fn new(src: &'a str) -> Self {
-        Lexer { src: src.as_bytes(), pos: 0, line: 1, col: 1 }
+        Lexer {
+            src: src.as_bytes(),
+            pos: 0,
+            line: 1,
+            col: 1,
+        }
     }
 
     fn peek(&self, off: usize) -> u8 {
@@ -273,7 +493,10 @@ impl<'a> Lexer<'a> {
             None => "<EOF>".to_string(),
         };
         LexError {
-            msg: format!("Lexical error at line {}, column {}.  Encountered: {} after : \"\"", self.line, self.col, enc),
+            msg: format!(
+                "Lexical error at line {}, column {}.  Encountered: {} after : \"\"",
+                self.line, self.col, enc
+            ),
             line: self.line,
             col: self.col,
         }
@@ -354,13 +577,27 @@ impl<'a> Lexer<'a> {
             self.skip_ws_and_comments()?;
             let (line, col) = (self.line, self.col);
             if self.at_end() {
-                out.push(Token { tok: Tok::Eof, line, col, end_line: line, end_col: col, image: String::new() });
+                out.push(Token {
+                    tok: Tok::Eof,
+                    line,
+                    col,
+                    end_line: line,
+                    end_col: col,
+                    image: String::new(),
+                });
                 return Ok(out);
             }
             let start = self.pos;
             let tok = self.next_tok()?;
             let image = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
-            out.push(Token { tok, line, col, end_line: self.line, end_col: self.col, image });
+            out.push(Token {
+                tok,
+                line,
+                col,
+                end_line: self.line,
+                end_col: self.col,
+                image,
+            });
         }
     }
 
@@ -374,7 +611,14 @@ impl<'a> Lexer<'a> {
             self.skip_ws_and_comments()?;
             let (line, col) = (self.line, self.col);
             if self.at_end() {
-                out.push(Token { tok: Tok::Eof, line, col, end_line: line, end_col: col, image: String::new() });
+                out.push(Token {
+                    tok: Tok::Eof,
+                    line,
+                    col,
+                    end_line: line,
+                    end_col: col,
+                    image: String::new(),
+                });
                 return Ok(out);
             }
             let start = self.pos;
@@ -386,10 +630,24 @@ impl<'a> Lexer<'a> {
             }
             let is_end = matches!(tok, Tok::End);
             let image = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
-            out.push(Token { tok, line, col, end_line: self.line, end_col: self.col, image });
+            out.push(Token {
+                tok,
+                line,
+                col,
+                end_line: self.line,
+                end_col: self.col,
+                image,
+            });
             if is_end && depth <= 0 {
                 let (line, col) = (self.line, self.col);
-                out.push(Token { tok: Tok::Eof, line, col, end_line: line, end_col: col, image: String::new() });
+                out.push(Token {
+                    tok: Tok::Eof,
+                    line,
+                    col,
+                    end_line: line,
+                    end_col: col,
+                    image: String::new(),
+                });
                 return Ok(out);
             }
         }
@@ -511,7 +769,10 @@ impl<'a> Lexer<'a> {
                 best = (StepTok::Numbered, j);
             } else {
                 // ProofImplicitStepLexeme does not allow "_".
-                let m = named.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+                let m = named
+                    .iter()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .count();
                 if m > 0 {
                     best = (StepTok::Implicit, after + m);
                 }
@@ -597,7 +858,10 @@ impl<'a> Lexer<'a> {
                 _ => 0,
             };
             if radix > 0 {
-                let n = s[2..].iter().take_while(|c| (**c as char).is_digit(radix)).count();
+                let n = s[2..]
+                    .iter()
+                    .take_while(|c| (**c as char).is_digit(radix))
+                    .count();
                 if n > 0 && best.as_ref().map(|b| b.0 < n + 2).unwrap_or(true) {
                     let digits = std::str::from_utf8(&s[2..2 + n]).unwrap();
                     let v = to_decimal(digits, radix);
@@ -625,7 +889,11 @@ impl<'a> Lexer<'a> {
                         "Lexical error at line {}, column {}.  Encountered: {} after : \"\"",
                         self.line,
                         self.col,
-                        if self.at_end() { "<EOF>".to_string() } else { "\"\\n\" (10)".to_string() }
+                        if self.at_end() {
+                            "<EOF>".to_string()
+                        } else {
+                            "\"\\n\" (10)".to_string()
+                        }
                     ),
                     line: sl,
                     col: sc,
@@ -658,7 +926,10 @@ impl<'a> Lexer<'a> {
                     let len = utf8_len(c);
                     let start = self.pos;
                     self.bump_n(len);
-                    s.push_str(std::str::from_utf8(&self.src[start..(start + len).min(self.src.len())]).unwrap_or("?"));
+                    s.push_str(
+                        std::str::from_utf8(&self.src[start..(start + len).min(self.src.len())])
+                            .unwrap_or("?"),
+                    );
                 }
             }
         }
@@ -754,7 +1025,10 @@ mod tests {
         assert!(t.contains(&Tok::Kw("WF_")));
         assert!(t.contains(&Tok::Sym("/=".into())));
         assert!(t.contains(&Tok::Sym("\\o".into())));
-        assert_eq!(t.iter().filter(|x| **x == Tok::Sym("/\\".into())).count(), 2);
+        assert_eq!(
+            t.iter().filter(|x| **x == Tok::Sym("/\\".into())).count(),
+            2
+        );
     }
 
     #[test]

@@ -19,9 +19,17 @@ pub struct StateAtom {
 }
 
 pub enum StateKind {
-    Ast { ir: IrRef, env: Env },
+    Ast {
+        ir: IrRef,
+        env: Env,
+    },
     /// `ENABLED <<A>>_e` (or `ENABLED A` if no subscript).
-    Enabled { ir: IrRef, env: Env, sub: Option<IrRef>, is_box: bool },
+    Enabled {
+        ir: IrRef,
+        env: Env,
+        sub: Option<IrRef>,
+        is_box: bool,
+    },
 }
 
 /// An action predicate atom (`LNAction`).
@@ -123,11 +131,16 @@ impl LE {
     pub fn equals(&self, o: &LE) -> bool {
         match (self, o) {
             (LE::Bool(a), LE::Bool(b)) => a == b,
-            (LE::State(a), LE::State(b)) => a.tag.load(Ordering::Relaxed) == b.tag.load(Ordering::Relaxed),
-            (LE::Action(a), LE::Action(b)) => a.tag.load(Ordering::Relaxed) == b.tag.load(Ordering::Relaxed),
-            (LE::Neg(a), LE::Neg(b)) | (LE::All(a), LE::All(b)) | (LE::Even(a), LE::Even(b)) | (LE::Next(a), LE::Next(b)) => {
-                a.equals(b)
+            (LE::State(a), LE::State(b)) => {
+                a.tag.load(Ordering::Relaxed) == b.tag.load(Ordering::Relaxed)
             }
+            (LE::Action(a), LE::Action(b)) => {
+                a.tag.load(Ordering::Relaxed) == b.tag.load(Ordering::Relaxed)
+            }
+            (LE::Neg(a), LE::Neg(b))
+            | (LE::All(a), LE::All(b))
+            | (LE::Even(a), LE::Even(b))
+            | (LE::Next(a), LE::Next(b)) => a.equals(b),
             (LE::Conj(a), LE::Conj(b)) | (LE::Disj(a), LE::Disj(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.equals(y))
             }
@@ -454,7 +467,9 @@ pub fn flatten_single_junctions(e: &P) -> P {
 pub fn make_binary(e: &P) -> VResult<P> {
     Ok(match &**e {
         LE::Action(_) => {
-            return Err(EvalError::new("LiveExprNode.makeBinary: TLC encounters actions."));
+            return Err(EvalError::new(
+                "LiveExprNode.makeBinary: TLC encounters actions.",
+            ));
         }
         LE::Neg(b) => neg(make_binary(b)?),
         LE::Even(b) => even(make_binary(b)?),
@@ -530,9 +545,11 @@ pub fn fresh_env(env: &Env) -> Env {
     while let Some(n) = cur {
         slots.push(match &n.slot {
             Slot::Val(v) => Slot::Val(v.clone()),
-            Slot::Thunk(t) => {
-                Slot::Thunk(Arc::new(Thunk { ir: t.ir.clone(), env: fresh_env(&t.env), cache: OnceLock::new() }))
-            }
+            Slot::Thunk(t) => Slot::Thunk(Arc::new(Thunk {
+                ir: t.ir.clone(),
+                env: fresh_env(&t.env),
+                cache: OnceLock::new(),
+            })),
             Slot::Let(defs, j, _) => Slot::Let(defs.clone(), *j, OnceLock::new()),
         });
         cur = n.next.0.as_ref();
@@ -559,7 +576,12 @@ impl StateAtom {
                 let v = eval(&ctx, ir, &fresh_env(env))?;
                 as_bool(v, ec::TLC_LIVE_STATE_PREDICATE_NON_BOOL)
             }
-            StateKind::Enabled { ir, env, sub, is_box } => {
+            StateKind::Enabled {
+                ir,
+                env,
+                sub,
+                is_box,
+            } => {
                 if *is_box && sub.is_some() {
                     return Ok(true);
                 }
@@ -574,7 +596,12 @@ impl StateAtom {
                         {
                             let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
                                 // Evaluating the subscript in the successor means `v'`.
-                                let ctx1 = Ctx { spec, s0: StateView::Partial(st), s1: StateView::None, primed: true };
+                                let ctx1 = Ctx {
+                                    spec,
+                                    s0: StateView::Partial(st),
+                                    s1: StateView::None,
+                                    primed: true,
+                                };
                                 match eval(&ctx1, sub, &env) {
                                     Ok(after) => {
                                         if !after.equals(&before)? {
@@ -608,8 +635,16 @@ impl ActionAtom {
     pub fn eval(&self, spec: &Arc<Spec>, s1: &[Value], s2: &[Value]) -> VResult<bool> {
         let env = fresh_env(&self.env);
         if let Some(sub) = &self.sub {
-            let v1 = eval(&Ctx::new(spec, StateView::Full(s1), StateView::None), sub, &env)?;
-            let v2 = eval(&Ctx::new(spec, StateView::Full(s2), StateView::None), sub, &env)?;
+            let v1 = eval(
+                &Ctx::new(spec, StateView::Full(s1), StateView::None),
+                sub,
+                &env,
+            )?;
+            let v2 = eval(
+                &Ctx::new(spec, StateView::Full(s2), StateView::None),
+                sub,
+                &env,
+            )?;
             let is_stut = v1.equals(&v2)?;
             if self.is_box {
                 if is_stut {
@@ -653,21 +688,40 @@ pub fn eval_le(spec: &Arc<Spec>, e: &LE, s1: &[Value], s2: Option<&[Value]>) -> 
         }
         LE::Next(b) => match s2 {
             Some(s2) => eval_le(spec, b, s2, None),
-            None => Err(live_err(ec::TLC_LIVE_CANNOT_EVAL_FORMULA, vec!["()".into()])),
+            None => Err(live_err(
+                ec::TLC_LIVE_CANNOT_EVAL_FORMULA,
+                vec!["()".into()],
+            )),
         },
-        LE::All(_) => Err(live_err(ec::TLC_LIVE_CANNOT_EVAL_FORMULA, vec!["[]".into()])),
-        LE::Even(_) => Err(live_err(ec::TLC_LIVE_CANNOT_EVAL_FORMULA, vec!["<>".into()])),
+        LE::All(_) => Err(live_err(
+            ec::TLC_LIVE_CANNOT_EVAL_FORMULA,
+            vec!["[]".into()],
+        )),
+        LE::Even(_) => Err(live_err(
+            ec::TLC_LIVE_CANNOT_EVAL_FORMULA,
+            vec!["<>".into()],
+        )),
     }
 }
 
 /// `LiveExprNode.evalOnLasso`.
-pub fn eval_on_lasso(spec: &Arc<Spec>, e: &LE, states: &[Arc<Vec<Value>>], cycle: usize, pos: usize) -> VResult<bool> {
+pub fn eval_on_lasso(
+    spec: &Arc<Spec>,
+    e: &LE,
+    states: &[Arc<Vec<Value>>],
+    cycle: usize,
+    pos: usize,
+) -> VResult<bool> {
     let len = states.len();
     match e {
         LE::Bool(b) => Ok(*b),
         LE::State(a) => a.eval(spec, &states[pos]),
         LE::Action(a) => {
-            let s2 = if pos + 1 < len { &states[pos + 1] } else { &states[cycle] };
+            let s2 = if pos + 1 < len {
+                &states[pos + 1]
+            } else {
+                &states[cycle]
+            };
             a.eval(spec, &states[pos], s2)
         }
         LE::Neg(b) => Ok(!eval_on_lasso(spec, b, states, cycle, pos)?),

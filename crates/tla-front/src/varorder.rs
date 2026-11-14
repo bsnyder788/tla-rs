@@ -28,15 +28,78 @@ use std::rc::Rc;
 
 /// The names of `BuiltInOperators.Properties`, in order.
 const BUILTIN_NAMES: &[&str] = &[
-    "STRING", "FALSE", "TRUE", "BOOLEAN", "=", "/=", ".", "'", "\\lnot", "\\neg", "\\land", "\\lor", "\\equiv",
-    "=>", "SUBSET", "UNION", "DOMAIN", "\\subseteq", "\\in", "\\notin", "\\", "\\intersect", "\\union",
-    "\\times", "~>", "[]", "<>", "ENABLED", "UNCHANGED", "\\cdot", "-+->", "$AngleAct", "$BoundedChoose",
-    "$BoundedExists", "$BoundedForall", "$CartesianProd", "$Case", "$ConjList", "$DisjList", "$Except",
-    "$FcnApply", "$FcnConstructor", "$IfThenElse", "$NonRecursiveFcnSpec", "$Pair", "$RcdConstructor",
-    "$RcdSelect", "$RecursiveFcnSpec", "$Seq", "$SetEnumerate", "$SetOfAll", "$SetOfFcns", "$SetOfRcds",
-    "$SF", "$SquareAct", "$SubsetOf", "$TemporalExists", "$TemporalForall", "$TemporalWhile", "$Tuple",
-    "$UnboundedChoose", "$UnboundedExists", "$UnboundedForall", "$WF", "$Nop", "$Qed", "$Pfcase", "$Have",
-    "$Take", "$Pick", "$Witness", "$Suffices",
+    "STRING",
+    "FALSE",
+    "TRUE",
+    "BOOLEAN",
+    "=",
+    "/=",
+    ".",
+    "'",
+    "\\lnot",
+    "\\neg",
+    "\\land",
+    "\\lor",
+    "\\equiv",
+    "=>",
+    "SUBSET",
+    "UNION",
+    "DOMAIN",
+    "\\subseteq",
+    "\\in",
+    "\\notin",
+    "\\",
+    "\\intersect",
+    "\\union",
+    "\\times",
+    "~>",
+    "[]",
+    "<>",
+    "ENABLED",
+    "UNCHANGED",
+    "\\cdot",
+    "-+->",
+    "$AngleAct",
+    "$BoundedChoose",
+    "$BoundedExists",
+    "$BoundedForall",
+    "$CartesianProd",
+    "$Case",
+    "$ConjList",
+    "$DisjList",
+    "$Except",
+    "$FcnApply",
+    "$FcnConstructor",
+    "$IfThenElse",
+    "$NonRecursiveFcnSpec",
+    "$Pair",
+    "$RcdConstructor",
+    "$RcdSelect",
+    "$RecursiveFcnSpec",
+    "$Seq",
+    "$SetEnumerate",
+    "$SetOfAll",
+    "$SetOfFcns",
+    "$SetOfRcds",
+    "$SF",
+    "$SquareAct",
+    "$SubsetOf",
+    "$TemporalExists",
+    "$TemporalForall",
+    "$TemporalWhile",
+    "$Tuple",
+    "$UnboundedChoose",
+    "$UnboundedExists",
+    "$UnboundedForall",
+    "$WF",
+    "$Nop",
+    "$Qed",
+    "$Pfcase",
+    "$Have",
+    "$Take",
+    "$Pick",
+    "$Witness",
+    "$Suffices",
 ];
 
 /// `java.lang.String.hashCode()`.
@@ -66,7 +129,11 @@ pub struct JavaHashtable<K> {
 
 impl<K: PartialEq + Clone> JavaHashtable<K> {
     pub fn new() -> Self {
-        JavaHashtable { table: vec![Vec::new(); 11], count: 0, threshold: (11.0f32 * 0.75f32) as usize }
+        JavaHashtable {
+            table: vec![Vec::new(); 11],
+            count: 0,
+            threshold: (11.0f32 * 0.75f32) as usize,
+        }
     }
 
     pub fn contains(&self, hash: i32, key: &K) -> bool {
@@ -151,7 +218,10 @@ struct Ctx {
 
 impl Ctx {
     fn param_free(&self) -> bool {
-        !self.seq.iter().any(|e| matches!(e.class, Class::Variable | Class::Constant))
+        !self
+            .seq
+            .iter()
+            .any(|e| matches!(e.class, Class::Variable | Class::Constant))
     }
 }
 
@@ -169,15 +239,29 @@ struct Builder {
 
 impl Builder {
     fn put(&mut self, name: &str, class: Class, local: bool, origin: &str) {
-        let key = Key { module: class == Class::Module, name: name.to_string() };
+        let key = Key {
+            module: class == Class::Module,
+            name: name.to_string(),
+        };
         if self.present.insert(key.clone()) {
-            self.ctx.seq.push(Entry { key, class, local, origin: origin.to_string() });
+            self.ctx.seq.push(Entry {
+                key,
+                class,
+                local,
+                origin: origin.to_string(),
+            });
         }
     }
 }
 
 fn builtin_keys() -> HashSet<Key> {
-    BUILTIN_NAMES.iter().map(|n| Key { module: false, name: rust_name(n).to_string() }).collect()
+    BUILTIN_NAMES
+        .iter()
+        .map(|n| Key {
+            module: false,
+            name: rust_name(n).to_string(),
+        })
+        .collect()
 }
 
 /// SANY built-in names in the Rust AST's spelling (for duplicate detection).
@@ -214,7 +298,11 @@ impl<'a> Sim<'a> {
             return c.clone();
         }
         self.in_progress.insert(m.name.clone());
-        let mut b = Builder { ctx: Ctx::default(), present, module: m.name.clone() };
+        let mut b = Builder {
+            ctx: Ctx::default(),
+            present,
+            module: m.name.clone(),
+        };
         for e in &m.extends {
             let ec = self.ctx_of(e);
             for en in &ec.seq {
@@ -253,13 +341,26 @@ impl<'a> Sim<'a> {
                     DefKind::Inst { inst, .. } => {
                         let tc = self.ctx_of(&inst.module);
                         for e in &tc.seq {
-                            if !e.local && matches!(e.class, Class::Def | Class::ModInst) && !e.key.module {
-                                b.put(&format!("{}!{}", d.name, e.key.name), Class::Def, d.local, &me);
+                            if !e.local
+                                && matches!(e.class, Class::Def | Class::ModInst)
+                                && !e.key.module
+                            {
+                                b.put(
+                                    &format!("{}!{}", d.name, e.key.name),
+                                    Class::Def,
+                                    d.local,
+                                    &me,
+                                );
                             }
                         }
                         for e in &tc.seq {
                             if !e.local && e.class == Class::Thm {
-                                b.put(&format!("{}!{}", d.name, e.key.name), Class::Thm, d.local, &me);
+                                b.put(
+                                    &format!("{}!{}", d.name, e.key.name),
+                                    Class::Thm,
+                                    d.local,
+                                    &me,
+                                );
                             }
                         }
                         b.put(&d.name, Class::ModInst, d.local, &me);
@@ -276,7 +377,11 @@ impl<'a> Sim<'a> {
                     }
                     for e in &tc.seq {
                         if !e.local && e.class == Class::Thm {
-                            let orig_pf = self.done.get(&e.origin).map(|c| c.param_free()).unwrap_or(true);
+                            let orig_pf = self
+                                .done
+                                .get(&e.origin)
+                                .map(|c| c.param_free())
+                                .unwrap_or(true);
                             if !pf && orig_pf && !i.local {
                                 continue;
                             }
@@ -285,7 +390,9 @@ impl<'a> Sim<'a> {
                         }
                     }
                 }
-                Unit::Assume(Some(n), ..) | Unit::Theorem(Some(n), _) => b.put(n, Class::Thm, false, &me),
+                Unit::Assume(Some(n), ..) | Unit::Theorem(Some(n), _) => {
+                    b.put(n, Class::Thm, false, &me)
+                }
                 Unit::TheoremFull(t) => {
                     if let Some(n) = &t.name {
                         b.put(n, Class::Thm, false, &me);
@@ -310,7 +417,11 @@ impl<'a> Sim<'a> {
 /// The state variables of the root module in TLC's order
 /// (`rootModule.getVariableDecls()`).
 pub fn java_variable_order(ms: &ModuleSet) -> Vec<String> {
-    let mut sim = Sim { ms, done: HashMap::new(), in_progress: HashSet::new() };
+    let mut sim = Sim {
+        ms,
+        done: HashMap::new(),
+        in_progress: HashSet::new(),
+    };
     let root = match ms.get_parsed(&ms.root) {
         Some(r) => r.clone(),
         None => return vec![],
@@ -320,13 +431,36 @@ pub fn java_variable_order(ms: &ModuleSet) -> Vec<String> {
     // context (newest built-in first), then the module's insertions.
     let mut ht: JavaHashtable<(Key, bool)> = JavaHashtable::new();
     for n in BUILTIN_NAMES.iter().rev() {
-        ht.put(java_string_hash(n), (Key { module: false, name: n.to_string() }, false));
+        ht.put(
+            java_string_hash(n),
+            (
+                Key {
+                    module: false,
+                    name: n.to_string(),
+                },
+                false,
+            ),
+        );
     }
     for e in &ctx.seq {
         let name = crate::parser::sany_canonical(&e.key.name);
-        ht.put(java_string_hash(name), (Key { module: e.key.module, name: name.to_string() }, e.class == Class::Variable));
+        ht.put(
+            java_string_hash(name),
+            (
+                Key {
+                    module: e.key.module,
+                    name: name.to_string(),
+                },
+                e.class == Class::Variable,
+            ),
+        );
     }
-    let mut vars: Vec<String> = ht.enumerate().into_iter().filter(|(_, v)| *v).map(|(k, _)| k.name).collect();
+    let mut vars: Vec<String> = ht
+        .enumerate()
+        .into_iter()
+        .filter(|(_, v)| *v)
+        .map(|(k, _)| k.name)
+        .collect();
     vars.reverse();
     vars
 }
@@ -343,7 +477,11 @@ mod tests {
 
     #[test]
     fn lead_example() {
-        let m = crate::parse_source("---- MODULE T ----\nVARIABLES x, b, aa, zz, m\n====", "T.tla").unwrap();
+        let m = crate::parse_source(
+            "---- MODULE T ----\nVARIABLES x, b, aa, zz, m\n====",
+            "T.tla",
+        )
+        .unwrap();
         let ms = crate::load_from(m, vec![]).unwrap();
         assert_eq!(java_variable_order(&ms), vec!["aa", "zz", "b", "m", "x"]);
     }

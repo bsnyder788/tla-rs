@@ -24,19 +24,31 @@ fn gen_err(msg: impl Into<String>) -> EvalError {
 }
 
 pub(crate) fn arg_err(pos: &str, op: &str, typ: &str, v: &Value) -> EvalError {
-    EvalError::code(ec::TLC_MODULE_ARGUMENT_ERROR, vec![pos.into(), op.into(), typ.into(), ppr(v)])
+    EvalError::code(
+        ec::TLC_MODULE_ARGUMENT_ERROR,
+        vec![pos.into(), op.into(), typ.into(), ppr(v)],
+    )
 }
 
 fn arg_err_an(pos: &str, op: &str, typ: &str, v: &Value) -> EvalError {
-    EvalError::code(ec::TLC_MODULE_ARGUMENT_ERROR_AN, vec![pos.into(), op.into(), typ.into(), ppr(v)])
+    EvalError::code(
+        ec::TLC_MODULE_ARGUMENT_ERROR_AN,
+        vec![pos.into(), op.into(), typ.into(), ppr(v)],
+    )
 }
 
 fn one_arg_err(op: &str, typ: &str, v: &Value) -> EvalError {
-    EvalError::code(ec::TLC_MODULE_ONE_ARGUMENT_ERROR, vec![op.into(), typ.into(), ppr(v)])
+    EvalError::code(
+        ec::TLC_MODULE_ONE_ARGUMENT_ERROR,
+        vec![op.into(), typ.into(), ppr(v)],
+    )
 }
 
 fn wrong_value(op: &str, what: &str, v: &Value) -> EvalError {
-    EvalError::code(ec::TLC_MODULE_APPLYING_TO_WRONG_VALUE, vec![op.into(), what.into(), ppr(v)])
+    EvalError::code(
+        ec::TLC_MODULE_APPLYING_TO_WRONG_VALUE,
+        vec![op.into(), what.into(), ppr(v)],
+    )
 }
 
 fn overflow(expr: String) -> EvalError {
@@ -45,7 +57,8 @@ fn overflow(expr: String) -> EvalError {
 
 /// `Bags.addCounts`.
 fn add_counts(n1: i32, n2: i32) -> VResult<i32> {
-    n1.checked_add(n2).ok_or_else(|| overflow(format!("{}+{}", n1, n2)))
+    n1.checked_add(n2)
+        .ok_or_else(|| overflow(format!("{}+{}", n1, n2)))
 }
 
 /// A Java `checkcast` failure inside an override body, e.g. `(IntValue) v`.
@@ -78,7 +91,10 @@ fn mh_int(v: &Value) -> VResult<i32> {
 
 fn npe(field: &str, var: &str) -> EvalError {
     // A NullPointerException is wrapped by MethodValue as an EvalException.
-    EvalError::new(format!("Cannot read field \"{}\" because \"{}\" is null", field, var))
+    EvalError::new(format!(
+        "Cannot read field \"{}\" because \"{}\" is null",
+        field, var
+    ))
 }
 
 const V: &str = "tlc2.value.impl.Value";
@@ -92,7 +108,13 @@ const TOOL_ARGS: &str = "tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[]
 fn java_sig(b: Bi, integers: bool) -> Option<String> {
     use Bi::*;
     let m = |ret: &str, class: &str, name: &str, params: &[&str]| {
-        Some(format!("public static {} tlc2.module.{}.{}({})", ret, class, name, params.join(",")))
+        Some(format!(
+            "public static {} tlc2.module.{}.{}({})",
+            ret,
+            class,
+            name,
+            params.join(",")
+        ))
     };
     let bv = "tlc2.value.IBoolValue";
     // Integers.java overrides the Naturals operators when Integers is loaded.
@@ -133,8 +155,14 @@ fn java_sig(b: Bi, integers: bool) -> Option<String> {
         TLCGet => m(V, "TLCGetSet", "TLCGetEval", &[TOOL_ARGS]),
         TLCEval => m(V, "TLCEval", "tlcEval", &[TOOL_ARGS]),
         TLCNoOp => m(V, "TLCExt", "tlcNoOp", &[V]),
-        TLCModelValue => Some(format!("public static synchronized {} tlc2.module.TLCExt.tlcModelValue({})", V, V)),
-        TLCFP => Some(format!("public static synchronized {} tlc2.module.TLCExt.tlcFingerprint({})", IV, V)),
+        TLCModelValue => Some(format!(
+            "public static synchronized {} tlc2.module.TLCExt.tlcModelValue({})",
+            V, V
+        )),
+        TLCFP => Some(format!(
+            "public static synchronized {} tlc2.module.TLCExt.tlcFingerprint({})",
+            IV, V
+        )),
         TLCGetOrDefault => m(V, "TLCExt", "tlcGetOrDefault", &[V, V]),
         EmptyBag => m(V, "Bags", "EmptyBag", &[]),
         IsABag => m(bv, "Bags", "IsABag", &[V]),
@@ -151,7 +179,10 @@ fn java_sig(b: Bi, integers: bool) -> Option<String> {
         RandomSubset => m(V, "Randomization", "RandomSubset", &[V, V]),
         RandomSetOfSubsets => m(V, "Randomization", "RandomSetOfSubsets", &[V, V, V]),
         RandomSubsetSet => m(V, "Randomization", "RandomSubsetSet", &[V, V, V]),
-        KSubset => Some(format!("public static {} tlc2.overrides.FiniteSetsExt.kSubset({},{})", V, V, V)),
+        KSubset => Some(format!(
+            "public static {} tlc2.overrides.FiniteSetsExt.kSubset({},{})",
+            V, V, V
+        )),
         _ => None,
     }
 }
@@ -171,7 +202,10 @@ fn wrap_override(sig: &str, e: EvalError) -> EvalError {
         Some(c) => crate::mp::get_message(crate::mp::NONE, c, &e.params),
         None => e.msg.clone(),
     };
-    EvalError::assert_code(ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, vec![sig.to_string(), text])
+    EvalError::assert_code(
+        ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE,
+        vec![sig.to_string(), text],
+    )
 }
 
 // ------------------------------------------------------------- randomness
@@ -184,7 +218,12 @@ struct RandState {
     initialized_for: Option<u64>,
 }
 
-static RAND: Mutex<RandState> = Mutex::new(RandState { seed: 0, rng: None, current: None, initialized_for: None });
+static RAND: Mutex<RandState> = Mutex::new(RandState {
+    seed: 0,
+    rng: None,
+    current: None,
+    initialized_for: None,
+});
 
 /// `RandomEnumerableValues.setSeed` (TLC's `-seed`).
 pub fn set_random_seed(seed: i64) {
@@ -362,7 +401,6 @@ const PRIMES: [i32; 1341] = [
     1295953,
 ];
 
-
 fn next_prime(r: &mut JavaRandom) -> i64 {
     let mut index = PRIMES.len();
     while index == PRIMES.len() {
@@ -390,7 +428,12 @@ fn prime_factors(mut n: i64) -> Vec<i64> {
 /// `EnumerableValue.computeOptimalMandA`.
 fn optimal_m_and_a(size: i32) -> (i64, i64) {
     static CACHE: Mutex<Option<HashMap<i32, (i64, i64)>>> = Mutex::new(None);
-    if let Some(v) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&size) {
+    if let Some(v) = CACHE
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .get(&size)
+    {
         return *v;
     }
     let mut n = std::cmp::max(size as i64, 9);
@@ -413,7 +456,10 @@ fn optimal_m_and_a(size: i32) -> (i64, i64) {
 /// radix, without enumerating the product.
 fn random_subset_product(k: i32, s: &Value) -> VResult<Option<Value>> {
     let Value::Lazy(l) = s else { return Ok(None) };
-    if !matches!(&**l, LazySet::SetOfTuples(_) | LazySet::SetOfRcds(..) | LazySet::SetOfFcns(..)) {
+    if !matches!(
+        &**l,
+        LazySet::SetOfTuples(_) | LazySet::SetOfRcds(..) | LazySet::SetOfFcns(..)
+    ) {
         return Ok(None);
     }
     // SetOfFcnsOrRcdsValue.elements(k): an empty set has no element to pick, and
@@ -424,19 +470,33 @@ fn random_subset_product(k: i32, s: &Value) -> VResult<Option<Value>> {
     // (constituents, element builder)
     let (consts, build): (Vec<Arc<Vec<Value>>>, ElemBuilder) = match &**l {
         LazySet::SetOfTuples(sets) => {
-            let c = sets.iter().map(|x| x.to_set_vec()).collect::<VResult<Vec<_>>>()?;
+            let c = sets
+                .iter()
+                .map(|x| x.to_set_vec())
+                .collect::<VResult<Vec<_>>>()?;
             (c, Box::new(Value::tuple))
         }
         LazySet::SetOfRcds(names, sets) => {
-            let c = sets.iter().map(|x| x.to_set_vec()).collect::<VResult<Vec<_>>>()?;
+            let c = sets
+                .iter()
+                .map(|x| x.to_set_vec())
+                .collect::<VResult<Vec<_>>>()?;
             let names = names.clone();
-            (c, Box::new(move |v| Value::Record(Arc::new(crate::value::Record::new(names.clone(), v)))))
+            (
+                c,
+                Box::new(move |v| {
+                    Value::Record(Arc::new(crate::value::Record::new(names.clone(), v)))
+                }),
+            )
         }
         LazySet::SetOfFcns(d, r) => {
             let dom = d.to_set_vec()?;
             let rng = r.to_set_vec()?;
             let c = vec![rng; dom.len()];
-            (c, Box::new(move |v| crate::value::make_fcn_sorted_domain(dom.clone(), v)))
+            (
+                c,
+                Box::new(move |v| crate::value::make_fcn_sorted_domain(dom.clone(), v)),
+            )
         }
         _ => return Ok(None),
     };
@@ -446,7 +506,8 @@ fn random_subset_product(k: i32, s: &Value) -> VResult<Option<Value>> {
     // needBigInteger: running product leaves the int range.
     let mut size: u128 = 1;
     let mut big = false;
-    let is_fcn_single = matches!(&**l, LazySet::SetOfFcns(..)) && consts.first().map(|c| c.len() == 1).unwrap_or(true);
+    let is_fcn_single = matches!(&**l, LazySet::SetOfFcns(..))
+        && consts.first().map(|c| c.len() == 1).unwrap_or(true);
     for c in &consts {
         size = size.saturating_mul(c.len() as u128);
         if size > i32::MAX as u128 {
@@ -552,7 +613,8 @@ fn get_register(i: i32) -> Option<Value> {
 }
 
 /// Request of `TLCSet("exit", TRUE)` (the checker should stop).
-pub static EXIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static EXIT_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Polynomial index used by `TLCFP` (`FP64.New()`, TLC's `-fp`).
 static FP_INDEX: AtomicUsize = AtomicUsize::new(0);
@@ -598,7 +660,13 @@ pub fn eval_builtin(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
     // Only build the Java signature (for MethodValue error wrapping) on error.
     eval_builtin0(ctx, b, a).map_err(|e| match java_sig(b, integers_loaded(ctx)) {
         // EvaluatingValue (@Evaluation, e.g. TLCGetEval) wraps every exception.
-        Some(sig) if b == Bi::TLCGet => wrap_override(&sig, EvalError { eval_exception: false, ..e }),
+        Some(sig) if b == Bi::TLCGet => wrap_override(
+            &sig,
+            EvalError {
+                eval_exception: false,
+                ..e
+            },
+        ),
         Some(sig) => wrap_override(&sig, e),
         None => e,
     })
@@ -665,7 +733,10 @@ fn reducible_cup(r: &Value, other: &Value) -> VResult<Value> {
         }
         return Value::set_from(out);
     }
-    Ok(Value::Lazy(Arc::new(LazySet::Cup(r.clone(), other.clone()))))
+    Ok(Value::Lazy(Arc::new(LazySet::Cup(
+        r.clone(),
+        other.clone(),
+    ))))
 }
 
 /// `Reducible.cap` / `Reducible.diff`.
@@ -718,7 +789,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         Union => {
             if is_reducible(&a[0]) && !matches!(a[0], Value::Interval(..)) {
                 let outer = raw_elems(&a[0])?;
-                if outer.iter().all(|e| matches!(e, Value::Set(_)) || matches!(e, Value::Lazy(l) if matches!(&**l, LazySet::Unnorm(_)))) {
+                if outer.iter().all(|e| {
+                    matches!(e, Value::Set(_))
+                        || matches!(e, Value::Lazy(l) if matches!(&**l, LazySet::Unnorm(_)))
+                }) {
                     let mut out: Vec<Value> = vec![];
                     for e in outer.iter() {
                         for x in raw_elems(e)? {
@@ -769,19 +843,31 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         // ---------------------------------------------------- Naturals/Integers
         Plus => {
             let (x, y) = (mh_int(&a[0])?, mh_int(&a[1])?);
-            Value::Int(x.checked_add(y).ok_or_else(|| overflow(format!("{}+{}", x, y)))?)
+            Value::Int(
+                x.checked_add(y)
+                    .ok_or_else(|| overflow(format!("{}+{}", x, y)))?,
+            )
         }
         Minus => {
             let (x, y) = (mh_int(&a[0])?, mh_int(&a[1])?);
-            Value::Int(x.checked_sub(y).ok_or_else(|| overflow(format!("{}-{}", x, y)))?)
+            Value::Int(
+                x.checked_sub(y)
+                    .ok_or_else(|| overflow(format!("{}-{}", x, y)))?,
+            )
         }
         Times => {
             let (x, y) = (mh_int(&a[0])?, mh_int(&a[1])?);
-            Value::Int(x.checked_mul(y).ok_or_else(|| overflow(format!("{}*{}", x, y)))?)
+            Value::Int(
+                x.checked_mul(y)
+                    .ok_or_else(|| overflow(format!("{}*{}", x, y)))?,
+            )
         }
         Neg => {
             let x = mh_int(&a[0])?;
-            Value::Int(x.checked_neg().ok_or_else(|| overflow("--2147483648".into()))?)
+            Value::Int(
+                x.checked_neg()
+                    .ok_or_else(|| overflow("--2147483648".into()))?,
+            )
         }
         Lt | Le | Gt | Ge => {
             // Naturals.GEQ reports its operator as ">"; Integers.GEQ (which
@@ -815,20 +901,33 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             if !integers_loaded(ctx) {
                 // Naturals.Divide (no overflow check; floors only negative quotients).
                 let q = x.wrapping_div(y);
-                return Ok(Value::Int(if q < 0 && q.wrapping_mul(y) != x { q - 1 } else { q }));
+                return Ok(Value::Int(if q < 0 && q.wrapping_mul(y) != x {
+                    q - 1
+                } else {
+                    q
+                }));
             }
             if x == i32::MIN && y == -1 {
                 return Err(overflow("-2147483648 \\div -1".into()));
             }
             let q = x / y;
-            Value::Int(if ((x < 0 && y > 0) || (x > 0 && y < 0)) && q * y != x { q - 1 } else { q })
+            Value::Int(if ((x < 0 && y > 0) || (x > 0 && y < 0)) && q * y != x {
+                q - 1
+            } else {
+                q
+            })
         }
         Mod => {
             let (x, y) = (mh_int(&a[0])?, mh_int(&a[1])?);
             if y <= 0 {
                 return Err(EvalError::code(
                     ec::TLC_MODULE_ARGUMENT_ERROR,
-                    vec!["second".into(), "%".into(), "positive number".into(), y.to_string()],
+                    vec![
+                        "second".into(),
+                        "%".into(),
+                        "positive number".into(),
+                        y.to_string(),
+                    ],
                 ));
             }
             let r = x % y;
@@ -839,7 +938,12 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             if y < 0 {
                 return Err(EvalError::code(
                     ec::TLC_MODULE_ARGUMENT_ERROR,
-                    vec!["second".into(), "^".into(), "natural number".into(), y.to_string()],
+                    vec![
+                        "second".into(),
+                        "^".into(),
+                        "natural number".into(),
+                        y.to_string(),
+                    ],
                 ));
             }
             if y == 0 {
@@ -881,10 +985,16 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 return Ok(Value::str(&format!("{}{}", s1.as_str(), s2.as_str())));
             }
             let x = to_tuple(&a[0])?.ok_or_else(|| {
-                EvalError::code(ec::TLC_MODULE_EVALUATING, vec!["s \\o t".into(), "sequence".into(), ppr(&a[0])])
+                EvalError::code(
+                    ec::TLC_MODULE_EVALUATING,
+                    vec!["s \\o t".into(), "sequence".into(), ppr(&a[0])],
+                )
             })?;
             let y = to_tuple(&a[1])?.ok_or_else(|| {
-                EvalError::code(ec::TLC_MODULE_EVALUATING, vec!["t \\o s".into(), "sequence".into(), ppr(&a[1])])
+                EvalError::code(
+                    ec::TLC_MODULE_EVALUATING,
+                    vec!["t \\o s".into(), "sequence".into(), ppr(&a[1])],
+                )
             })?;
             let mut v = (*x).clone();
             v.extend(y.iter().cloned());
@@ -892,7 +1002,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         }
         Append => {
             let x = to_tuple(&a[0])?.ok_or_else(|| {
-                EvalError::code(ec::TLC_MODULE_EVALUATING, vec!["Append(s, v)".into(), "sequence".into(), ppr(&a[0])])
+                EvalError::code(
+                    ec::TLC_MODULE_EVALUATING,
+                    vec!["Append(s, v)".into(), "sequence".into(), ppr(&a[0])],
+                )
             })?;
             let mut v = Vec::with_capacity(x.len() + 1);
             v.extend(x.iter().cloned());
@@ -902,7 +1015,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         Head => {
             let x = to_tuple(&a[0])?.ok_or_else(|| one_arg_err("Head", "sequence", &a[0]))?;
             if x.is_empty() {
-                return Err(EvalError::code(ec::TLC_MODULE_APPLY_EMPTY_SEQ, vec!["Head".into()]));
+                return Err(EvalError::code(
+                    ec::TLC_MODULE_APPLY_EMPTY_SEQ,
+                    vec!["Head".into()],
+                ));
             }
             x[0].clone()
         }
@@ -910,20 +1026,29 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             if let Value::Str(s) = &a[0] {
                 let u = utf16(s.as_str());
                 if u.is_empty() {
-                    return Err(EvalError::code(ec::TLC_MODULE_APPLY_EMPTY_SEQ, vec!["Tail".into()]));
+                    return Err(EvalError::code(
+                        ec::TLC_MODULE_APPLY_EMPTY_SEQ,
+                        vec!["Tail".into()],
+                    ));
                 }
                 return Ok(Value::str(&String::from_utf16_lossy(&u[1..])));
             }
             let x = to_tuple(&a[0])?.ok_or_else(|| one_arg_err("Tail", "sequence", &a[0]))?;
             if x.is_empty() {
-                return Err(EvalError::code(ec::TLC_MODULE_APPLY_EMPTY_SEQ, vec!["Tail".into()]));
+                return Err(EvalError::code(
+                    ec::TLC_MODULE_APPLY_EMPTY_SEQ,
+                    vec!["Tail".into()],
+                ));
             }
             Value::tuple(x[1..].to_vec())
         }
         SubSeq => {
             let (s, str16) = match &a[0] {
                 Value::Str(s) => (None, Some(utf16(s.as_str()))),
-                v => (Some(to_tuple(v)?.ok_or_else(|| arg_err("first", "SubSeq", "sequence", v))?), None),
+                v => (
+                    Some(to_tuple(v)?.ok_or_else(|| arg_err("first", "SubSeq", "sequence", v))?),
+                    None,
+                ),
             };
             let m = match a[1] {
                 Value::Int(i) => i,
@@ -934,7 +1059,11 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 _ => return Err(arg_err("third", "SubSeq", "natural number", &a[2])),
             };
             if m > n {
-                return Ok(if str16.is_some() { Value::str("") } else { Value::tuple(vec![]) });
+                return Ok(if str16.is_some() {
+                    Value::str("")
+                } else {
+                    Value::tuple(vec![])
+                });
             }
             let len = match &str16 {
                 Some(u) => u.len() as i64,
@@ -943,13 +1072,25 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             if m < 1 || m as i64 > len {
                 return Err(EvalError::code(
                     ec::TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN,
-                    vec!["second".into(), "SubSeq".into(), "first".into(), ppr(&a[0]), ppr(&a[1])],
+                    vec![
+                        "second".into(),
+                        "SubSeq".into(),
+                        "first".into(),
+                        ppr(&a[0]),
+                        ppr(&a[1]),
+                    ],
                 ));
             }
             if n < 1 || n as i64 > len {
                 return Err(EvalError::code(
                     ec::TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN,
-                    vec!["third".into(), "SubSeq".into(), "first".into(), ppr(&a[0]), ppr(&a[2])],
+                    vec![
+                        "third".into(),
+                        "SubSeq".into(),
+                        "first".into(),
+                        ppr(&a[0]),
+                        ppr(&a[2]),
+                    ],
                 ));
             }
             match str16 {
@@ -958,7 +1099,8 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             }
         }
         SelectSeq => {
-            let s = to_tuple(&a[0])?.ok_or_else(|| arg_err("first", "SelectSeq", "sequence", &a[0]))?;
+            let s =
+                to_tuple(&a[0])?.ok_or_else(|| arg_err("first", "SelectSeq", "sequence", &a[0]))?;
             if s.is_empty() {
                 return Ok(Value::tuple(vec![]));
             }
@@ -971,7 +1113,14 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 match f.call(std::slice::from_ref(x))? {
                     Value::Bool(true) => out.push(x.clone()),
                     Value::Bool(false) => {}
-                    _ => return Err(arg_err("second", "SelectSeq", "boolean-valued operator", &a[1])),
+                    _ => {
+                        return Err(arg_err(
+                            "second",
+                            "SelectSeq",
+                            "boolean-valued operator",
+                            &a[1],
+                        ))
+                    }
                 }
             }
             Value::tuple(out)
@@ -980,7 +1129,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         IsFiniteSet => Value::Bool(a[0].is_finite_set()?),
         Cardinality => {
             if !a[0].is_enumerable() {
-                return Err(EvalError::code(ec::TLC_MODULE_COMPUTING_CARDINALITY, vec![ppr(&a[0])]));
+                return Err(EvalError::code(
+                    ec::TLC_MODULE_COMPUTING_CARDINALITY,
+                    vec![ppr(&a[0])],
+                ));
             }
             Value::Int(a[0].set_size()? as i32)
         }
@@ -998,7 +1150,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         }
         Assert | AssertError => unreachable!(),
         JavaTime => {
-            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
             Value::Int((secs as i64 as i32) & 0x7fffffff)
         }
         TLCGet => tlc_get(&a[0])?,
@@ -1025,7 +1180,8 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             make_fcn_ordered(d, v)?
         }
         Permutations => {
-            let s = to_set_enum(&a[0])?.ok_or_else(|| wrong_value("Permutations", "a finite set", &a[0]))?;
+            let s = to_set_enum(&a[0])?
+                .ok_or_else(|| wrong_value("Permutations", "a finite set", &a[0]))?;
             let n = s.len();
             if n == 0 {
                 return Ok(Value::set_sorted(vec![Value::tuple(vec![])]));
@@ -1033,12 +1189,16 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             let mut out = vec![];
             let mut idx: Vec<usize> = (0..n).collect();
             permute(&mut idx, 0, &mut |p| {
-                out.push(make_fcn_sorted_domain(s.clone(), p.iter().map(|&i| s[i].clone()).collect()));
+                out.push(make_fcn_sorted_domain(
+                    s.clone(),
+                    p.iter().map(|&i| s[i].clone()).collect(),
+                ));
             });
             Value::set_from(out)?
         }
         SortSeq => {
-            let s = to_tuple(&a[0])?.ok_or_else(|| arg_err("first", "SortSeq", "natural number", &a[0]))?;
+            let s = to_tuple(&a[0])?
+                .ok_or_else(|| arg_err("first", "SortSeq", "natural number", &a[0]))?;
             let f = match &a[1] {
                 Value::Op(o) => o.clone(),
                 v => return Err(arg_err("second", "SortSeq", "operator", v)),
@@ -1113,9 +1273,12 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         TLCGetOrDefault => match &a[0] {
             Value::Int(i) if *i >= 0 => get_register(*i).unwrap_or_else(|| a[1].clone()),
             Value::Int(_) => a[1].clone(),
-            Value::Str(s) if s.as_str().starts_with("s:") => {
-                named_registers().lock().unwrap().get(s.as_str()).cloned().unwrap_or_else(|| a[1].clone())
-            }
+            Value::Str(s) if s.as_str().starts_with("s:") => named_registers()
+                .lock()
+                .unwrap()
+                .get(s.as_str())
+                .cloned()
+                .unwrap_or_else(|| a[1].clone()),
             _ => a[1].clone(),
         },
         // ------------------------------------------------------------------ Bags
@@ -1125,8 +1288,9 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             None => false,
         }),
         BagCardinality => {
-            let (_, v) = to_fcn(&a[0])?
-                .ok_or_else(|| wrong_value("BagCardinality", "a function with a finite domain", &a[0]))?;
+            let (_, v) = to_fcn(&a[0])?.ok_or_else(|| {
+                wrong_value("BagCardinality", "a function with a finite domain", &a[0])
+            })?;
             let mut n: i32 = 0;
             for x in v {
                 match x {
@@ -1141,7 +1305,11 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             for (k, x) in d.iter().zip(v.iter()) {
                 if a[0].equals(k)? {
                     return match x {
-                        Value::Int(c) => Ok(if b == BagIn { Value::Bool(*c > 0) } else { x.clone() }),
+                        Value::Int(c) => Ok(if b == BagIn {
+                            Value::Bool(*c > 0)
+                        } else {
+                            x.clone()
+                        }),
                         _ => Err(arg_err("second", b.name(), "bag", &a[1])),
                     };
                 }
@@ -1206,7 +1374,8 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             make_fcn(d, v)?
         }
         BagUnion => {
-            let s = to_set_enum(&a[0])?.ok_or_else(|| wrong_value("BagUnion", "a finite enumerable set", &a[0]))?;
+            let s = to_set_enum(&a[0])?
+                .ok_or_else(|| wrong_value("BagUnion", "a finite enumerable set", &a[0]))?;
             if s.is_empty() {
                 return Ok(Value::tuple(vec![]));
             }
@@ -1235,10 +1404,12 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             make_fcn(d, v)?
         }
         SqSubseteq => {
-            let (d1, v1) = to_fcn(&a[0])?
-                .ok_or_else(|| wrong_value("\\sqsubseteq", "a function with a finite domain", &a[0]))?;
-            let (d2, v2) = to_fcn(&a[1])?
-                .ok_or_else(|| wrong_value("\\sqsubseteq", "a function with a finite domain", &a[1]))?;
+            let (d1, v1) = to_fcn(&a[0])?.ok_or_else(|| {
+                wrong_value("\\sqsubseteq", "a function with a finite domain", &a[0])
+            })?;
+            let (d2, v2) = to_fcn(&a[1])?.ok_or_else(|| {
+                wrong_value("\\sqsubseteq", "a function with a finite domain", &a[1])
+            })?;
             for (k, x) in d1.iter().zip(v1.iter()) {
                 let mut n = cast_int(x)?;
                 for (k2, x2) in d2.iter().zip(v2.iter()) {
@@ -1258,8 +1429,9 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 Value::Op(o) => o.clone(),
                 v => return Err(arg_err_an("first", "BagOfAll", "operator", v)),
             };
-            let (d, v) =
-                to_fcn(&a[1])?.ok_or_else(|| arg_err("second", "BagOfAll", "function with a finite domain", &a[1]))?;
+            let (d, v) = to_fcn(&a[1])?.ok_or_else(|| {
+                arg_err("second", "BagOfAll", "function with a finite domain", &a[1])
+            })?;
             let mut dd: Vec<Value> = vec![];
             let mut vv: Vec<Value> = vec![];
             for (k, x) in d.iter().zip(v.iter()) {
@@ -1280,11 +1452,13 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             make_fcn(dd, vv)?
         }
         BagToSet => {
-            to_fcn(&a[0])?.ok_or_else(|| wrong_value("BagToSet", "a function with a finite domain", &a[0]))?;
+            to_fcn(&a[0])?
+                .ok_or_else(|| wrong_value("BagToSet", "a function with a finite domain", &a[0]))?;
             a[0].domain()?
         }
         SetToBag => {
-            let s = to_set_enum(&a[0])?.ok_or_else(|| wrong_value("BagToSet", "a function with a finite domain", &a[0]))?;
+            let s = to_set_enum(&a[0])?
+                .ok_or_else(|| wrong_value("BagToSet", "a function with a finite domain", &a[0]))?;
             let ones = vec![Value::Int(1); s.len()];
             make_fcn_sorted_domain(s, ones)
         }
@@ -1293,7 +1467,14 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         RandomSubset => {
             let k = match a[0] {
                 Value::Int(k) => k,
-                _ => return Err(arg_err("first", "RandomSubset", "nonnegative integer", &a[0])),
+                _ => {
+                    return Err(arg_err(
+                        "first",
+                        "RandomSubset",
+                        "nonnegative integer",
+                        &a[0],
+                    ))
+                }
             };
             if !a[1].is_enumerable() || !a[1].is_finite_set()? {
                 return Err(arg_err("second", "RandomSubset", "a finite set", &a[1]));
@@ -1305,7 +1486,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             match &a[1] {
                 Value::Interval(lo, _) => {
                     let n = a[1].set_size()? as i32;
-                    let v = random_indices(k, n).into_iter().map(|i| Value::Int(lo + i)).collect();
+                    let v = random_indices(k, n)
+                        .into_iter()
+                        .map(|i| Value::Int(lo + i))
+                        .collect();
                     Value::set_from(v)?
                 }
                 s => {
@@ -1334,7 +1518,11 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             Value::Lazy(Arc::new(LazySet::KSubset(k, a[1].clone())))
         }
         RandomSetOfSubsets | RandomSubsetSet => {
-            let op = if b == RandomSetOfSubsets { "RandomSetOfSubsets" } else { "RandomSubsetSetProbability" };
+            let op = if b == RandomSetOfSubsets {
+                "RandomSetOfSubsets"
+            } else {
+                "RandomSubsetSetProbability"
+            };
             let picks = match a[0] {
                 Value::Int(k) if k >= 0 => k,
                 _ => return Err(arg_err("first", op, "nonnegative integer", &a[0])),
@@ -1348,11 +1536,23 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 };
             } else {
                 let Value::Str(s) = &a[1] else {
-                    return Err(arg_err("second", op, "string literal representing a probability", &a[1]));
+                    return Err(arg_err(
+                        "second",
+                        op,
+                        "string literal representing a probability",
+                        &a[1],
+                    ));
                 };
                 prob = match s.as_str().trim().parse::<f64>() {
                     Ok(p) if (0.0..=1.0).contains(&p) => p,
-                    _ => return Err(arg_err("second", op, "string literal does not represent a parsable probability", &a[1])),
+                    _ => {
+                        return Err(arg_err(
+                            "second",
+                            op,
+                            "string literal does not represent a parsable probability",
+                            &a[1],
+                        ))
+                    }
                 };
             }
             if !a[2].is_enumerable() || !a[2].is_finite_set()? {
@@ -1366,14 +1566,22 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                     vec![
                         "first".into(),
                         op.into(),
-                        format!("nonnegative integer that is smaller than the subset's size of 2^{}", size),
+                        format!(
+                            "nonnegative integer that is smaller than the subset's size of 2^{}",
+                            size
+                        ),
                         picks.to_string(),
                     ],
                 ));
             }
             if b == RandomSetOfSubsets {
                 if size < n {
-                    return Err(arg_err("second", op, "nonnegative integer in range 0..Cardinality(S)", &a[1]));
+                    return Err(arg_err(
+                        "second",
+                        op,
+                        "nonnegative integer in range 0..Cardinality(S)",
+                        &a[1],
+                    ));
                 }
                 prob = n as f64 / size as f64;
             }
@@ -1401,7 +1609,8 @@ fn random_element(v: &Value) -> VResult<Value> {
     if let Value::Lazy(l) = v {
         match &**l {
             LazySet::SetOfFcns(d, r) => {
-                let dom = to_set_enum(d)?.ok_or_else(|| wrong_value("RandomElement", "a finite set", v))?;
+                let dom = to_set_enum(d)?
+                    .ok_or_else(|| wrong_value("RandomElement", "a finite set", v))?;
                 let mut vals = Vec::with_capacity(dom.len());
                 for _ in 0..dom.len() {
                     vals.push(random_element(r)?);
@@ -1409,7 +1618,8 @@ fn random_element(v: &Value) -> VResult<Value> {
                 return Ok(make_fcn_sorted_domain(dom, vals));
             }
             LazySet::SetOfRcds(names, sets) => {
-                let mut pairs: Vec<(IStr, &Value)> = names.iter().cloned().zip(sets.iter()).collect();
+                let mut pairs: Vec<(IStr, &Value)> =
+                    names.iter().cloned().zip(sets.iter()).collect();
                 pairs.sort_by_key(|a| a.0);
                 let mut fields = vec![];
                 for (n, s) in pairs {
@@ -1428,7 +1638,11 @@ fn random_element(v: &Value) -> VResult<Value> {
         }
     }
     if let Value::Interval(lo, hi) = v {
-        let sz = if hi < lo { 0 } else { (*hi as i64 - *lo as i64 + 1) as i32 };
+        let sz = if hi < lo {
+            0
+        } else {
+            (*hi as i64 - *lo as i64 + 1) as i32
+        };
         let idx = with_rng(|r| (r.next_double() * sz as f64).floor() as i32);
         if idx >= 0 && idx < sz {
             return Ok(Value::Int(lo + idx));
@@ -1440,9 +1654,13 @@ fn random_element(v: &Value) -> VResult<Value> {
     }
     let s = to_set_enum(v)?.ok_or_else(|| wrong_value("RandomElement", "a finite set", v))?;
     let idx = with_rng(|r| (r.next_double() * s.len() as f64).floor() as usize);
-    s.get(idx)
-        .cloned()
-        .ok_or_else(|| gen_err(format!("Index {} out of bounds for length {}", idx, s.len())))
+    s.get(idx).cloned().ok_or_else(|| {
+        gen_err(format!(
+            "Index {} out of bounds for length {}",
+            idx,
+            s.len()
+        ))
+    })
 }
 
 fn permute(idx: &mut Vec<usize>, k: usize, f: &mut dyn FnMut(&[usize])) {
@@ -1479,7 +1697,10 @@ fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
             } else if s == "pause" {
                 return Ok(TRUE);
             } else if s.starts_with("s:") {
-                named_registers().lock().unwrap().insert(s.to_string(), v.clone());
+                named_registers()
+                    .lock()
+                    .unwrap()
+                    .insert(s.to_string(), v.clone());
                 return Ok(TRUE);
             } else if let Some(p) = s.strip_prefix("-D") {
                 std::env::set_var(p, v.to_string());
@@ -1512,11 +1733,19 @@ fn tlc_get(k: &Value) -> VResult<Value> {
     use std::sync::atomic::Ordering::Relaxed;
     let undefined = |s: String| EvalError::code(ec::TLC_MODULE_TLCGET_UNDEFINED, vec![s]);
     let to_int = |n: i64| -> VResult<Value> {
-        i32::try_from(n).map(Value::Int).map_err(|_| overflow(n.to_string()))
+        i32::try_from(n)
+            .map(Value::Int)
+            .map_err(|_| overflow(n.to_string()))
     };
     match k {
         Value::Int(i) if *i >= 0 => get_register(*i).ok_or_else(|| undefined(i.to_string())),
-        Value::Str(s) if !r.checker.load(Relaxed) && matches!(s.as_str(), "diameter" | "distinct" | "generated" | "queue" | "config") => {
+        Value::Str(s)
+            if !r.checker.load(Relaxed)
+                && matches!(
+                    s.as_str(),
+                    "diameter" | "distinct" | "generated" | "queue" | "config"
+                ) =>
+        {
             Err(undefined(s.to_string()))
         }
         Value::Str(s) => match s.as_str() {
@@ -1526,8 +1755,18 @@ fn tlc_get(k: &Value) -> VResult<Value> {
             "generated" => to_int(r.generated.load(Relaxed)),
             "queue" => to_int(r.queue.load(Relaxed)),
             "duration" => to_int(r.start.elapsed().as_secs() as i64),
-            "config" => r.config.lock().unwrap().clone().ok_or_else(|| undefined("config".into())),
-            "spec" => r.spec_info.lock().unwrap().clone().ok_or_else(|| undefined("spec".into())),
+            "config" => r
+                .config
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| undefined("config".into())),
+            "spec" => r
+                .spec_info
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| undefined("spec".into())),
             "all:named" => all_named_registers(),
             "all" => {
                 // [i \in I |-> [w \in 1..workers |-> TLCGet(i)]] (one worker).
@@ -1546,10 +1785,15 @@ fn tlc_get(k: &Value) -> VResult<Value> {
                     crate::value::make_fcn(dom, vals)
                 }
             }
-            x if x.starts_with("s:") => {
-                named_registers().lock().unwrap().get(x).cloned().ok_or_else(|| undefined(x.to_string()))
-            }
-            x if x.starts_with("-D") => Ok(Value::str(&std::env::var(&x[2..]).unwrap_or_else(|_| x.to_string()))),
+            x if x.starts_with("s:") => named_registers()
+                .lock()
+                .unwrap()
+                .get(x)
+                .cloned()
+                .ok_or_else(|| undefined(x.to_string())),
+            x if x.starts_with("-D") => Ok(Value::str(
+                &std::env::var(&x[2..]).unwrap_or_else(|_| x.to_string()),
+            )),
             x => Err(undefined(x.to_string())),
         },
         _ => Err(one_arg_err("TLCGet", "nonnegative integer", k)),

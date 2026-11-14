@@ -19,7 +19,9 @@ pub use tlc::ec;
 use tlc::mp::{self, Recorder};
 
 pub fn base_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("test-model")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("test-model")
 }
 
 /// TLC uses process-global state (registers, message switches); serialize runs.
@@ -174,17 +176,33 @@ const CHECKPOINT: &[(&str, &str)] = &[("checkpoint_on_violation_test", "35791")]
 
 /// Name of the running test (libtest names the test thread after the test).
 fn test_name() -> String {
-    std::thread::current().name().unwrap_or("").rsplit("::").next().unwrap_or("").to_string()
+    std::thread::current()
+        .name()
+        .unwrap_or("")
+        .rsplit("::")
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 fn timeout() -> Duration {
-    let secs = std::env::var("TLC_TEST_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(120u64);
+    let secs = std::env::var("TLC_TEST_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120u64);
     Duration::from_secs(secs)
 }
 
 impl Setup {
     pub fn new(spec: &str) -> Self {
-        Setup { spec: spec.into(), path: String::new(), extra: vec![], check_deadlock: false, workers: 1, fp0: true }
+        Setup {
+            spec: spec.into(),
+            path: String::new(),
+            extra: vec![],
+            check_deadlock: false,
+            workers: 1,
+            fp0: true,
+        }
     }
     pub fn path(mut self, p: &str) -> Self {
         self.path = p.into();
@@ -213,7 +231,9 @@ impl Setup {
         // The Java test classpath includes lib/CommunityModules.jar.
         static LIB: std::sync::Once = std::sync::Once::new();
         LIB.call_once(|| {
-            let cm = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("community-modules");
+            let cm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("community-modules");
             std::env::set_var("TLA_LIBRARY", cm);
         });
         let dir = base_path().join(self.path.trim_start_matches('/'));
@@ -228,10 +248,18 @@ impl Setup {
         let name = test_name();
         let extended = self.workers == 1 && !NO_DEBUGGER.contains(&name.as_str());
         if extended {
-            args.extend(["-debugger", "nosuspend,nohalt"].iter().map(|s| s.to_string()));
+            args.extend(
+                ["-debugger", "nosuspend,nohalt"]
+                    .iter()
+                    .map(|s| s.to_string()),
+            );
         }
         args.extend(["-workers".to_string(), self.workers.to_string()]);
-        let chk = CHECKPOINT.iter().find(|(n, _)| *n == name).map(|x| x.1).unwrap_or("0");
+        let chk = CHECKPOINT
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|x| x.1)
+            .unwrap_or("0");
         args.extend(["-checkpoint".to_string(), chk.to_string()]);
         args.extend(self.extra.iter().cloned());
         args.push(dir.join(&self.spec).to_string_lossy().to_string());
@@ -245,7 +273,9 @@ impl Setup {
             .spawn(move || {
                 mp::set_thread_recorder(rec2.clone());
                 mp::begin_capture();
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tlc::driver::main_with_args(&args)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tlc::driver::main_with_args(&args)
+                }));
                 let output = mp::end_capture();
                 mp::unsubscribe_thread_recorder(&rec2);
                 let _ = tx.send((r, output));
@@ -254,7 +284,12 @@ impl Setup {
         match rx.recv_timeout(timeout()) {
             Ok((Ok(code), output)) => {
                 let _ = handle.join();
-                ModelCheckerTestCase { recorder, exit_status: code, output, extended }
+                ModelCheckerTestCase {
+                    recorder,
+                    exit_status: code,
+                    output,
+                    extended,
+                }
             }
             Ok((Err(p), output)) => {
                 let msg = p
@@ -289,17 +324,36 @@ impl ModelCheckerTestCase {
     }
     /// Diagnostic context appended to every failed check.
     pub fn summary(&self) -> String {
-        format!("exit status: {}\n--- output (tail) ---\n{}\n---", self.exit_status, tail(&self.output, 40))
+        format!(
+            "exit status: {}\n--- output (tail) ---\n{}\n---",
+            self.exit_status,
+            tail(&self.output, 40)
+        )
     }
     /// `ModelCheckerTestCase.assertExitStatus()` (Java: run in `tearDown`).
     pub fn assert_exit(&self, expected: i32) {
-        assert_eq!(self.exit_status, expected, "unexpected exit status; {}", self.summary());
+        assert_eq!(
+            self.exit_status,
+            expected,
+            "unexpected exit status; {}",
+            self.summary()
+        );
     }
     pub fn assert_recorded(&self, code: i32) {
-        assert!(self.recorded(code), "expected EC {} to be recorded; {}", code, self.summary());
+        assert!(
+            self.recorded(code),
+            "expected EC {} to be recorded; {}",
+            code,
+            self.summary()
+        );
     }
     pub fn assert_not_recorded(&self, code: i32) {
-        assert!(!self.recorded(code), "expected EC {} NOT to be recorded; {}", code, self.summary());
+        assert!(
+            !self.recorded(code),
+            "expected EC {} NOT to be recorded; {}",
+            code,
+            self.summary()
+        );
     }
     pub fn assert_stats(&self, generated: &str, distinct: &str, left: &str) {
         assert!(
@@ -326,53 +380,102 @@ impl ModelCheckerTestCase {
     #[track_caller]
     pub fn check_eq<A: PartialEq<B> + Debug, B: Debug>(&self, expected: A, actual: B, java: &str) {
         if expected != actual {
-            panic!("assertion failed: {}\n  expected: {:?}\n  actual:   {:?}\n{}", java, expected, actual, self.summary());
+            panic!(
+                "assertion failed: {}\n  expected: {:?}\n  actual:   {:?}\n{}",
+                java,
+                expected,
+                actual,
+                self.summary()
+            );
         }
     }
     /// `assertNotEquals(unexpected, actual)`
     #[track_caller]
-    pub fn check_ne<A: PartialEq<B> + Debug, B: Debug>(&self, unexpected: A, actual: B, java: &str) {
+    pub fn check_ne<A: PartialEq<B> + Debug, B: Debug>(
+        &self,
+        unexpected: A,
+        actual: B,
+        java: &str,
+    ) {
         if unexpected == actual {
-            panic!("assertion failed: {}\n  both: {:?}\n{}", java, actual, self.summary());
+            panic!(
+                "assertion failed: {}\n  both: {:?}\n{}",
+                java,
+                actual,
+                self.summary()
+            );
         }
     }
 
     /// `CommonTestCase.assertTraceWith`. A `TLC_STATE_PRINT2` record is
     /// `[ordinal, action info, state]` (Java: `[TLCStateInfo, ordinal]`).
     #[track_caller]
-    pub fn assert_trace_with(&self, actual: &[Vec<String>], expected: &[String], actions: Option<&[String]>) {
+    pub fn assert_trace_with(
+        &self,
+        actual: &[Vec<String>],
+        expected: &[String],
+        actions: Option<&[String]>,
+    ) {
         let s = |v: &[Vec<String>]| {
-            v.iter().map(|r| r.join(" | ")).collect::<Vec<_>>().join("\n")
+            v.iter()
+                .map(|r| r.join(" | "))
+                .collect::<Vec<_>>()
+                .join("\n")
         };
-        self.check_eq(expected.len(), actual.len(), &format!("trace length; actual trace:\n{}", s(actual)));
+        self.check_eq(
+            expected.len(),
+            actual.len(),
+            &format!("trace length; actual trace:\n{}", s(actual)),
+        );
         for (i, exp) in expected.iter().enumerate() {
             let rec = &actual[i];
             let info = rec.get(1).map(|s| s.as_str()).unwrap_or("");
             let state = rec.get(2).map(|s| s.trim()).unwrap_or("");
             match actions {
-                Some(acts) => self.check_eq(acts[i].as_str(), info, &format!("action of state {}", i + 1)),
+                Some(acts) => self.check_eq(
+                    acts[i].as_str(),
+                    info,
+                    &format!("action of state {}", i + 1),
+                ),
                 None => {
                     if i == 0 && !self.extended {
                         self.check_eq("<Initial predicate>", info, "info of initial state");
                     } else {
-                        self.check(info != "<Initial predicate>", &format!("state {} must be reached by an action", i + 1));
-                        self.check(!info.starts_with("<Action"), &format!("state {} action info starts with <Action", i + 1));
+                        self.check(
+                            info != "<Initial predicate>",
+                            &format!("state {} must be reached by an action", i + 1),
+                        );
+                        self.check(
+                            !info.starts_with("<Action"),
+                            &format!("state {} action info starts with <Action", i + 1),
+                        );
                     }
                 }
             }
             self.check_eq(exp.as_str(), state, &format!("state {}", i + 1));
-            self.check_eq((i + 1).to_string(), rec.first().cloned().unwrap_or_default(), "state ordinal");
+            self.check_eq(
+                (i + 1).to_string(),
+                rec.first().cloned().unwrap_or_default(),
+                "state ordinal",
+            );
         }
     }
 
     /// `CommonTestCase.assertBackToState(..)`
     #[track_caller]
     pub fn assert_back_to_state(&self, state_num: Option<i64>, action: Option<&str>) {
-        self.check(self.recorded(ec::TLC_BACK_TO_STATE), "recorder.recorded(EC.TLC_BACK_TO_STATE)");
+        self.check(
+            self.recorded(ec::TLC_BACK_TO_STATE),
+            "recorder.recorded(EC.TLC_BACK_TO_STATE)",
+        );
         let loops = self.recorder.get_records(ec::TLC_BACK_TO_STATE);
         self.check(!loops.is_empty(), "loop.size() > 0");
         if let Some(n) = state_num {
-            self.check_eq(n.to_string(), loops[0].first().cloned().unwrap_or_default(), "back to state number");
+            self.check_eq(
+                n.to_string(),
+                loops[0].first().cloned().unwrap_or_default(),
+                "back to state number",
+            );
         }
         if let Some(a) = action {
             self.check(loops[0].len() > 1, "back to state record has an action");
@@ -383,27 +486,43 @@ impl ModelCheckerTestCase {
     /// `CommonTestCase.assertStuttering(int)`
     #[track_caller]
     pub fn assert_stuttering(&self, state_num: i64) {
-        self.check(self.recorded(ec::TLC_STATE_PRINT3), "recorder.recorded(EC.TLC_STATE_PRINT3)");
+        self.check(
+            self.recorded(ec::TLC_STATE_PRINT3),
+            "recorder.recorded(EC.TLC_STATE_PRINT3)",
+        );
         let st = self.recorder.get_records(ec::TLC_STATE_PRINT3);
         self.check(!st.is_empty(), "stutter.size() > 0");
-        self.check_eq(state_num.to_string(), st[0].first().cloned().unwrap_or_default(), "stuttering state number");
+        self.check_eq(
+            state_num.to_string(),
+            st[0].first().cloned().unwrap_or_default(),
+            "stuttering state number",
+        );
     }
 
     /// `TestPrintStream.assertSubstring` (approximated on the whole captured
     /// output instead of per `println`).
     #[track_caller]
     pub fn assert_substring(&self, s: &str) {
-        self.check(self.output.contains(s), &format!("Substring `{}' not found", s));
+        self.check(
+            self.output.contains(s),
+            &format!("Substring `{}' not found", s),
+        );
     }
     #[track_caller]
     pub fn assert_no_substring(&self, s: &str) {
-        self.check(!self.output.contains(s), &format!("Substring `{}' was found", s));
+        self.check(
+            !self.output.contains(s),
+            &format!("Substring `{}' was found", s),
+        );
     }
 
     /// `CommonTestCase.assertNoTESpec()`
     #[track_caller]
     pub fn assert_no_te_spec(&self) {
-        self.check(!self.recorded(ec::TLC_TE_SPEC_GENERATION_COMPLETE), "A TE spec was generated, but it shouldn't");
+        self.check(
+            !self.recorded(ec::TLC_TE_SPEC_GENERATION_COMPLETE),
+            "A TE spec was generated, but it shouldn't",
+        );
     }
 
     // ---- not (yet) portable assertions: deliberate no-ops ---------------------

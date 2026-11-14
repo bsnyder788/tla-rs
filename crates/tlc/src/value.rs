@@ -44,19 +44,34 @@ pub struct EvalError {
 impl EvalError {
     /// `Assert.fail(msg)`.
     pub fn new(msg: impl Into<String>) -> Self {
-        EvalError { msg: msg.into(), code: None, params: vec![], eval_exception: false }
+        EvalError {
+            msg: msg.into(),
+            code: None,
+            params: vec![],
+            eval_exception: false,
+        }
     }
     /// `new EvalException(code, params)`.
     pub fn code(code: i32, params: Vec<String>) -> Self {
         // Java's EvalException/TLCRuntimeException constructors call
         // MP.getMessage(code, params), which records the message.
         crate::mp::record(code, &params);
-        EvalError { msg: String::new(), code: Some(code), params, eval_exception: true }
+        EvalError {
+            msg: String::new(),
+            code: Some(code),
+            params,
+            eval_exception: true,
+        }
     }
     /// `Assert.fail(code, params)` (a `TLCRuntimeException` carrying an EC code).
     pub fn assert_code(code: i32, params: Vec<String>) -> Self {
         crate::mp::record(code, &params);
-        EvalError { msg: String::new(), code: Some(code), params, eval_exception: false }
+        EvalError {
+            msg: String::new(),
+            code: Some(code),
+            params,
+            eval_exception: false,
+        }
     }
 }
 
@@ -90,7 +105,11 @@ impl Record {
             idx.sort_by(|&a, &b| names[a as usize].cmp(&names[b as usize]));
             Some(Arc::from(idx))
         };
-        Record { names, values, order }
+        Record {
+            names,
+            values,
+            order,
+        }
     }
     /// Index of the i-th field in intern order.
     #[inline]
@@ -115,16 +134,29 @@ impl Record {
         if self.is_normalized() {
             return std::borrow::Cow::Borrowed(self);
         }
-        let mut f: Vec<(IStr, Value)> = self.names.iter().cloned().zip(self.values.iter().cloned()).collect();
+        let mut f: Vec<(IStr, Value)> = self
+            .names
+            .iter()
+            .cloned()
+            .zip(self.values.iter().cloned())
+            .collect();
         f.sort_by_key(|a| a.0);
         let (names, values) = f.into_iter().unzip();
-        std::borrow::Cow::Owned(Record { names, values, order: None })
+        std::borrow::Cow::Owned(Record {
+            names,
+            values,
+            order: None,
+        })
     }
 }
 
 impl Clone for Record {
     fn clone(&self) -> Self {
-        Record { names: self.names.clone(), values: self.values.clone(), order: self.order.clone() }
+        Record {
+            names: self.names.clone(),
+            values: self.values.clone(),
+            order: self.order.clone(),
+        }
     }
 }
 
@@ -229,7 +261,10 @@ impl Value {
     pub fn model(name: &str) -> Value {
         let b = name.as_bytes();
         let typ = if b.len() > 2 && b[1] == b'_' { b[0] } else { 0 };
-        Value::Model(Arc::new(ModelValue { name: intern(name), typ }))
+        Value::Model(Arc::new(ModelValue {
+            name: intern(name),
+            typ,
+        }))
     }
 
     pub fn empty_set() -> Value {
@@ -308,7 +343,10 @@ impl Value {
     }
 
     pub fn is_fcn_like(&self) -> bool {
-        matches!(self, Value::Tuple(_) | Value::Record(_) | Value::Fcn(_) | Value::FcnLambda(_))
+        matches!(
+            self,
+            Value::Tuple(_) | Value::Record(_) | Value::Fcn(_) | Value::FcnLambda(_)
+        )
     }
 
     // ------------------------------------------------------------ sets
@@ -334,10 +372,18 @@ impl Value {
                 lazy_cache_put(l, &v);
                 Ok(v)
             }
-            Value::Model(_) | Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Tuple(_)
-            | Value::Record(_) | Value::Fcn(_) | Value::FcnLambda(_) | Value::Op(_) => {
-                Err(EvalError::new(format!("Attempted to enumerate a non-set value:\n{}", ppr(self))))
-            }
+            Value::Model(_)
+            | Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Tuple(_)
+            | Value::Record(_)
+            | Value::Fcn(_)
+            | Value::FcnLambda(_)
+            | Value::Op(_) => Err(EvalError::new(format!(
+                "Attempted to enumerate a non-set value:\n{}",
+                ppr(self)
+            ))),
         }
     }
 
@@ -404,12 +450,15 @@ impl Value {
                     }
                     Ok(n as usize)
                 }
-                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_) => {
-                    Err(EvalError::new(format!(
-                        "Attempted to compute the number of elements in the overridden value {}.",
-                        ppr(self)
-                    )))
-                }
+                LazySet::Nat
+                | LazySet::Int
+                | LazySet::Real
+                | LazySet::StringSet
+                | LazySet::Any
+                | LazySet::Seq(_) => Err(EvalError::new(format!(
+                    "Attempted to compute the number of elements in the overridden value {}.",
+                    ppr(self)
+                ))),
                 _ => Ok(self.to_set_vec()?.len()),
             },
             Value::Bool(_) => Err(EvalError::new(format!(
@@ -445,8 +494,15 @@ impl Value {
             Value::Set(v) => Ok(v.is_empty()),
             Value::Interval(lo, hi) => Ok(hi < lo),
             Value::Lazy(l) => match &**l {
-                LazySet::Any => Err(EvalError::new(format!("Shouldn't call isEmpty() on value {}", ppr(self)))),
-                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Seq(_) => Ok(false),
+                LazySet::Any => Err(EvalError::new(format!(
+                    "Shouldn't call isEmpty() on value {}",
+                    ppr(self)
+                ))),
+                LazySet::Nat
+                | LazySet::Int
+                | LazySet::Real
+                | LazySet::StringSet
+                | LazySet::Seq(_) => Ok(false),
                 LazySet::SetOfFcns(d, r) => Ok(!d.is_empty_set()? && r.is_empty_set()?),
                 LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
                     for s in ss {
@@ -482,7 +538,10 @@ impl Value {
                 }
                 _ => Ok(elements_lazy(l, self)?.is_empty()),
             },
-            _ => Err(EvalError::new(format!("Shouldn't call isEmpty() on value {}", ppr(self)))),
+            _ => Err(EvalError::new(format!(
+                "Shouldn't call isEmpty() on value {}",
+                ppr(self)
+            ))),
         }
     }
 
@@ -491,7 +550,9 @@ impl Value {
         match self {
             Value::Set(_) | Value::Interval(..) => Ok(true),
             Value::Lazy(l) => Ok(match &**l {
-                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any => false,
+                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any => {
+                    false
+                }
                 LazySet::Seq(r) => r.is_finite_set()? && r.is_empty_set()?,
                 LazySet::SetOfFcns(d, r) => {
                     let fd = d.is_finite_set()?;
@@ -570,11 +631,26 @@ impl Value {
                 LazySet::Unnorm(_) => true,
             }),
             Value::Fcn(_) | Value::Tuple(_) | Value::Record(_) | Value::FcnLambda(_) => Ok(true),
-            Value::Bool(_) => Err(EvalError::new(format!("Attempted to check if the boolean {} is a finite set.", ppr(self)))),
-            Value::Int(_) => Err(EvalError::new(format!("Attempted to check if the integer {} is a finite set.", ppr(self)))),
-            Value::Str(_) => Err(EvalError::new(format!("Attempted to check if the string {} is a finite set.", ppr(self)))),
-            Value::Model(_) => Err(EvalError::new(format!("Attempted to check if the model value {} is a finite set.", ppr(self)))),
-            Value::Op(_) => Err(EvalError::new(format!("Attempted to check if the operator {} is a finite set.", ppr(self)))),
+            Value::Bool(_) => Err(EvalError::new(format!(
+                "Attempted to check if the boolean {} is a finite set.",
+                ppr(self)
+            ))),
+            Value::Int(_) => Err(EvalError::new(format!(
+                "Attempted to check if the integer {} is a finite set.",
+                ppr(self)
+            ))),
+            Value::Str(_) => Err(EvalError::new(format!(
+                "Attempted to check if the string {} is a finite set.",
+                ppr(self)
+            ))),
+            Value::Model(_) => Err(EvalError::new(format!(
+                "Attempted to check if the model value {} is a finite set.",
+                ppr(self)
+            ))),
+            Value::Op(_) => Err(EvalError::new(format!(
+                "Attempted to check if the operator {} is a finite set.",
+                ppr(self)
+            ))),
         }
     }
 
@@ -584,7 +660,8 @@ impl Value {
             Value::Set(v) => {
                 // Binary search on normalized set when comparable, else linear.
                 if v.len() > 8 {
-                    if let Ok(r) = v.binary_search_by(|x| x.cmp_tlc(elem).unwrap_or(Ordering::Less)) {
+                    if let Ok(r) = v.binary_search_by(|x| x.cmp_tlc(elem).unwrap_or(Ordering::Less))
+                    {
                         let _ = r;
                         return Ok(true);
                     }
@@ -628,7 +705,9 @@ impl Value {
                 ppr(elem),
                 ppr(self)
             ))),
-            Value::Tuple(_) => Err(EvalError::new("Attempted to check set membership in a tuple value.")),
+            Value::Tuple(_) => Err(EvalError::new(
+                "Attempted to check set membership in a tuple value.",
+            )),
             Value::Record(_) => Err(EvalError::new(format!(
                 "Attempted to check if element:\n{}\nis in the record:\n{}",
                 ppr(elem),
@@ -653,7 +732,15 @@ impl Value {
     pub fn is_enumerable(&self) -> bool {
         match self {
             Value::Set(_) | Value::Interval(..) => true,
-            Value::Lazy(l) => !matches!(&**l, LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_)),
+            Value::Lazy(l) => !matches!(
+                &**l,
+                LazySet::Nat
+                    | LazySet::Int
+                    | LazySet::Real
+                    | LazySet::StringSet
+                    | LazySet::Any
+                    | LazySet::Seq(_)
+            ),
             _ => false,
         }
     }
@@ -686,9 +773,12 @@ impl Value {
             Value::FcnLambda(_) => "tlc2.value.impl.FcnLambdaValue",
             Value::Op(_) => "tlc2.value.impl.OpLambdaValue",
             Value::Lazy(l) => match &**l {
-                LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_) => {
-                    "tlc2.value.impl.UserValue"
-                }
+                LazySet::Nat
+                | LazySet::Int
+                | LazySet::Real
+                | LazySet::StringSet
+                | LazySet::Any
+                | LazySet::Seq(_) => "tlc2.value.impl.UserValue",
                 LazySet::SetOfFcns(..) => "tlc2.value.impl.SetOfFcnsValue",
                 LazySet::SetOfRcds(..) => "tlc2.value.impl.SetOfRcdsValue",
                 LazySet::SetOfTuples(..) => "tlc2.value.impl.SetOfTuplesValue",
@@ -811,12 +901,21 @@ impl Value {
     /// Convert a function-like value to explicit (domain, values) form.
     pub fn to_fcn_parts(&self) -> VResult<Option<(Vec<Value>, Vec<Value>)>> {
         Ok(match self {
-            Value::Tuple(t) => Some(((1..=t.len() as i32).map(Value::Int).collect(), (**t).clone())),
-            Value::Record(r) => Some((r.names.iter().map(|n| Value::Str(*n)).collect(), r.values.clone())),
+            Value::Tuple(t) => Some((
+                (1..=t.len() as i32).map(Value::Int).collect(),
+                (**t).clone(),
+            )),
+            Value::Record(r) => Some((
+                r.names.iter().map(|n| Value::Str(*n)).collect(),
+                r.values.clone(),
+            )),
             Value::Fcn(f) => Some(match &f.domain {
-                FcnDomain::Interval(lo, _) => {
-                    ((0..f.values.len()).map(|i| Value::Int((*lo as i64 + i as i64) as i32)).collect(), f.values.clone())
-                }
+                FcnDomain::Interval(lo, _) => (
+                    (0..f.values.len())
+                        .map(|i| Value::Int((*lo as i64 + i as i64) as i32))
+                        .collect(),
+                    f.values.clone(),
+                ),
                 FcnDomain::Values(d) => (d.clone(), f.values.clone()),
             }),
             Value::FcnLambda(f) => {
@@ -908,7 +1007,12 @@ impl Value {
                 Ok(true)
             }
             (Record(a), Record(b)) => {
-                if a.names.len() != b.names.len() || !a.iter_sorted().zip(b.iter_sorted()).all(|((x, _), (y, _))| x == y) {
+                if a.names.len() != b.names.len()
+                    || !a
+                        .iter_sorted()
+                        .zip(b.iter_sorted())
+                        .all(|((x, _), (y, _))| x == y)
+                {
                     return Ok(false);
                 }
                 for ((_, x), (_, y)) in a.iter_sorted().zip(b.iter_sorted()) {
@@ -1075,13 +1179,23 @@ impl Value {
     fn fp_acc(&self, fp64: &Fp64, fp: u64, n: &mut u64) -> VResult<u64> {
         let key = match self {
             // Low bits tag the kind: a Set and a Tuple may share one Arc<Vec>.
-            Value::Set(a) if a.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(a) as *const u8 as usize | 1),
-            Value::Tuple(a) if a.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(a) as *const u8 as usize | 2),
-            Value::Record(r) if r.values.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(r) as *const u8 as usize | 3),
-            Value::Fcn(f) if f.values.len() >= FP_CACHE_MIN => Some(Arc::as_ptr(f) as *const u8 as usize | 4),
+            Value::Set(a) if a.len() >= FP_CACHE_MIN => {
+                Some(Arc::as_ptr(a) as *const u8 as usize | 1)
+            }
+            Value::Tuple(a) if a.len() >= FP_CACHE_MIN => {
+                Some(Arc::as_ptr(a) as *const u8 as usize | 2)
+            }
+            Value::Record(r) if r.values.len() >= FP_CACHE_MIN => {
+                Some(Arc::as_ptr(r) as *const u8 as usize | 3)
+            }
+            Value::Fcn(f) if f.values.len() >= FP_CACHE_MIN => {
+                Some(Arc::as_ptr(f) as *const u8 as usize | 4)
+            }
             _ => None,
         };
-        let Some(key) = key else { return self.fp_raw(fp64, fp, n) };
+        let Some(key) = key else {
+            return self.fp_raw(fp64, fp, n);
+        };
         let poly = fp64.irred_poly;
         let slot = (key >> 4) % FP_CACHE_SIZE;
         let hit = FP_CACHE.with(|c| {
@@ -1109,7 +1223,14 @@ impl Value {
             None => fp64.shift_steps(fp, len),
         };
         let old = FP_CACHE.with(|cache| {
-            cache.borrow_mut()[slot].replace(FpCacheEntry { key, poly, keep: self.clone(), c, len, table })
+            cache.borrow_mut()[slot].replace(FpCacheEntry {
+                key,
+                poly,
+                keep: self.clone(),
+                c,
+                len,
+                table,
+            })
         });
         drop(old);
         *n += len;
@@ -1217,7 +1338,10 @@ impl Value {
             }
             Value::FcnLambda(_) => self.to_explicit_fcn()?.fp_acc(fp64, fp, n)?,
             Value::Op(o) => {
-                return Err(EvalError::new(format!("Attempted to fingerprint the operator {}", o.name())))
+                return Err(EvalError::new(format!(
+                    "Attempted to fingerprint the operator {}",
+                    o.name()
+                )))
             }
         })
     }
@@ -1309,7 +1433,10 @@ fn write_fcn(out: &mut String, f: &Fcn) {
     }
     match &f.domain {
         FcnDomain::Interval(1, _) => write_seq(out, "<<", ">>", &f.values),
-        FcnDomain::Values(d) if d.iter().all(|x| matches!(x, Value::Str(s) if is_rcd_name(s.as_str()))) => {
+        FcnDomain::Values(d)
+            if d.iter()
+                .all(|x| matches!(x, Value::Str(s) if is_rcd_name(s.as_str()))) =>
+        {
             out.push('[');
             for (i, (k, v)) in d.iter().zip(f.values.iter()).enumerate() {
                 if i > 0 {
@@ -1327,7 +1454,9 @@ fn write_fcn(out: &mut String, f: &Fcn) {
             out.push('(');
             let keys: Vec<Value> = match dom {
                 // Only as many keys as there are values (guards malformed intervals).
-                FcnDomain::Interval(lo, _) => (0..f.values.len() as i64).map(|i| Value::Int((*lo as i64 + i) as i32)).collect(),
+                FcnDomain::Interval(lo, _) => (0..f.values.len() as i64)
+                    .map(|i| Value::Int((*lo as i64 + i) as i32))
+                    .collect(),
                 FcnDomain::Values(d) => d.clone(),
             };
             for (i, (k, v)) in keys.iter().zip(f.values.iter()).enumerate() {
@@ -1593,7 +1722,11 @@ impl Value {
             }
             Value::Lazy(l) => {
                 match &**l {
-                    LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any => return Ok(()),
+                    LazySet::Nat
+                    | LazySet::Int
+                    | LazySet::Real
+                    | LazySet::StringSet
+                    | LazySet::Any => return Ok(()),
                     LazySet::Seq(s) => return s.check_to_string(),
                     LazySet::Subset(s) => {
                         if s.set_size()? >= 7 {
@@ -1672,16 +1805,44 @@ fn non_eq_err(a: &Value, b: &Value) -> EvalError {
         return e;
     }
     let msg = match a {
-        Bool(_) => format!("Attempted to compare equality of boolean {} with non-boolean:\n{}", ppr(a), ppr(b)),
-        Int(_) => format!("Attempted to check equality of integer {} with non-integer:\n{}", ppr(a), ppr(b)),
-        Str(_) => format!("Attempted to check equality of string {} with non-string:\n{}", ppr(a), ppr(b)),
-        Record(_) => format!("Attempted to check equality of record:\n{}\nwith non-record\n{}", ppr(a), ppr(b)),
+        Bool(_) => format!(
+            "Attempted to compare equality of boolean {} with non-boolean:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
+        Int(_) => format!(
+            "Attempted to check equality of integer {} with non-integer:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
+        Str(_) => format!(
+            "Attempted to check equality of string {} with non-string:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
+        Record(_) => format!(
+            "Attempted to check equality of record:\n{}\nwith non-record\n{}",
+            ppr(a),
+            ppr(b)
+        ),
         Tuple(_) | Fcn(_) | FcnLambda(_) => {
-            format!("Attempted to check equality of the function {} with the value:\n{}", ppr(a), ppr(b))
+            format!(
+                "Attempted to check equality of the function {} with the value:\n{}",
+                ppr(a),
+                ppr(b)
+            )
         }
-        Op(_) => format!("Attempted to check equality of operator {} with value:\n{}", ppr(a), ppr(b)),
+        Op(_) => format!(
+            "Attempted to check equality of operator {} with value:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
         Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
-        _ => format!("Attempted to check equality of the set {} with the value:\n{}", ppr(a), ppr(b)),
+        _ => format!(
+            "Attempted to check equality of the set {} with the value:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
     };
     EvalError::new(msg)
 }
@@ -1693,16 +1854,44 @@ fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
         return e;
     }
     let msg = match a {
-        Bool(_) => format!("Attempted to compare boolean {} with non-boolean:\n{}", ppr(a), ppr(b)),
-        Int(_) => format!("Attempted to compare integer {} with non-integer:\n{}", ppr(a), ppr(b)),
-        Str(_) => format!("Attempted to compare string {} with non-string:\n{}", ppr(a), ppr(b)),
-        Record(_) => format!("Attempted to compare record:\n{}\nwith non-record\n{}", ppr(a), ppr(b)),
+        Bool(_) => format!(
+            "Attempted to compare boolean {} with non-boolean:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
+        Int(_) => format!(
+            "Attempted to compare integer {} with non-integer:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
+        Str(_) => format!(
+            "Attempted to compare string {} with non-string:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
+        Record(_) => format!(
+            "Attempted to compare record:\n{}\nwith non-record\n{}",
+            ppr(a),
+            ppr(b)
+        ),
         Tuple(_) | Fcn(_) | FcnLambda(_) => {
-            format!("Attempted to compare the function {} with the value:\n{}", ppr(a), ppr(b))
+            format!(
+                "Attempted to compare the function {} with the value:\n{}",
+                ppr(a),
+                ppr(b)
+            )
         }
-        Op(_) => format!("Attempted to compare operator {} with value:\n{}", ppr(a), ppr(b)),
+        Op(_) => format!(
+            "Attempted to compare operator {} with value:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
         Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
-        _ => format!("Attempted to compare the set {} with the value:\n{}", ppr(a), ppr(b)),
+        _ => format!(
+            "Attempted to compare the set {} with the value:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
     };
     EvalError::new(msg)
 }
@@ -1768,7 +1957,15 @@ fn fcn_dom_mismatch(a: &Value, b: &Value) -> VResult<Option<bool>> {
 }
 
 fn is_user_set(l: &LazySet) -> bool {
-    matches!(l, LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_))
+    matches!(
+        l,
+        LazySet::Nat
+            | LazySet::Int
+            | LazySet::Real
+            | LazySet::StringSet
+            | LazySet::Any
+            | LazySet::Seq(_)
+    )
 }
 
 /// `UserValue.compareTo` failure: against another `UserValue` the module's
@@ -1776,8 +1973,13 @@ fn is_user_set(l: &LazySet) -> bool {
 fn user_cmp_err(a: &Value, l: &LazySet, b: &Value) -> EvalError {
     if matches!(b, Value::Lazy(m) if is_user_set(m)) {
         return match l {
-            LazySet::Seq(_) => EvalError::code(crate::ec::TLC_MODULE_COMPARE_VALUE, vec![ppr(a), ppr(b)]),
-            _ => EvalError::code(crate::ec::TLC_MODULE_COMPARE_VALUE, vec![user_name(l).unwrap_or("").into(), ppr(b)]),
+            LazySet::Seq(_) => {
+                EvalError::code(crate::ec::TLC_MODULE_COMPARE_VALUE, vec![ppr(a), ppr(b)])
+            }
+            _ => EvalError::code(
+                crate::ec::TLC_MODULE_COMPARE_VALUE,
+                vec![user_name(l).unwrap_or("").into(), ppr(b)],
+            ),
         };
     }
     EvalError::new(format!(
@@ -1935,7 +2137,11 @@ fn set_compare(a: &Value, b: &Value) -> VResult<Ordering> {
                 if let Some(n2) = user_name(m) {
                     // Naturals < Integers
                     let rank = |n: &str| if n == "Nat" { 0 } else { 1 };
-                    return Ok(if name == n2 { Ordering::Equal } else { rank(name).cmp(&rank(n2)) });
+                    return Ok(if name == n2 {
+                        Ordering::Equal
+                    } else {
+                        rank(name).cmp(&rank(n2))
+                    });
                 }
             }
             return Err(non_cmp_err(a, b));
@@ -1967,8 +2173,16 @@ fn set_compare(a: &Value, b: &Value) -> VResult<Ordering> {
         }
     }
     if let (Interval(a1, b1), Interval(a2, b2)) = (a, b) {
-        let s1 = if b1 < a1 { 0 } else { *b1 as i64 - *a1 as i64 + 1 };
-        let s2 = if b2 < a2 { 0 } else { *b2 as i64 - *a2 as i64 + 1 };
+        let s1 = if b1 < a1 {
+            0
+        } else {
+            *b1 as i64 - *a1 as i64 + 1
+        };
+        let s2 = if b2 < a2 {
+            0
+        } else {
+            *b2 as i64 - *a2 as i64 + 1
+        };
         if s1 != s2 {
             return Ok(s1.cmp(&s2));
         }
@@ -2010,7 +2224,10 @@ fn interval_size(lo: i32, hi: i32) -> VResult<usize> {
 }
 
 fn size_overflow(v: &Value) -> EvalError {
-    EvalError::new(format!("Overflow when computing the number of elements in:\n{}", ppr(v)))
+    EvalError::new(format!(
+        "Overflow when computing the number of elements in:\n{}",
+        ppr(v)
+    ))
 }
 
 fn pow_checked(base: usize, exp: usize, v: &Value) -> VResult<usize> {
@@ -2114,7 +2331,11 @@ pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Greater => hi = mid - 1,
                 Ordering::Equal => {
-                    return Ok(if d[mid as usize].equals(arg)? { Some(mid as usize) } else { None });
+                    return Ok(if d[mid as usize].equals(arg)? {
+                        Some(mid as usize)
+                    } else {
+                        None
+                    });
                 }
             }
         }
@@ -2194,10 +2415,16 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
             }
         }
         if ok {
-            return Ok(Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Interval(lo, lo + d.len() as i32 - 1), values: v })));
+            return Ok(Value::Fcn(Arc::new(Fcn {
+                domain: FcnDomain::Interval(lo, lo + d.len() as i32 - 1),
+                values: v,
+            })));
         }
     }
-    Ok(Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Values(d), values: v })))
+    Ok(Value::Fcn(Arc::new(Fcn {
+        domain: FcnDomain::Values(d),
+        values: v,
+    })))
 }
 
 /// A function whose domain is kept in construction order: printed as a
@@ -2205,7 +2432,11 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
 /// an unnormalized `FcnRcdValue` in its construction order), otherwise
 /// normalized like [`make_fcn`].
 pub fn make_fcn_ordered(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
-    if !domain.is_empty() && domain.iter().all(|k| matches!(k, Value::Str(s) if is_rcd_name(s.as_str()))) {
+    if !domain.is_empty()
+        && domain
+            .iter()
+            .all(|k| matches!(k, Value::Str(s) if is_rcd_name(s.as_str())))
+    {
         let fields = domain
             .into_iter()
             .zip(values)
@@ -2249,7 +2480,10 @@ impl FcnFn for UnnormFcn {
 
 /// The empty function (a FcnRcdValue with an empty domain; prints as `<<>>`).
 pub fn empty_fcn() -> Value {
-    Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Values(vec![]), values: vec![] }))
+    Value::Fcn(Arc::new(Fcn {
+        domain: FcnDomain::Values(vec![]),
+        values: vec![],
+    }))
 }
 
 /// Function over an interval domain.
@@ -2258,7 +2492,10 @@ pub fn make_interval_fcn(lo: i32, values: Vec<Value>) -> Value {
         return empty_fcn();
     }
     let hi = lo + values.len() as i32 - 1;
-    Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Interval(lo, hi), values }))
+    Value::Fcn(Arc::new(Fcn {
+        domain: FcnDomain::Interval(lo, hi),
+        values,
+    }))
 }
 
 /// Function over a normalized domain set.
@@ -2267,11 +2504,18 @@ pub fn make_fcn_sorted_domain(domain: Arc<Vec<Value>>, values: Vec<Value>) -> Va
         return empty_fcn();
     }
     if let Value::Int(lo) = domain[0] {
-        if domain.iter().enumerate().all(|(i, x)| x.as_int() == Some(lo + i as i32)) {
+        if domain
+            .iter()
+            .enumerate()
+            .all(|(i, x)| x.as_int() == Some(lo + i as i32))
+        {
             return make_interval_fcn(lo, values);
         }
     }
-    Value::Fcn(Arc::new(Fcn { domain: FcnDomain::Values((*domain).clone()), values }))
+    Value::Fcn(Arc::new(Fcn {
+        domain: FcnDomain::Values((*domain).clone()),
+        values,
+    }))
 }
 
 // ------------------------------------------------------------- lazy sets
@@ -2286,7 +2530,10 @@ fn non_enumerable_err(l: &LazySet) -> EvalError {
         LazySet::Seq(s) => format!("Seq({})", s),
         _ => "<set>".to_string(),
     };
-    EvalError::new(format!("Attempted to enumerate {} which is a non-enumerable set.", name))
+    EvalError::new(format!(
+        "Attempted to enumerate {} which is a non-enumerable set.",
+        name
+    ))
 }
 
 /// Normalized enumeration (Java `toSetEnum().normalize()`).
@@ -2314,7 +2561,11 @@ fn odometer(ss: &[Vec<Value>], mut mk: impl FnMut(Vec<Value>) -> Value) -> Vec<V
     let n = ss.len();
     let mut idx = vec![0usize; n];
     loop {
-        out.push(mk(idx.iter().enumerate().map(|(k, &i)| ss[k][i].clone()).collect()));
+        out.push(mk(idx
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| ss[k][i].clone())
+            .collect()));
         let mut k = n;
         loop {
             if k == 0 {
@@ -2338,7 +2589,12 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             normalize(&mut w)?;
             Ok(w)
         }
-        LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet | LazySet::Any | LazySet::Seq(_) => Err(non_enumerable_err(l)),
+        LazySet::Nat
+        | LazySet::Int
+        | LazySet::Real
+        | LazySet::StringSet
+        | LazySet::Any
+        | LazySet::Seq(_) => Err(non_enumerable_err(l)),
         LazySet::SetOfFcns(d, r) => {
             if whole.is_empty_set()? {
                 return Ok(vec![]);
@@ -2361,7 +2617,9 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             }
             let rng = r.elements()?;
             let ss: Vec<Vec<Value>> = vec![rng; dom.len()];
-            Ok(odometer(&ss, |vals| make_fcn_sorted_domain(dom.clone(), vals)))
+            Ok(odometer(&ss, |vals| {
+                make_fcn_sorted_domain(dom.clone(), vals)
+            }))
         }
         LazySet::SetOfRcds(names, sets) => {
             if whole.is_empty_set()? {
@@ -2382,7 +2640,9 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
                 ss.push(s.elements()?);
             }
             let ns: Vec<IStr> = pairs.iter().map(|p| p.0).collect();
-            Ok(odometer(&ss, |values| Value::Record(Arc::new(Record::new(ns.clone(), values)))))
+            Ok(odometer(&ss, |values| {
+                Value::Record(Arc::new(Record::new(ns.clone(), values)))
+            }))
         }
         LazySet::SetOfTuples(sets) => {
             if whole.is_empty_set()? {
@@ -2424,7 +2684,9 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             for k in 1..=n {
                 let mut idx: Vec<usize> = (0..k).collect();
                 loop {
-                    out.push(Value::Set(Arc::new(idx.iter().map(|&i| base[i].clone()).collect())));
+                    out.push(Value::Set(Arc::new(
+                        idx.iter().map(|&i| base[i].clone()).collect(),
+                    )));
                     let mut i = k;
                     let mut found = false;
                     while i > 0 {
@@ -2447,7 +2709,10 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
         }
         LazySet::Union(s) => {
             if !s.is_enumerable() {
-                return Err(EvalError::new(format!("Attempted to enumerate the nonenumerable set:\n{}", ppr(whole))));
+                return Err(EvalError::new(format!(
+                    "Attempted to enumerate the nonenumerable set:\n{}",
+                    ppr(whole)
+                )));
             }
             let mut out = Vec::new();
             for (i, x) in s.elements()?.into_iter().enumerate() {
@@ -2582,7 +2847,11 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
             // FcnRcdValue with an interval domain: intv.equals(domain);
             // otherwise domain.equals(DOMAIN fcn).
             let fd = elem.domain()?;
-            let same = if matches!(fd, Value::Interval(..)) { fd.equals(d)? } else { d.equals(&fd)? };
+            let same = if matches!(fd, Value::Interval(..)) {
+                fd.equals(d)?
+            } else {
+                d.equals(&fd)?
+            };
             if !same {
                 return Ok(false);
             }
@@ -2622,7 +2891,9 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
             }
             for (k, val) in d.iter().zip(vals.iter()) {
                 let Value::Str(s) = k else { return Ok(false) };
-                let Some(i) = names.iter().position(|n| n == s) else { return Ok(false) };
+                let Some(i) = names.iter().position(|n| n == s) else {
+                    return Ok(false);
+                };
                 if !sets[i].member(val)? {
                     return Ok(false);
                 }
@@ -2728,7 +2999,10 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                 if let Value::Model(m) = elem {
                     return model_member(m, whole);
                 }
-                Err(EvalError::code(crate::ec::TLC_MODULE_CHECK_MEMBER_OF, vec![ppr(elem), ppr(whole)]))
+                Err(EvalError::code(
+                    crate::ec::TLC_MODULE_CHECK_MEMBER_OF,
+                    vec![ppr(elem), ppr(whole)],
+                ))
             }
         },
         LazySet::Pred(s, p) => Ok(s.member(elem)? && p.test(elem)?),
@@ -2742,7 +3016,6 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
         }
     }
 }
-
 
 // ------------------------------------------------------------ java.util.Random
 
@@ -2758,7 +3031,9 @@ const JR_MASK: u64 = (1u64 << 48) - 1;
 
 impl JavaRandom {
     pub fn new(seed: i64) -> Self {
-        JavaRandom { seed: (seed as u64 ^ JR_MULT) & JR_MASK }
+        JavaRandom {
+            seed: (seed as u64 ^ JR_MULT) & JR_MASK,
+        }
     }
     pub fn set_seed(&mut self, seed: i64) {
         self.seed = (seed as u64 ^ JR_MULT) & JR_MASK;
@@ -2805,10 +3080,17 @@ mod tests {
     #[test]
     fn tuple_equals_fcn() {
         let t = Value::tuple(vec![Value::Int(5), Value::Int(6)]);
-        let f = make_fcn(vec![Value::Int(2), Value::Int(1)], vec![Value::Int(6), Value::Int(5)]).unwrap();
+        let f = make_fcn(
+            vec![Value::Int(2), Value::Int(1)],
+            vec![Value::Int(6), Value::Int(5)],
+        )
+        .unwrap();
         assert!(t.equals(&f).unwrap());
         let fp = Fp64::new(0);
-        assert_eq!(t.fingerprint(&fp, fp.new_fp()).unwrap(), f.fingerprint(&fp, fp.new_fp()).unwrap());
+        assert_eq!(
+            t.fingerprint(&fp, fp.new_fp()).unwrap(),
+            f.fingerprint(&fp, fp.new_fp()).unwrap()
+        );
     }
 
     #[test]
@@ -2817,7 +3099,10 @@ mod tests {
         let b = Value::set_from(vec![Value::Int(3), Value::Int(1), Value::Int(2)]).unwrap();
         assert!(a.equals(&b).unwrap());
         let fp = Fp64::new(0);
-        assert_eq!(a.fingerprint(&fp, 7).unwrap(), b.fingerprint(&fp, 7).unwrap());
+        assert_eq!(
+            a.fingerprint(&fp, 7).unwrap(),
+            b.fingerprint(&fp, 7).unwrap()
+        );
         assert_eq!(b.to_string(), "{1, 2, 3}");
     }
 
@@ -2829,14 +3114,16 @@ mod tests {
 
     #[test]
     fn set_of_fcns() {
-        let s = Value::Lazy(Arc::new(LazySet::SetOfFcns(Value::Interval(1, 2), Value::Interval(0, 1))));
+        let s = Value::Lazy(Arc::new(LazySet::SetOfFcns(
+            Value::Interval(1, 2),
+            Value::Interval(0, 1),
+        )));
         let v = s.to_set_vec().unwrap();
         assert_eq!(v.len(), 4);
         assert_eq!(v[0].to_string(), "<<0, 0>>");
         assert_eq!(v[3].to_string(), "<<1, 1>>");
     }
 }
-
 
 // ------------------------------------------------- lazy enumeration cache
 

@@ -59,7 +59,10 @@ pub fn op_location(spec: &Spec, id: OpId) -> String {
         s.col,
         s.end_line,
         s.end_col.saturating_sub(1),
-        spec.module_names.get(op.module as usize).map(|s| s.as_str()).unwrap_or("?")
+        spec.module_names
+            .get(op.module as usize)
+            .map(|s| s.as_str())
+            .unwrap_or("?")
     )
 }
 
@@ -116,32 +119,57 @@ impl<'a> Proc<'a> {
         for (name, r) in invs {
             let ir = match r {
                 NameRef::Ir(ir) => ir.clone(),
-                NameRef::Undefined => return Err(perr(ec::TLC_CONFIG_SPECIFIED_NOT_DEFINED, &["invariant", name])),
+                NameRef::Undefined => {
+                    return Err(perr(
+                        ec::TLC_CONFIG_SPECIFIED_NOT_DEFINED,
+                        &["invariant", name],
+                    ))
+                }
                 NameRef::Error(m) => return Err(perr(ec::GENERAL, &[m])),
             };
             match self.def_of(&ir) {
                 Def::Op(id, arity) => {
                     if arity != 0 {
-                        return Err(perr(ec::TLC_CONFIG_ID_REQUIRES_NO_ARG, &["invariant", name]));
+                        return Err(perr(
+                            ec::TLC_CONFIG_ID_REQUIRES_NO_ARG,
+                            &["invariant", name],
+                        ));
                     }
                     if self.lv.op_level(id, vec![]) >= 2 {
-                        return Err(perr(ec::TLC_INVARIANT_VIOLATED_LEVEL, &[&self.spec.ops[id].name]));
+                        return Err(perr(
+                            ec::TLC_INVARIANT_VIOLATED_LEVEL,
+                            &[&self.spec.ops[id].name],
+                        ));
                     }
                     // Tool.getInvariants: the Action is the definition's body.
                     let ir = self.spec.ops[id].body.clone().unwrap_or(ir);
-                    self.out.invariants.push(TemporalPred { name: name.clone(), ir, env: Env::empty() });
+                    self.out.invariants.push(TemporalPred {
+                        name: name.clone(),
+                        ir,
+                        env: Env::empty(),
+                    });
                 }
                 Def::Val(Value::Bool(true)) => {
-                    let _ = mp::print_warning(ec::TLC_INVARIANT_CONSTANT_LEVEL, &[name.clone(), "TRUE".into()]);
+                    let _ = mp::print_warning(
+                        ec::TLC_INVARIANT_CONSTANT_LEVEL,
+                        &[name.clone(), "TRUE".into()],
+                    );
                 }
                 Def::Val(v) => {
-                    return Err(perr(ec::TLC_CONFIG_ID_HAS_VALUE, &["invariant", name, &crate::value::ppr(&v)]));
+                    return Err(perr(
+                        ec::TLC_CONFIG_ID_HAS_VALUE,
+                        &["invariant", name, &crate::value::ppr(&v)],
+                    ));
                 }
                 Def::Expr(e) => {
                     if self.level(&e, &Env::empty()) >= 2 {
                         return Err(perr(ec::TLC_INVARIANT_VIOLATED_LEVEL, &[name]));
                     }
-                    self.out.invariants.push(TemporalPred { name: name.clone(), ir: e, env: Env::empty() });
+                    self.out.invariants.push(TemporalPred {
+                        name: name.clone(),
+                        ir: e,
+                        env: Env::empty(),
+                    });
                 }
             }
         }
@@ -208,12 +236,19 @@ impl<'a> Proc<'a> {
                 }
             }
             TemporalExists(..) | TemporalForall(..) => {
-                return Err(perr(ec::TLC_SPECIFICATION_FEATURES_TEMPORAL_QUANTIFIER, &[]));
+                return Err(perr(
+                    ec::TLC_SPECIFICATION_FEATURES_TEMPORAL_QUANTIFIER,
+                    &[],
+                ));
             }
             Var(i) => {
                 // A zero-arity symbol whose value is not an operator definition.
                 let name = self.spec.vars[*i].to_string();
-                let loc = self.var_locs.get(&name).cloned().unwrap_or_else(|| location(self.spec, ir));
+                let loc = self
+                    .var_locs
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| location(self.spec, ir));
                 return Err(perr(ec::TLC_CONFIG_OP_IS_EQUAL, &[&name, &loc, "spec"]));
             }
             And(items) => {
@@ -233,7 +268,10 @@ impl<'a> Proc<'a> {
                     return Ok(());
                 }
                 if self.level(arg, env) <= 1 {
-                    return Err(perr(ec::TLC_LIVE_CANNOT_HANDLE_FORMULA, &[&location(self.spec, arg)]));
+                    return Err(perr(
+                        ec::TLC_LIVE_CANNOT_HANDLE_FORMULA,
+                        &[&location(self.spec, arg)],
+                    ));
                 }
                 self.push_temporal(ir, env, stack);
                 return Ok(());
@@ -246,14 +284,21 @@ impl<'a> Proc<'a> {
         } else if level == 3 {
             self.push_temporal(ir, env, stack);
         } else {
-            return Err(perr(ec::TLC_CANT_HANDLE_CONJUNCT, &[&location(self.spec, ir)]));
+            return Err(perr(
+                ec::TLC_CANT_HANDLE_CONJUNCT,
+                &[&location(self.spec, ir)],
+            ));
         }
         Ok(())
     }
 
     fn push_temporal(&mut self, ir: &IrRef, env: &Env, stack: &[String]) {
         let is_prop = stack.iter().any(|n| self.props.contains(n));
-        self.out.temporals.push(TemporalPred { name: location(self.spec, ir), ir: ir.clone(), env: env.clone() });
+        self.out.temporals.push(TemporalPred {
+            name: location(self.spec, ir),
+            ir: ir.clone(),
+            env: env.clone(),
+        });
         self.out.temporal_is_prop.push(is_prop);
     }
 
@@ -304,7 +349,13 @@ impl<'a> Proc<'a> {
                 }
             }
             IrKind::SubstRef(_, inner) => self.collect_vars(inner, env, out, ok, depth + 1),
-            IrKind::Let(defs, b) => self.collect_vars(b, &crate::eval::push_let_nocache(env, defs), out, ok, depth + 1),
+            IrKind::Let(defs, b) => self.collect_vars(
+                b,
+                &crate::eval::push_let_nocache(env, defs),
+                out,
+                ok,
+                depth + 1,
+            ),
             IrKind::Lit(_) => *ok = false,
             _ => {}
         }
@@ -382,15 +433,27 @@ impl<'a> Proc<'a> {
             }
             Always(arg) => {
                 if let BoxAction(..) = &arg.kind {
-                    self.out.implied_actions.push(TemporalPred { name: name.into(), ir: arg.clone(), env: env.clone() });
+                    self.out.implied_actions.push(TemporalPred {
+                        name: name.into(),
+                        ir: arg.clone(),
+                        env: env.clone(),
+                    });
                 } else if self.level(arg, env) < 2 {
                     let n = match &arg.kind {
                         Call(id, a) if a.is_empty() => self.spec.ops[*id].name.clone(),
                         _ => name.to_string(),
                     };
-                    self.out.invariants.push(TemporalPred { name: n, ir: arg.clone(), env: env.clone() });
+                    self.out.invariants.push(TemporalPred {
+                        name: n,
+                        ir: arg.clone(),
+                        env: env.clone(),
+                    });
                 } else {
-                    self.out.implied_temporals.push(TemporalPred { name: cname.into(), ir: ir.clone(), env: env.clone() });
+                    self.out.implied_temporals.push(TemporalPred {
+                        name: cname.into(),
+                        ir: ir.clone(),
+                        env: env.clone(),
+                    });
                 }
                 return Ok(());
             }
@@ -398,9 +461,17 @@ impl<'a> Proc<'a> {
         }
         let level = self.level(ir, env);
         if level <= 1 {
-            self.out.implied_inits.push(TemporalPred { name: name.into(), ir: ir.clone(), env: env.clone() });
+            self.out.implied_inits.push(TemporalPred {
+                name: name.into(),
+                ir: ir.clone(),
+                env: env.clone(),
+            });
         } else if level == 3 {
-            self.out.implied_temporals.push(TemporalPred { name: cname.into(), ir: ir.clone(), env: env.clone() });
+            self.out.implied_temporals.push(TemporalPred {
+                name: cname.into(),
+                ir: ir.clone(),
+                env: env.clone(),
+            });
         } else {
             let loc = location(self.spec, ir);
             let code = match &ir.kind {
@@ -413,7 +484,6 @@ impl<'a> Proc<'a> {
         Ok(())
     }
 }
-
 
 /// Bind operator arguments lazily (all non-literal arguments become thunks,
 /// including operator arguments so that they can be expanded later).
@@ -458,7 +528,12 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
             Some((d.body.clone(), e))
         }
         Slot::Thunk(t) => {
-            if args.is_empty() && !matches!(t.ir.kind, IrKind::OpRef(_) | IrKind::Lambda(..) | IrKind::LocalOpRef(_)) {
+            if args.is_empty()
+                && !matches!(
+                    t.ir.kind,
+                    IrKind::OpRef(_) | IrKind::Lambda(..) | IrKind::LocalOpRef(_)
+                )
+            {
                 return Some((t.ir.clone(), t.env.clone()));
             }
             match &t.ir.kind {
@@ -499,7 +574,13 @@ fn resolve(r: &NameRef, what: &str, name: &str) -> Result<IrRef, PErr> {
 /// invariants and properties).
 pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr> {
     let props: Vec<String> = names.properties.iter().map(|(n, _)| n.clone()).collect();
-    let mut p = Proc { spec, var_locs: &names.var_locs, lv: Leveler::new(spec), props, out: Processed::default() };
+    let mut p = Proc {
+        spec,
+        var_locs: &names.var_locs,
+        lv: Leveler::new(spec),
+        props,
+        out: Processed::default(),
+    };
     p.invariants(&names.invariants)?;
 
     let mut spec_def: Option<OpId> = None;
@@ -521,7 +602,10 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
                 }
             }
             Def::Val(v) => {
-                return Err(perr(ec::TLC_CONFIG_ID_HAS_VALUE, &["value", sname, &crate::value::ppr(&v)]));
+                return Err(perr(
+                    ec::TLC_CONFIG_ID_HAS_VALUE,
+                    &["value", sname, &crate::value::ppr(&v)],
+                ));
             }
             Def::Expr(e) => {
                 let mut stack = vec![];
@@ -533,9 +617,17 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
             let ir = resolve(r, "initial predicate", n)?;
             match p.def_of(&ir) {
                 Def::Op(_, arity) if arity != 0 => {
-                    return Err(perr(ec::TLC_CONFIG_ID_REQUIRES_NO_ARG, &["initial predicate", n]))
+                    return Err(perr(
+                        ec::TLC_CONFIG_ID_REQUIRES_NO_ARG,
+                        &["initial predicate", n],
+                    ))
                 }
-                Def::Val(_) => return Err(perr(ec::TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, &["initial predicate", n])),
+                Def::Val(_) => {
+                    return Err(perr(
+                        ec::TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT,
+                        &["initial predicate", n],
+                    ))
+                }
                 _ => p.out.init_preds.push((ir, Env::empty())),
             }
         }
@@ -543,10 +635,16 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
             let ir = resolve(r, "next state action", n)?;
             match p.def_of(&ir) {
                 Def::Op(_, arity) if arity != 0 => {
-                    return Err(perr(ec::TLC_CONFIG_ID_REQUIRES_NO_ARG, &["next state action", n]))
+                    return Err(perr(
+                        ec::TLC_CONFIG_ID_REQUIRES_NO_ARG,
+                        &["next state action", n],
+                    ))
                 }
                 Def::Val(_) => {
-                    return Err(perr(ec::TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, &["next state action", n]))
+                    return Err(perr(
+                        ec::TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT,
+                        &["next state action", n],
+                    ))
                 }
                 _ => p.out.next = Some((ir, Env::empty())),
             }
@@ -561,7 +659,10 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
                     return Err(perr(ec::TLC_CONFIG_ID_REQUIRES_NO_ARG, &[pname]));
                 }
                 if p.lv.op_level(id, vec![]) == 1 {
-                    let _ = mp::print_warning(ec::TLC_LIVE_FORMULA_STATE_LEVEL, std::slice::from_ref(pname));
+                    let _ = mp::print_warning(
+                        ec::TLC_LIVE_FORMULA_STATE_LEVEL,
+                        std::slice::from_ref(pname),
+                    );
                 }
                 if let Some(b) = spec.ops[id].body.clone() {
                     p.props(pname, pname, &b, &Env::empty())?;
@@ -569,7 +670,10 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
             }
             Def::Val(Value::Bool(true)) => {}
             Def::Val(v) => {
-                return Err(perr(ec::TLC_CONFIG_ID_HAS_VALUE, &["property", pname, &crate::value::ppr(&v)]));
+                return Err(perr(
+                    ec::TLC_CONFIG_ID_HAS_VALUE,
+                    &["property", pname, &crate::value::ppr(&v)],
+                ));
             }
             Def::Expr(e) => p.props(pname, pname, &e, &Env::empty())?,
         }
@@ -585,18 +689,29 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
     {
         return Err(perr(ec::TLC_CONFIG_MISSING_INIT, &[]));
     }
-    if o.next.is_none() && (!o.implied_actions.is_empty() || !o.invariants.is_empty() || !o.implied_temporals.is_empty())
+    if o.next.is_none()
+        && (!o.implied_actions.is_empty()
+            || !o.invariants.is_empty()
+            || !o.implied_temporals.is_empty())
     {
         return Err(perr(ec::TLC_CONFIG_MISSING_NEXT, &[]));
     }
 
     if let (Some((sname, _)), Some(sid)) = (&names.spec, spec_def) {
-        if names.properties.len() == 1 && !o.temporals.is_empty() && o.temporal_is_prop.iter().all(|x| *x) {
+        if names.properties.len() == 1
+            && !o.temporals.is_empty()
+            && o.temporal_is_prop.iter().all(|x| *x)
+        {
             let live = &names.properties[0].0;
             if let Some(&lid) = spec.root_ops.get(live) {
                 let _ = mp::print_warning(
                     ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY,
-                    &[live.clone(), op_location(spec, lid), sname.clone(), op_location(spec, sid)],
+                    &[
+                        live.clone(),
+                        op_location(spec, lid),
+                        sname.clone(),
+                        op_location(spec, sid),
+                    ],
                 );
             }
         }

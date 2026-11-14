@@ -18,8 +18,18 @@ fn check_corpus(file: &str) {
     let expected: u32 = name[1..5].parse().unwrap();
     let path = dir("tests/semantic/error_corpus").join(file);
     let log = analyze_file(&path, &[]);
-    assert_eq!(log.is_failure(), severity(expected) == ErrorLevel::Error, "{}", log);
-    assert!(log.messages().iter().any(|m| m.code == expected), "expected {} in:\n{}", expected, log);
+    assert_eq!(
+        log.is_failure(),
+        severity(expected) == ErrorLevel::Error,
+        "{}",
+        log
+    );
+    assert!(
+        log.messages().iter().any(|m| m.code == expected),
+        "expected {} in:\n{}",
+        expected,
+        log
+    );
 }
 
 #[test]
@@ -658,13 +668,16 @@ fn corpus_w4805_test() {
     check_corpus("W4805_Test.tla");
 }
 
-
 /// SemanticCorpusTests: every corpus module must analyze without errors or
 /// warnings (NegativeOpTest is skipped upstream too).
 #[test]
 fn semantic_corpus_has_no_errors() {
     let d = dir("tests/semantic/corpus");
-    let mut files: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).collect();
+    let mut files: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     files.sort();
     let mut bad = vec![];
     for f in files {
@@ -707,14 +720,32 @@ fn has_msg(log: &Errors, s: &str) -> bool {
 #[test]
 fn github723() {
     let log = sany("sany/Github723.tla");
-    assert!(has_msg(&log, "An operator must be substituted for symbol 'C', and it must have arity 1."), "{}", log);
+    assert!(
+        has_msg(
+            &log,
+            "An operator must be substituted for symbol 'C', and it must have arity 1."
+        ),
+        "{}",
+        log
+    );
 }
 
 #[test]
 fn recursive_def_decl_mismatch() {
     let log = sany("sany/RecursiveDefDeclMismatch.tla");
-    assert!(has_msg(&log, "Definition of CountDown has different arity than its RECURSIVE declaration."), "{}", log);
-    assert!(has_msg(&log, "The operator CountDown requires 2 arguments."), "{}", log);
+    assert!(
+        has_msg(
+            &log,
+            "Definition of CountDown has different arity than its RECURSIVE declaration."
+        ),
+        "{}",
+        log
+    );
+    assert!(
+        has_msg(&log, "The operator CountDown requires 2 arguments."),
+        "{}",
+        log
+    );
 }
 
 #[test]
@@ -722,14 +753,32 @@ fn illegal_operator() {
     let log = sany("IllegalOperatorTest.tla");
     assert_eq!(log.num_errors(), 1, "{}", log);
     assert!(log.to_string().contains("*** Errors: 1\n"));
-    assert!(has_msg(&log, "line 3, col 10 to line 3, col 10 of module IllegalOperatorTest"), "{}", log);
-    assert!(has_msg(&log, "Argument number 1 to operator 'D' \nshould be a 1-parameter operator."), "{}", log);
+    assert!(
+        has_msg(
+            &log,
+            "line 3, col 10 to line 3, col 10 of module IllegalOperatorTest"
+        ),
+        "{}",
+        log
+    );
+    assert!(
+        has_msg(
+            &log,
+            "Argument number 1 to operator 'D' \nshould be a 1-parameter operator."
+        ),
+        "{}",
+        log
+    );
 }
 
 #[test]
 fn etest5_unknown_instance_operator() {
     let log = sany("suite/etest5.tla");
-    assert!(has_msg(&log, "line 13, col 15 to line 13, col 20 of module etest5"), "{}", log);
+    assert!(
+        has_msg(&log, "line 13, col 15 to line 13, col 20 of module etest5"),
+        "{}",
+        log
+    );
     assert!(has_msg(&log, "Unknown operator: `M!Init'."), "{}", log);
 }
 
@@ -743,9 +792,21 @@ fn github429_no_crash() {
 #[test]
 fn errors_warning_messages() {
     let mut log = Errors::new();
-    log.add(code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY, Some("L1"), "This is a test warning message");
-    log.add(code::INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY, Some("L2"), "This is another test warning message");
-    log.add(code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY, None, "This is yet another test warning message");
+    log.add(
+        code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+        Some("L1"),
+        "This is a test warning message",
+    );
+    log.add(
+        code::INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+        Some("L2"),
+        "This is another test warning message",
+    );
+    log.add(
+        code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+        None,
+        "This is yet another test warning message",
+    );
     let expected = vec![
         "L1\n\nThis is a test warning message".to_string(),
         "L2\n\nThis is another test warning message".to_string(),
@@ -766,9 +827,21 @@ fn errors_warning_messages() {
 #[test]
 fn errors_error_messages() {
     let mut log = Errors::new();
-    log.add(code::INTERNAL_ERROR, Some("L1"), "This is a test error message");
-    log.add(code::INTERNAL_ERROR, Some("L2"), "This is another test error message");
-    log.add(code::INTERNAL_ERROR, None, "This is yet another test error message");
+    log.add(
+        code::INTERNAL_ERROR,
+        Some("L1"),
+        "This is a test error message",
+    );
+    log.add(
+        code::INTERNAL_ERROR,
+        Some("L2"),
+        "This is another test error message",
+    );
+    log.add(
+        code::INTERNAL_ERROR,
+        None,
+        "This is yet another test error message",
+    );
     assert_eq!(log.errors().len(), 3);
     assert!(log.is_failure());
     assert_eq!(log.num_errors(), 3);
@@ -779,7 +852,11 @@ fn errors_error_messages() {
 #[test]
 fn errors_mixed_levels() {
     let mut log = Errors::new();
-    log.add(code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY, Some("L1"), "w");
+    log.add(
+        code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+        Some("L1"),
+        "w",
+    );
     log.add(code::INTERNAL_ERROR, Some("L2"), "e");
     assert_eq!(log.warnings(), vec!["L1\n\nw".to_string()]);
     assert_eq!(log.errors(), vec!["L2\n\ne".to_string()]);
@@ -792,7 +869,11 @@ fn errors_mixed_levels() {
 fn errors_duplicates_ignored() {
     let mut log = Errors::new();
     for _ in 0..3 {
-        log.add(code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY, Some("L1"), "w");
+        log.add(
+            code::EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY,
+            Some("L1"),
+            "w",
+        );
         log.add(code::INTERNAL_ERROR, Some("L2"), "e");
     }
     assert_eq!(log.num_messages(), 2);

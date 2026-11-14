@@ -42,10 +42,16 @@ pub struct OrderOfSolution {
 
 impl OrderOfSolution {
     pub fn check_state(&self, spec: &Arc<Spec>, s: &[Value]) -> VResult<Vec<bool>> {
-        self.check_state.iter().map(|e| eval_le(spec, e, s, None)).collect()
+        self.check_state
+            .iter()
+            .map(|e| eval_le(spec, e, s, None))
+            .collect()
     }
     pub fn check_action(&self, spec: &Arc<Spec>, s0: &[Value], s1: &[Value]) -> VResult<Vec<bool>> {
-        self.check_action.iter().map(|e| eval_le(spec, e, s0, Some(s1))).collect()
+        self.check_action
+            .iter()
+            .map(|e| eval_le(spec, e, s0, Some(s1)))
+            .collect()
     }
     pub fn has_empty_pem(&self) -> bool {
         self.pems.iter().any(|p| p.is_empty())
@@ -127,7 +133,11 @@ fn add_to_bin(checks: &[P], bin: &mut Vec<P>) -> Vec<usize> {
 }
 
 /// `Liveness.parseLiveness`: `livespec /\ ~livecheck`, or None.
-fn parse_liveness(a2l: &mut AstToLive, fairs: &[TemporalPred], checks: &[TemporalPred]) -> VResult<Option<P>> {
+fn parse_liveness(
+    a2l: &mut AstToLive,
+    fairs: &[TemporalPred],
+    checks: &[TemporalPred],
+) -> VResult<Option<P>> {
     let mut lnc: Vec<P> = vec![];
     for f in fairs {
         let ln = a2l.convert(&f.ir, &f.env)?;
@@ -236,7 +246,11 @@ pub fn process_liveness(
             let ae_action = add_to_bin(&pem.ae_action, &mut action_bin);
             let ae_state = add_to_bin(&pem.ae_state, &mut state_bin);
             let ea_action = add_to_bin(&pem.ea_action, &mut action_bin);
-            ps.push(Pem { ea_action, ae_state, ae_action });
+            ps.push(Pem {
+                ea_action,
+                ae_state,
+                ae_action,
+            });
         }
         oss.push(OrderOfSolution {
             tableau,

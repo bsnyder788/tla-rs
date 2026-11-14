@@ -69,7 +69,12 @@ struct Table {
 
 fn table() -> &'static RwLock<Table> {
     static T: OnceLock<RwLock<Table>> = OnceLock::new();
-    T.get_or_init(|| RwLock::new(Table { map: HashMap::new(), next: 0 }))
+    T.get_or_init(|| {
+        RwLock::new(Table {
+            map: HashMap::new(),
+            next: 0,
+        })
+    })
 }
 
 pub fn intern(s: &str) -> IStr {
@@ -81,7 +86,10 @@ pub fn intern(s: &str) -> IStr {
         return IStr(d);
     }
     let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
-    let d: &'static IStrData = Box::leak(Box::new(IStrData { tok: t.next, s: leaked }));
+    let d: &'static IStrData = Box::leak(Box::new(IStrData {
+        tok: t.next,
+        s: leaked,
+    }));
     t.next += 1;
     t.map.insert(leaked, d);
     IStr(d)

@@ -29,7 +29,6 @@ pub const CHECK_PARAM_COVREAGE_TOO_SMALL: i32 = 3112;
 pub const CHECK_PARAM_UNRECOGNIZED: i32 = 3113;
 pub const CHECK_PARAM_TOO_MANY_INPUT_FILES: i32 = 3114;
 
-
 pub const SANY_PARSER_CHECK_1: i32 = 4000;
 pub const SANY_PARSER_CHECK_2: i32 = 4001;
 pub const SANY_PARSER_CHECK_3: i32 = 4002;
@@ -271,7 +270,6 @@ pub const TLC_EXPECTED_EXPRESSION: i32 = 2246;
 pub const TLC_EXPECTED_EXPRESSION_IN_COMPUTING: i32 = 2247;
 pub const TLC_EXPECTED_EXPRESSION_IN_COMPUTING2: i32 = 2248;
 
-
 /// This error code is used in the following situations:
 /// - During DFID model checking, when next state is not fully defined
 /// - In the `tlc2.tool.CheckImpl` tool, when there is an invalid step
@@ -340,8 +338,6 @@ pub const TLC_ENVIRONMENT_JVM_GC: i32 = 2401;
 // Codes for trace expression spec generation events
 pub const TLC_TE_SPEC_GENERATION_COMPLETE: i32 = 2501;
 pub const TLC_TE_SPEC_GENERATION_ERROR: i32 = 2502;
-
-
 
 //**************************************************************//
 // Mapping error constants above to process exit/return values. //
@@ -756,13 +752,28 @@ mod tests {
     fn exit_status_mapping() {
         assert_eq!(error_constant_to_exit_status(NO_ERROR), 0);
         assert_eq!(error_constant_to_exit_status(TLC_DEADLOCK_REACHED), 11);
-        assert_eq!(error_constant_to_exit_status(TLC_INVARIANT_VIOLATED_BEHAVIOR), 12);
-        assert_eq!(error_constant_to_exit_status(TLC_TEMPORAL_PROPERTY_VIOLATED), 13);
+        assert_eq!(
+            error_constant_to_exit_status(TLC_INVARIANT_VIOLATED_BEHAVIOR),
+            12
+        );
+        assert_eq!(
+            error_constant_to_exit_status(TLC_TEMPORAL_PROPERTY_VIOLATED),
+            13
+        );
         assert_eq!(error_constant_to_exit_status(TLC_VALUE_ASSERT_FAILED), 14);
         assert_eq!(error_constant_to_exit_status(TLC_ASSUMPTION_FALSE), 10);
-        assert_eq!(error_constant_to_exit_status(TLC_STATES_AND_NO_NEXT_ACTION), 75);
-        assert_eq!(error_constant_to_exit_status(TLC_INVARIANT_EVALUATION_FAILED), 76);
-        assert_eq!(error_constant_to_exit_status(TLC_LIVE_FORMULA_TAUTOLOGY), 77);
+        assert_eq!(
+            error_constant_to_exit_status(TLC_STATES_AND_NO_NEXT_ACTION),
+            75
+        );
+        assert_eq!(
+            error_constant_to_exit_status(TLC_INVARIANT_EVALUATION_FAILED),
+            76
+        );
+        assert_eq!(
+            error_constant_to_exit_status(TLC_LIVE_FORMULA_TAUTOLOGY),
+            77
+        );
         assert_eq!(error_constant_to_exit_status(TLC_PARSING_FAILED), 150);
         assert_eq!(error_constant_to_exit_status(CFG_LEXICAL_ERROR), 151);
         assert_eq!(error_constant_to_exit_status(GENERAL), 255);

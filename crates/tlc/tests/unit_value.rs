@@ -88,7 +88,12 @@ fn eq(a: &Value, b: &Value) -> bool {
 
 #[track_caller]
 fn assert_val_eq(expected: &Value, actual: &Value) {
-    assert!(expected.equals(actual).unwrap(), "expected {} but was {}", expected, actual);
+    assert!(
+        expected.equals(actual).unwrap(),
+        "expected {} but was {}",
+        expected,
+        actual
+    );
 }
 
 /// Java `FcnRcdValue/TupleValue.select(arg)`: `null` when `arg` is not in
@@ -96,7 +101,9 @@ fn assert_val_eq(expected: &Value, actual: &Value) {
 fn select(f: &Value, arg: &Value) -> VResult<Option<Value>> {
     match f.apply(arg) {
         Ok(v) => Ok(Some(v)),
-        Err(e) if e.msg.contains("not in the domain") || e.msg.contains("out of bounds") => Ok(None),
+        Err(e) if e.msg.contains("not in the domain") || e.msg.contains("out of bounds") => {
+            Ok(None)
+        }
         Err(e) => Err(e),
     }
 }
@@ -171,9 +178,15 @@ mod fcn_lambda_value_test {
     fn test_empty_interval_domain_to_tuple() {
         setup();
         let f = create_fcn_lambda(Value::Interval(2, 1), int(42));
-        let t = f.as_seq().unwrap().expect("toTuple() of [x \\in 2..1 |-> 42] should be <<>>");
+        let t = f
+            .as_seq()
+            .unwrap()
+            .expect("toTuple() of [x \\in 2..1 |-> 42] should be <<>>");
         assert!(t.is_empty());
-        assert!(create_fcn_lambda(Value::Interval(2, 2), int(42)).as_seq().unwrap().is_none());
+        assert!(create_fcn_lambda(Value::Interval(2, 2), int(42))
+            .as_seq()
+            .unwrap()
+            .is_none());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToString
@@ -193,7 +206,10 @@ mod fcn_lambda_value_test {
         let flv = create_fcn_lambda(Value::Interval(1, 2), int(42));
         assert_eq!("<<42, 42>>", flv.to_explicit_fcn().unwrap().to_string());
         let flv = create_fcn_lambda(ab(), int(42));
-        assert_eq!("[a |-> 42, b |-> 42]", flv.to_explicit_fcn().unwrap().to_string());
+        assert_eq!(
+            "[a |-> 42, b |-> 42]",
+            flv.to_explicit_fcn().unwrap().to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testSelectAndApply
@@ -271,7 +287,10 @@ mod fcn_lambda_value_test {
         let interval_fcn = create_fcn_lambda(Value::Interval(1, 3), int(9));
         assert_eq!("<<9, 9, 9>>", interval_fcn.to_string());
         let before = interval_fcn.fingerprint(&f, 0).unwrap();
-        assert_eq!("<<9, 9, 9>>", interval_fcn.to_explicit_fcn().unwrap().to_string());
+        assert_eq!(
+            "<<9, 9, 9>>",
+            interval_fcn.to_explicit_fcn().unwrap().to_string()
+        );
         assert_eq!("<<9, 9, 9>>", interval_fcn.to_string());
         let after = interval_fcn.fingerprint(&f, 0).unwrap();
         assert_eq!(before, after);
@@ -279,7 +298,10 @@ mod fcn_lambda_value_test {
         let string_fcn = create_fcn_lambda(ab(), int(9));
         assert_eq!("[a |-> 9, b |-> 9]", string_fcn.to_string());
         let before = string_fcn.fingerprint(&f, 0).unwrap();
-        assert_eq!("[a |-> 9, b |-> 9]", string_fcn.to_explicit_fcn().unwrap().to_string());
+        assert_eq!(
+            "[a |-> 9, b |-> 9]",
+            string_fcn.to_explicit_fcn().unwrap().to_string()
+        );
         assert_eq!("[a |-> 9, b |-> 9]", string_fcn.to_string());
         let after = string_fcn.fingerprint(&f, 0).unwrap();
         assert_eq!(before, after);
@@ -385,9 +407,15 @@ mod fcn_rcd_value_test {
     fn test_empty_interval_domain_to_tuple() {
         setup();
         let f = fcn(FcnDomain::Interval(2, 1), vec![]);
-        let t = f.as_seq().unwrap().expect("toTuple() of a function with domain 2..1 should be <<>>");
+        let t = f
+            .as_seq()
+            .unwrap()
+            .expect("toTuple() of a function with domain 2..1 should be <<>>");
         assert!(t.is_empty());
-        assert!(fcn(FcnDomain::Interval(2, 2), vec![int(42)]).as_seq().unwrap().is_none());
+        assert!(fcn(FcnDomain::Interval(2, 2), vec![int(42)])
+            .as_seq()
+            .unwrap()
+            .is_none());
     }
 
     fn do_test_select(normalize: bool) {
@@ -407,7 +435,9 @@ mod fcn_rcd_value_test {
                 // message pretty-prints the whole function, which makes the full
                 // loop take minutes in debug builds; probe all hits, the misses
                 // adjacent to the domain, and the extremes instead.
-                for j in (-128..128).filter(|&j| (lo - 2..=hi + 2).contains(&j) || j == -128 || j == 127) {
+                for j in
+                    (-128..128).filter(|&j| (lo - 2..=hi + 2).contains(&j) || j == -128 || j == 127)
+                {
                     let r = select(&rcd, &int(j)).unwrap();
                     if j < lo || j > hi {
                         assert!(r.is_none(), "select({}) on {} should be null", j, rcd);
@@ -444,11 +474,17 @@ mod fcn_rcd_value_test {
         setup();
         let (dom, rcd) = typed_mv_fcn("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
         match select(&rcd, &mv("B_c")) {
-            Err(e) => assert_eq!("Attempted to check equality of the differently-typed model values A_A and B_c", err_text(&e)),
+            Err(e) => assert_eq!(
+                "Attempted to check equality of the differently-typed model values A_A and B_c",
+                err_text(&e)
+            ),
             Ok(_) => panic!("Comparison to typed model value should fail"),
         }
         match select(&rcd, &int(-1)) {
-            Err(e) => assert_eq!("Attempted to check equality of typed model value A_A and non-model value\n-1", err_text(&e)),
+            Err(e) => assert_eq!(
+                "Attempted to check equality of typed model value A_A and non-model value\n-1",
+                err_text(&e)
+            ),
             Ok(_) => panic!("Comparison to typed model value should fail"),
         }
         for (i, d) in dom.iter().enumerate() {
@@ -463,11 +499,17 @@ mod fcn_rcd_value_test {
         setup();
         let (dom, rcd) = typed_mv_fcn("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
         match select(&rcd, &mv("B_c")) {
-            Err(e) => assert_eq!("Attempted to compare the differently-typed model values A_Z and B_c", err_text(&e)),
+            Err(e) => assert_eq!(
+                "Attempted to compare the differently-typed model values A_Z and B_c",
+                err_text(&e)
+            ),
             Ok(_) => panic!("Comparison to typed model value should fail"),
         }
         match select(&rcd, &int(-1)) {
-            Err(e) => assert_eq!("Attempted to compare the typed model value A_Z and non-model value\n-1", err_text(&e)),
+            Err(e) => assert_eq!(
+                "Attempted to compare the typed model value A_Z and non-model value\n-1",
+                err_text(&e)
+            ),
             Ok(_) => panic!("Comparison to typed model value should fail"),
         }
         for (i, d) in dom.iter().enumerate() {
@@ -481,8 +523,14 @@ mod fcn_rcd_value_test {
     fn test_malformed_explicit_fcn_equals_interval_does_not_wrap() {
         setup();
         let zero = int(0);
-        let interval_fcn = fcn(FcnDomain::Interval(i32::MAX, i32::MAX), vec![zero.clone(), zero.clone()]);
-        let explicit_fcn = fcn(FcnDomain::Values(vec![int(i32::MAX), int(i32::MIN)]), vec![zero.clone(), zero]);
+        let interval_fcn = fcn(
+            FcnDomain::Interval(i32::MAX, i32::MAX),
+            vec![zero.clone(), zero.clone()],
+        );
+        let explicit_fcn = fcn(
+            FcnDomain::Values(vec![int(i32::MAX), int(i32::MIN)]),
+            vec![zero.clone(), zero],
+        );
         assert!(!explicit_fcn.equals(&interval_fcn).unwrap());
     }
 
@@ -659,8 +707,14 @@ mod interval_value_test {
     /// Java: tlc2.value.impl.IntervalValueTest#sizeOverflow
     #[test]
     fn size_overflow() {
-        assert_eq!(i32::MAX as usize, Value::Interval(1, i32::MAX).set_size().unwrap());
-        assert_eq!(i32::MAX as usize, Value::Interval(i32::MIN, -2).set_size().unwrap());
+        assert_eq!(
+            i32::MAX as usize,
+            Value::Interval(1, i32::MAX).set_size().unwrap()
+        );
+        assert_eq!(
+            i32::MAX as usize,
+            Value::Interval(i32::MIN, -2).set_size().unwrap()
+        );
         match Value::Interval(-989_822_976, 1_157_660_672).set_size() {
             Err(e) => assert!(err_text(&e).contains(SIZE_MSG), "{}", err_text(&e)),
             Ok(n) => panic!("expected size overflow error, got {}", n),
@@ -698,7 +752,12 @@ mod interval_value_test {
     /// Java: tlc2.value.impl.IntervalValueTest#testCompareEmptyIntervals
     #[test]
     fn test_compare_empty_intervals() {
-        assert_eq!(0, ord(Value::Interval(10, 1).cmp_tlc(&Value::Interval(20, 15)).unwrap()));
+        assert_eq!(
+            0,
+            ord(Value::Interval(10, 1)
+                .cmp_tlc(&Value::Interval(20, 15))
+                .unwrap())
+        );
     }
 
     /// Java: tlc2.value.impl.IntervalValueTest#testSizeOfMaximumRepresentableInterval
@@ -716,8 +775,14 @@ mod interval_value_test {
     fn test_extreme_interval_size() {
         assert_eq!(1, Value::Interval(i32::MAX, i32::MAX).set_size().unwrap());
         assert_eq!(1, Value::Interval(i32::MIN, i32::MIN).set_size().unwrap());
-        assert_eq!(11, Value::Interval(i32::MAX - 10, i32::MAX).set_size().unwrap());
-        assert_eq!(11, Value::Interval(i32::MIN, i32::MIN + 10).set_size().unwrap());
+        assert_eq!(
+            11,
+            Value::Interval(i32::MAX - 10, i32::MAX).set_size().unwrap()
+        );
+        assert_eq!(
+            11,
+            Value::Interval(i32::MIN, i32::MIN + 10).set_size().unwrap()
+        );
     }
 
     /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonEnumerator
@@ -745,7 +810,10 @@ mod interval_value_test {
         let f = Fp64::new(0);
         let iv = Value::Interval(i32::MAX, i32::MAX);
         let singleton = Value::set_sorted(vec![int(i32::MAX)]);
-        assert_eq!(singleton.fingerprint(&f, f.new_fp()).unwrap(), iv.fingerprint(&f, f.new_fp()).unwrap());
+        assert_eq!(
+            singleton.fingerprint(&f, f.new_fp()).unwrap(),
+            iv.fingerprint(&f, f.new_fp()).unwrap()
+        );
     }
 
     /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonDiffCapCup
@@ -756,9 +824,24 @@ mod interval_value_test {
         let iv = Value::Interval(i32::MAX, i32::MAX);
         let singleton = Value::set_sorted(vec![int(i32::MAX)]);
         let empty = Value::empty_set();
-        assert_eq!(0, lazy(LazySet::Diff(iv.clone(), singleton.clone())).set_size().unwrap());
-        assert_eq!(1, lazy(LazySet::Diff(iv.clone(), empty.clone())).set_size().unwrap());
-        assert_eq!(1, lazy(LazySet::Cap(iv.clone(), singleton)).set_size().unwrap());
+        assert_eq!(
+            0,
+            lazy(LazySet::Diff(iv.clone(), singleton.clone()))
+                .set_size()
+                .unwrap()
+        );
+        assert_eq!(
+            1,
+            lazy(LazySet::Diff(iv.clone(), empty.clone()))
+                .set_size()
+                .unwrap()
+        );
+        assert_eq!(
+            1,
+            lazy(LazySet::Cap(iv.clone(), singleton))
+                .set_size()
+                .unwrap()
+        );
         assert_eq!(1, lazy(LazySet::Cup(iv, empty)).set_size().unwrap());
     }
 }
@@ -811,7 +894,9 @@ mod k_subset_value_test {
     fn test_enumerate_n64() {
         check_enumerate(2, 64, 2016);
         // KSubsetValue(42, 1..64).toSetEnum() throws IllegalArgumentException.
-        let err = ksubset(42, Value::Interval(1, 64)).to_set_vec().unwrap_err();
+        let err = ksubset(42, Value::Interval(1, 64))
+            .to_set_vec()
+            .unwrap_err();
         assert_eq!("k=42 and n=64", err.msg);
     }
 
@@ -819,10 +904,18 @@ mod k_subset_value_test {
     #[test]
     fn test_normalization() {
         setup();
-        let base = Value::Lazy(Arc::new(LazySet::Unnorm(vec![int(1), int(7), int(42), int(42), int(23)])));
+        let base = Value::Lazy(Arc::new(LazySet::Unnorm(vec![
+            int(1),
+            int(7),
+            int(42),
+            int(42),
+            int(23),
+        ])));
         let k = ksubset(2, base);
         assert_eq!(6, k.set_size().unwrap());
-        let expected = ["{1, 7}", "{1, 23}", "{1, 42}", "{7, 23}", "{7, 42}", "{23, 42}"];
+        let expected = [
+            "{1, 7}", "{1, 23}", "{1, 42}", "{7, 23}", "{7, 42}", "{23, 42}",
+        ];
         let elems = k.elements().unwrap();
         assert_eq!(expected.len(), elems.len());
         for (e, x) in elems.iter().zip(expected.iter()) {
@@ -1069,7 +1162,12 @@ mod model_value_test {
     #[track_caller]
     fn compare_fails(a: Value, b: Value) {
         setup();
-        assert!(a.cmp_tlc(&b).is_err(), "{} compareTo {} should raise an error", a, b);
+        assert!(
+            a.cmp_tlc(&b).is_err(),
+            "{} compareTo {} should raise an error",
+            a,
+            b
+        );
     }
 
     /// Java: tlc2.value.impl.ModelValueTest#testEqualsTwoTypedMVs
@@ -1281,17 +1379,27 @@ mod record_value_test {
         let rec = Value::record(vec![(intern("a"), s("aVal"))]);
         if let Err(e) = rec.apply(&s("b")) {
             assert!(
-                err_text(&e).contains("Attempted to access nonexistent field 'b' of record\n[a |-> \"aVal\"]"),
+                err_text(&e).contains(
+                    "Attempted to access nonexistent field 'b' of record\n[a |-> \"aVal\"]"
+                ),
                 "{}",
                 err_text(&e)
             );
         }
         if let Err(e) = rec.apply(&int(0)) {
-            assert!(err_text(&e).contains("Attempted to access record by a non-string argument: 0"), "{}", err_text(&e));
+            assert!(
+                err_text(&e).contains("Attempted to access record by a non-string argument: 0"),
+                "{}",
+                err_text(&e)
+            );
         }
         // recVal.select(IntValue.gen(0))
         if let Err(e) = select(&rec, &int(0)) {
-            assert!(err_text(&e).contains("Attempted to access record by a non-string argument: 0"), "{}", err_text(&e));
+            assert!(
+                err_text(&e).contains("Attempted to access record by a non-string argument: 0"),
+                "{}",
+                err_text(&e)
+            );
         }
     }
 }
@@ -1312,17 +1420,27 @@ mod tuple_value_test {
         let tup = Value::tuple(vec![s("A")]);
         if let Err(e) = tup.apply(&int(2)) {
             assert!(
-                err_text(&e).contains("Attempted to access index 2 of tuple\n<<\"A\">>\nwhich is out of bounds"),
+                err_text(&e).contains(
+                    "Attempted to access index 2 of tuple\n<<\"A\">>\nwhich is out of bounds"
+                ),
                 "{}",
                 err_text(&e)
             );
         }
         if let Err(e) = tup.apply(&s("a")) {
-            assert!(err_text(&e).contains("Attempted to access tuple at a non integral index: \"a\""), "{}", err_text(&e));
+            assert!(
+                err_text(&e).contains("Attempted to access tuple at a non integral index: \"a\""),
+                "{}",
+                err_text(&e)
+            );
         }
         // tupVal.select(new StringValue("a"))
         if let Err(e) = select(&tup, &s("a")) {
-            assert!(err_text(&e).contains("Attempted to access tuple at a non integral index: \"a\""), "{}", err_text(&e));
+            assert!(
+                err_text(&e).contains("Attempted to access tuple at a non integral index: \"a\""),
+                "{}",
+                err_text(&e)
+            );
         }
     }
 }
@@ -1363,28 +1481,75 @@ mod value_test {
         empty("{1}", set1(one()), false);
         empty("1..0", Value::Interval(1, 0), true);
         empty("1..1", Value::Interval(1, 1), false);
-        empty("{1} \\cap {2}", lazy(LazySet::Cap(set1(one()), set1(two()))), true);
-        empty("{1} \\cap {1}", lazy(LazySet::Cap(set1(one()), set1(one()))), false);
+        empty(
+            "{1} \\cap {2}",
+            lazy(LazySet::Cap(set1(one()), set1(two()))),
+            true,
+        );
+        empty(
+            "{1} \\cap {1}",
+            lazy(LazySet::Cap(set1(one()), set1(one()))),
+            false,
+        );
         empty("{} \\cup {}", lazy(LazySet::Cup(set0(), set0())), true);
-        empty("{} \\cup {1}", lazy(LazySet::Cup(set0(), set1(one()))), false);
-        empty("{1} \\ {1}", lazy(LazySet::Diff(set1(one()), set1(one()))), true);
-        empty("{1} \\ {2}", lazy(LazySet::Diff(set1(one()), set1(two()))), false);
-        empty("[{1} -> {}]", lazy(LazySet::SetOfFcns(set1(one()), set0())), true);
-        empty("[{} -> {}] denotes {<<>>}", lazy(LazySet::SetOfFcns(set0(), set0())), false);
+        empty(
+            "{} \\cup {1}",
+            lazy(LazySet::Cup(set0(), set1(one()))),
+            false,
+        );
+        empty(
+            "{1} \\ {1}",
+            lazy(LazySet::Diff(set1(one()), set1(one()))),
+            true,
+        );
+        empty(
+            "{1} \\ {2}",
+            lazy(LazySet::Diff(set1(one()), set1(two()))),
+            false,
+        );
+        empty(
+            "[{1} -> {}]",
+            lazy(LazySet::SetOfFcns(set1(one()), set0())),
+            true,
+        );
+        empty(
+            "[{} -> {}] denotes {<<>>}",
+            lazy(LazySet::SetOfFcns(set0(), set0())),
+            false,
+        );
         empty("[n1: {}]", rcds(set0()), true);
         empty("[n1: {1}]", rcds(set1(one())), false);
-        empty("{} \\X {1}", lazy(LazySet::SetOfTuples(vec![set0(), set1(one())])), true);
-        empty("{1} \\X {1}", lazy(LazySet::SetOfTuples(vec![set1(one()), set1(one())])), false);
-        empty("SUBSET {} denotes {{}}", lazy(LazySet::Subset(set0())), false);
+        empty(
+            "{} \\X {1}",
+            lazy(LazySet::SetOfTuples(vec![set0(), set1(one())])),
+            true,
+        );
+        empty(
+            "{1} \\X {1}",
+            lazy(LazySet::SetOfTuples(vec![set1(one()), set1(one())])),
+            false,
+        );
+        empty(
+            "SUBSET {} denotes {{}}",
+            lazy(LazySet::Subset(set0())),
+            false,
+        );
         empty("SUBSET {1}", lazy(LazySet::Subset(set1(one()))), false);
         empty("UNION {}", lazy(LazySet::Union(set0())), true);
         empty("UNION {{}}", lazy(LazySet::Union(set1(set0()))), true);
-        empty("UNION {{1}}", lazy(LazySet::Union(set1(set1(one())))), false);
+        empty(
+            "UNION {{1}}",
+            lazy(LazySet::Union(set1(set1(one())))),
+            false,
+        );
         empty("Nat", lazy(LazySet::Nat), false);
         empty("Int", lazy(LazySet::Int), false);
         empty("STRING", lazy(LazySet::StringSet), false);
         empty("Seq({})", lazy(LazySet::Seq(set0())), false);
         // AnySet.ANY().isEmpty() must fail: no Rust counterpart of TLC!Any.
-        assert!(one().is_empty_set().is_err(), "isEmpty answered for 1, whose elements TLA+ leaves unspecified");
+        assert!(
+            one().is_empty_set().is_err(),
+            "isEmpty answered for 1, whose elements TLA+ leaves unspecified"
+        );
     }
 }

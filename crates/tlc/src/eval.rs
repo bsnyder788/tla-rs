@@ -40,10 +40,16 @@ impl Env {
     }
     #[inline]
     pub fn push(&self, v: Value) -> Env {
-        Env(Some(Arc::new(EnvNode { slot: Slot::Val(v), next: self.clone() })))
+        Env(Some(Arc::new(EnvNode {
+            slot: Slot::Val(v),
+            next: self.clone(),
+        })))
     }
     pub fn push_slot(&self, slot: Slot) -> Env {
-        Env(Some(Arc::new(EnvNode { slot, next: self.clone() })))
+        Env(Some(Arc::new(EnvNode {
+            slot,
+            next: self.clone(),
+        })))
     }
     #[inline]
     pub fn node(&self, k: usize) -> &Arc<EnvNode> {
@@ -137,7 +143,12 @@ pub struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     pub fn new(spec: &'a Arc<Spec>, s0: StateView<'a>, s1: StateView<'a>) -> Self {
-        Ctx { spec, s0, s1, primed: false }
+        Ctx {
+            spec,
+            s0,
+            s1,
+            primed: false,
+        }
     }
 }
 
@@ -147,9 +158,6 @@ fn gen_err(msg: impl Into<String>) -> EvalError {
     e.eval_exception = true;
     e
 }
-
-
-
 
 // ---------------------------------------------------------- closures
 
@@ -257,8 +265,16 @@ impl FcnFn for LambdaFcn {
                 return Ok(v.clone());
             }
         }
-        let s0 = self.s0.as_ref().map(|s| StateView::Partial(s)).unwrap_or(StateView::None);
-        let s1 = self.s1.as_ref().map(|s| StateView::Partial(s)).unwrap_or(StateView::None);
+        let s0 = self
+            .s0
+            .as_ref()
+            .map(|s| StateView::Partial(s))
+            .unwrap_or(StateView::None);
+        let s1 = self
+            .s1
+            .as_ref()
+            .map(|s| StateView::Partial(s))
+            .unwrap_or(StateView::None);
         let ctx = Ctx::new(&self.spec, s0, s1);
         self.check_arg(arg)?;
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
@@ -270,8 +286,12 @@ impl FcnFn for LambdaFcn {
 /// materialized) FcnLambdaValue, TLC enumerates the function's body with the
 /// parameter bound (`getFcnContext`) instead of evaluating `f[arg]`.
 pub(crate) fn lambda_body_env(f: &Value, arg: &Value) -> VResult<Option<(IrRef, Env)>> {
-    let Value::FcnLambda(fl) = f else { return Ok(None) };
-    let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() else { return Ok(None) };
+    let Value::FcnLambda(fl) = f else {
+        return Ok(None);
+    };
+    let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() else {
+        return Ok(None);
+    };
     l.check_arg(arg)?;
     let env = bind_fcn_arg(&l.bounds, &l.env, arg)?;
     Ok(Some((l.body.clone(), env)))
@@ -298,33 +318,60 @@ impl LambdaFcn {
     /// The domain checks of `FcnLambdaValue.apply` (Assert.fail messages).
     fn check_arg(&self, arg: &Value) -> VResult<()> {
         let fail = |what: String| -> VResult<()> {
-            Err(EvalError::new(format!("In applying the function\n{},\n{}", self.java_string(), what)))
+            Err(EvalError::new(format!(
+                "In applying the function\n{},\n{}",
+                self.java_string(),
+                what
+            )))
         };
-        let total: usize = self.bounds.iter().map(|b| match b {
-            BoundIr::Names(n, _) => *n,
-            BoundIr::Tuple(..) => 1,
-        }).sum();
+        let total: usize = self
+            .bounds
+            .iter()
+            .map(|b| match b {
+                BoundIr::Names(n, _) => *n,
+                BoundIr::Tuple(..) => 1,
+            })
+            .sum();
         if total == 1 {
             if !self.domain.member(arg)? {
-                return fail(format!("the first argument is:\n{}\nwhich is not in its domain.\n", ppr(arg)));
+                return fail(format!(
+                    "the first argument is:\n{}\nwhich is not in its domain.\n",
+                    ppr(arg)
+                ));
             }
             if matches!(self.bounds[0], BoundIr::Tuple(..)) && arg.as_seq()?.is_none() {
-                return fail(format!("the first argument is:\n{}\nwhich does not match its formal parameter.\n", ppr(arg)));
+                return fail(format!(
+                    "the first argument is:\n{}\nwhich does not match its formal parameter.\n",
+                    ppr(arg)
+                ));
             }
             return Ok(());
         }
         let Some(elems) = arg.as_seq()? else {
-            return fail(format!("the argument list is:\n{}\nwhich does not match its formal parameter.\n", ppr(arg)));
+            return fail(format!(
+                "the argument list is:\n{}\nwhich does not match its formal parameter.\n",
+                ppr(arg)
+            ));
         };
-        let Value::Lazy(l) = &self.domain else { return Ok(()) };
-        let LazySet::SetOfTuples(sets) = &**l else { return Ok(()) };
+        let Value::Lazy(l) = &self.domain else {
+            return Ok(());
+        };
+        let LazySet::SetOfTuples(sets) = &**l else {
+            return Ok(());
+        };
         let mut argn = 0;
         for b in &self.bounds {
             match b {
                 BoundIr::Tuple(n, _) => {
-                    let Some(e) = elems.get(argn) else { return Ok(()) };
+                    let Some(e) = elems.get(argn) else {
+                        return Ok(());
+                    };
                     if !sets[argn].member(e)? {
-                        return fail(format!("the argument number {} is:\n{}\nwhich is not in its domain.\n", argn + 1, ppr(e)));
+                        return fail(format!(
+                            "the argument number {} is:\n{}\nwhich is not in its domain.\n",
+                            argn + 1,
+                            ppr(e)
+                        ));
                     }
                     argn += 1;
                     match e.as_seq()? {
@@ -340,7 +387,9 @@ impl LambdaFcn {
                 }
                 BoundIr::Names(n, _) => {
                     for _ in 0..*n {
-                        let Some(e) = elems.get(argn) else { return Ok(()) };
+                        let Some(e) = elems.get(argn) else {
+                            return Ok(());
+                        };
                         if !sets[argn].member(e)? {
                             return fail(format!(
                                 "the argument number {} is:\n{}\nwhich is not in the function's domain {}.\n",
@@ -369,7 +418,9 @@ fn bind_fcn_arg(bounds: &[BoundIr], env: &Env, arg: &Value) -> VResult<Env> {
         match &bounds[0] {
             BoundIr::Names(1, _) => return Ok(env.push(arg.clone())),
             BoundIr::Tuple(n, _) | BoundIr::Names(n, _) => {
-                let t = arg.as_seq()?.ok_or_else(|| gen_err(format!("Expected a tuple argument, got {}", ppr(arg))))?;
+                let t = arg.as_seq()?.ok_or_else(|| {
+                    gen_err(format!("Expected a tuple argument, got {}", ppr(arg)))
+                })?;
                 if t.len() != *n {
                     return Err(gen_err(format!("Wrong number of arguments: {}", ppr(arg))));
                 }
@@ -389,7 +440,9 @@ fn bind_fcn_arg(bounds: &[BoundIr], env: &Env, arg: &Value) -> VResult<Env> {
         })
         .sum();
     let _ = total;
-    let t = arg.as_seq()?.ok_or_else(|| gen_err(format!("Expected a tuple argument, got {}", ppr(arg))))?;
+    let t = arg
+        .as_seq()?
+        .ok_or_else(|| gen_err(format!("Expected a tuple argument, got {}", ppr(arg))))?;
     if t.len() != components {
         return Err(gen_err(format!("Wrong number of arguments: {}", ppr(arg))));
     }
@@ -426,8 +479,16 @@ struct FilterPred {
 
 impl PredFn for FilterPred {
     fn test(&self, v: &Value) -> VResult<bool> {
-        let s0 = self.s0.as_ref().map(|s| StateView::Partial(s)).unwrap_or(StateView::None);
-        let s1 = self.s1.as_ref().map(|s| StateView::Partial(s)).unwrap_or(StateView::None);
+        let s0 = self
+            .s0
+            .as_ref()
+            .map(|s| StateView::Partial(s))
+            .unwrap_or(StateView::None);
+        let s1 = self
+            .s1
+            .as_ref()
+            .map(|s| StateView::Partial(s))
+            .unwrap_or(StateView::None);
         let ctx = Ctx::new(&self.spec, s0, s1);
         let env = match self.tuple {
             None => self.env.push(v.clone()),
@@ -471,7 +532,11 @@ fn expect_bool(v: Value, what: &str) -> VResult<bool> {
 #[cold]
 #[inline(never)]
 fn not_bool_err(v: Value, what: &str) -> EvalError {
-    gen_err(format!("{} should be a boolean, but instead it is:\n{}", what, ppr(&v)))
+    gen_err(format!(
+        "{} should be a boolean, but instead it is:\n{}",
+        what,
+        ppr(&v)
+    ))
 }
 
 /// Look up a local slot, forcing thunks / LET definitions.
@@ -542,7 +607,12 @@ pub fn state_value(v: Value) -> VResult<Value> {
 /// Returns `None` if `v` is already fully explicit (avoids reallocation).
 fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
     Ok(match v {
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::Interval(..) | Value::Op(_) => None,
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Str(_)
+        | Value::Model(_)
+        | Value::Interval(..)
+        | Value::Op(_) => None,
         Value::FcnLambda(_) => {
             let e = v.to_explicit_fcn()?;
             Some(normalize_deep(&e)?.unwrap_or(e))
@@ -560,8 +630,13 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
         }
         Value::Set(elems) => map_changed(elems)?.map(Value::set_sorted),
         Value::Tuple(elems) => map_changed(elems)?.map(Value::tuple),
-        Value::Record(r) => map_changed(&r.values)?
-            .map(|values| Value::Record(Arc::new(crate::value::Record { names: r.names.clone(), values, order: r.order.clone() }))),
+        Value::Record(r) => map_changed(&r.values)?.map(|values| {
+            Value::Record(Arc::new(crate::value::Record {
+                names: r.names.clone(),
+                values,
+                order: r.order.clone(),
+            }))
+        }),
         Value::Fcn(f) => map_changed(&f.values)?.map(|values| {
             let domain = match &f.domain {
                 FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
@@ -611,7 +686,10 @@ fn non_enumerable_bound_msg(ctx: &Ctx, set: &Value, bound: &IrRef) -> Option<Str
     let Value::Lazy(l) = set else { return None };
     let v = ppr(set);
     let loc = crate::checker::location(ctx.spec, bound);
-    let head = format!("TLC encountered the non-enumerable quantifier bound\n{}\n{}\n", v, loc);
+    let head = format!(
+        "TLC encountered the non-enumerable quantifier bound\n{}\n{}\n",
+        v, loc
+    );
     let body = match &**l {
         LazySet::Seq(_) => format!(
             "In TLA+, Seq(S) represents the set of all finite sequences whose elements come from the set S. Even when S\n\
@@ -638,7 +716,11 @@ infinite number of cases. Note that TLC handles set membership like T \\subseteq
 
 fn force_set(v: &Value, what: &str) -> VResult<Arc<Vec<Value>>> {
     if !v.is_set() {
-        return Err(gen_err(format!("{} must be a set, but instead it is:\n{}", what, ppr(v))));
+        return Err(gen_err(format!(
+            "{} must be a set, but instead it is:\n{}",
+            what,
+            ppr(v)
+        )));
     }
     v.to_set_vec()
 }
@@ -664,7 +746,10 @@ pub fn for_each_binding(
     if bounds.is_empty() {
         return f(env);
     }
-    let nvars: usize = bounds.iter().map(|b| if let BoundIr::Names(n, _) = b { *n } else { 1 }).sum();
+    let nvars: usize = bounds
+        .iter()
+        .map(|b| if let BoundIr::Names(n, _) = b { *n } else { 1 })
+        .sum();
     if nvars > 1 {
         return for_each_binding_multi(ctx, bounds, env, f);
     }
@@ -678,11 +763,18 @@ pub fn for_each_binding(
         BoundIr::Names(n, _) => bind_names(ctx, *n, &elems, &bounds[1..], env, f),
         BoundIr::Tuple(n, _) => {
             for e in elems.iter() {
-                let t = e
-                    .as_seq()?
-                    .ok_or_else(|| gen_err(format!("Attempted to bind a tuple pattern to non-tuple {}", ppr(e))))?;
+                let t = e.as_seq()?.ok_or_else(|| {
+                    gen_err(format!(
+                        "Attempted to bind a tuple pattern to non-tuple {}",
+                        ppr(e)
+                    ))
+                })?;
                 if t.len() != *n {
-                    return Err(gen_err(format!("Tuple pattern of length {} bound to {}", n, ppr(e))));
+                    return Err(gen_err(format!(
+                        "Tuple pattern of length {} bound to {}",
+                        n,
+                        ppr(e)
+                    )));
                 }
                 let mut env2 = env.clone();
                 for v in t.iter() {
@@ -734,11 +826,18 @@ fn for_each_binding_multi(
             if *arity == 0 {
                 env2 = env2.push(e.clone());
             } else {
-                let t = e
-                    .as_seq()?
-                    .ok_or_else(|| gen_err(format!("Attempted to bind a tuple pattern to non-tuple {}", ppr(e))))?;
+                let t = e.as_seq()?.ok_or_else(|| {
+                    gen_err(format!(
+                        "Attempted to bind a tuple pattern to non-tuple {}",
+                        ppr(e)
+                    ))
+                })?;
                 if t.len() != *arity {
-                    return Err(gen_err(format!("Tuple pattern of length {} bound to {}", arity, ppr(e))));
+                    return Err(gen_err(format!(
+                        "Tuple pattern of length {} bound to {}",
+                        arity,
+                        ppr(e)
+                    )));
                 }
                 for v in t.iter() {
                     env2 = env2.push(v.clone());
@@ -810,12 +909,21 @@ pub fn bind_args(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
                 if let Some(v) = ctx.s0.get(*i) {
                     let _ = cache.set(v.clone());
                 }
-                out.push_slot(Slot::Thunk(Arc::new(Thunk { ir: a.clone(), env: env.clone(), cache })))
+                out.push_slot(Slot::Thunk(Arc::new(Thunk {
+                    ir: a.clone(),
+                    env: env.clone(),
+                    cache,
+                })))
             }
-            IrKind::OpRef(_) | IrKind::BuiltinRef(_) | IrKind::LocalOpRef(_) | IrKind::Lambda(..) => {
-                out.push(eval(ctx, a, env)?)
-            }
-            _ => out.push_slot(Slot::Thunk(Arc::new(Thunk { ir: a.clone(), env: env.clone(), cache: OnceLock::new() }))),
+            IrKind::OpRef(_)
+            | IrKind::BuiltinRef(_)
+            | IrKind::LocalOpRef(_)
+            | IrKind::Lambda(..) => out.push(eval(ctx, a, env)?),
+            _ => out.push_slot(Slot::Thunk(Arc::new(Thunk {
+                ir: a.clone(),
+                env: env.clone(),
+                cache: OnceLock::new(),
+            }))),
         };
     }
     Ok(out)
@@ -892,7 +1000,10 @@ pub mod callstack {
                 sp.col,
                 sp.end_line,
                 sp.end_col.saturating_sub(1),
-                spec.module_names.get(e.module as usize).map(|s| s.as_str()).unwrap_or("?")
+                spec.module_names
+                    .get(e.module as usize)
+                    .map(|s| s.as_str())
+                    .unwrap_or("?")
             ));
             depth += 1;
         }
@@ -951,9 +1062,14 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
             Ok(FALSE)
         }
-        Not(a) => Ok(Value::Bool(!expect_bool(eval(ctx, a, env)?, "The argument of ~")?)),
+        Not(a) => Ok(Value::Bool(!expect_bool(
+            eval(ctx, a, env)?,
+            "The argument of ~",
+        )?)),
         Eq(a, b) => Ok(Value::Bool(eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
-        Neq(a, b) => Ok(Value::Bool(!eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
+        Neq(a, b) => Ok(Value::Bool(
+            !eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?,
+        )),
         In(a, b) => {
             let x = eval(ctx, a, env)?;
             let s = eval(ctx, b, env)?;
@@ -1442,7 +1558,11 @@ pub fn bind_args_nocache(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
             Slot::Thunk(t) => {
                 let c = OnceLock::new();
                 let _ = c.set(nocache_marker().clone());
-                out.push_slot(Slot::Thunk(Arc::new(Thunk { ir: t.ir.clone(), env: t.env.clone(), cache: c })))
+                out.push_slot(Slot::Thunk(Arc::new(Thunk {
+                    ir: t.ir.clone(),
+                    env: t.env.clone(),
+                    cache: c,
+                })))
             }
             Slot::Val(v) => out.push(v.clone()),
             Slot::Let(..) => unreachable!(),
@@ -1486,7 +1606,9 @@ pub fn kind_string(v: &Value) -> &'static str {
             LazySet::Cap(..) => "a set of the form S \\cap T",
             LazySet::Cup(..) => "a set of the form S \\cup T",
             LazySet::Union(..) => "a set of the form UNION  S",
-            LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet => "a special set constant",
+            LazySet::Nat | LazySet::Int | LazySet::Real | LazySet::StringSet => {
+                "a special set constant"
+            }
             _ => "a set of the form {e1, ... ,eN}",
         },
     }
@@ -1499,7 +1621,13 @@ thread_local! {
 }
 
 pub fn enabled_binding(name: &str) -> Option<Value> {
-    ENABLED_NAMES.with(|m| m.borrow().iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.clone()))
+    ENABLED_NAMES.with(|m| {
+        m.borrow()
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+    })
 }
 
 pub fn push_enabled_binding(name: &str, v: Value) {
@@ -1573,10 +1701,16 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
         }
         _ => {
             let f = lookup(ctx, env, k)?;
-            let vals = args.iter().map(|a| eval(ctx, a, env)).collect::<VResult<Vec<_>>>()?;
+            let vals = args
+                .iter()
+                .map(|a| eval(ctx, a, env))
+                .collect::<VResult<Vec<_>>>()?;
             match f {
                 Value::Op(o) => o.call(&vals),
-                v => Err(gen_err(format!("Attempted to apply non-operator {}", ppr(&v)))),
+                v => Err(gen_err(format!(
+                    "Attempted to apply non-operator {}",
+                    ppr(&v)
+                ))),
             }
         }
     }
@@ -1604,7 +1738,11 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                 if let Some(i) = r.names.iter().position(|n| n == s) {
                     let mut values = r.values.clone();
                     values[i] = except_update(ctx, &r.values[i], &keys[1..], val, env)?;
-                    return Ok(Value::Record(Arc::new(crate::value::Record { names: r.names.clone(), values, order: r.order.clone() })));
+                    return Ok(Value::Record(Arc::new(crate::value::Record {
+                        names: r.names.clone(),
+                        values,
+                        order: r.order.clone(),
+                    })));
                 }
             }
             Ok(cur.clone())
@@ -1691,7 +1829,9 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
                 Ok(_) => Ok(FALSE),
                 Err(e) => {
                     let msg = crate::checker::error_text(&e);
-                    Ok(Value::Bool(Value::str(&msg).equals(&expected).unwrap_or(false)))
+                    Ok(Value::Bool(
+                        Value::str(&msg).equals(&expected).unwrap_or(false),
+                    ))
                 }
             };
         }
@@ -1705,8 +1845,18 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
     // a non-positive modulus) falls back to the general path with the same,
     // already evaluated arguments, so results and errors are unchanged.
     let vals = if args.len() == 2
-        && matches!(b, Bi::Plus | Bi::Minus | Bi::Times | Bi::Lt | Bi::Le | Bi::Gt | Bi::Ge | Bi::DotDot | Bi::Mod)
-    {
+        && matches!(
+            b,
+            Bi::Plus
+                | Bi::Minus
+                | Bi::Times
+                | Bi::Lt
+                | Bi::Le
+                | Bi::Gt
+                | Bi::Ge
+                | Bi::DotDot
+                | Bi::Mod
+        ) {
         let x = eval(ctx, &args[0], env)?;
         let y = eval(ctx, &args[1], env)?;
         if let (Value::Int(i), Value::Int(j)) = (&x, &y) {
@@ -1732,7 +1882,9 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
         }
         vec![x, y]
     } else {
-        args.iter().map(|a| eval(ctx, a, env)).collect::<VResult<Vec<_>>>()?
+        args.iter()
+            .map(|a| eval(ctx, a, env))
+            .collect::<VResult<Vec<_>>>()?
     };
     crate::modules::eval_builtin(ctx, b, vals).map_err(|mut e| {
         if let Some(rest) = e.msg.strip_prefix(crate::modules::NEEDS_LOCATION) {
@@ -1741,4 +1893,3 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
         e
     })
 }
-

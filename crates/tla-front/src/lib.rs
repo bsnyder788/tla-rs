@@ -34,13 +34,19 @@ pub const STANDARD_MODULES: &[(&str, &str)] = &[
     ("Toolbox", include_str!("../std/Toolbox.tla")),
     ("_TLCTrace", include_str!("../std/_TLCTrace.tla")),
     ("_TLCTracePlain", include_str!("../std/_TLCTracePlain.tla")),
-    ("_TLCActionTrace", include_str!("../std/_TLCActionTrace.tla")),
+    (
+        "_TLCActionTrace",
+        include_str!("../std/_TLCActionTrace.tla"),
+    ),
     ("_TLCTESpec", include_str!("../std/_TLCTESpec.tla")),
     ("_JsonTrace", include_str!("../std/_JsonTrace.tla")),
     ("_CBORTrace", include_str!("../std/_CBORTrace.tla")),
     ("_DotTrace", include_str!("../std/_DotTrace.tla")),
     ("_Possible", include_str!("../std/_Possible.tla")),
-    ("_TLAPlusCounterExample", include_str!("../std/_TLAPlusCounterExample.tla")),
+    (
+        "_TLAPlusCounterExample",
+        include_str!("../std/_TLAPlusCounterExample.tla"),
+    ),
 ];
 
 pub fn is_standard_module(name: &str) -> bool {
@@ -63,7 +69,11 @@ pub struct FrontError {
 
 impl std::fmt::Display for FrontError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} at line {}, column {} in {}", self.msg, self.line, self.col, self.file)
+        write!(
+            f,
+            "{} at line {}, column {} in {}",
+            self.msg, self.line, self.col, self.file
+        )
     }
 }
 
@@ -109,9 +119,18 @@ pub fn parse_source(src: &str, file: &str) -> Result<Module, FrontError> {
     parser::parse_module(src, file).map_err(|e| {
         let rep = parser::take_sany_report().unwrap_or_else(|| e.msg.clone());
         let path = Path::new(file);
-        let module = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let fatal = format!("In module {}\n\nCould not parse module {} from file {}", module, module, fname);
+        let module = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let fname = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let fatal = format!(
+            "In module {}\n\nCould not parse module {} from file {}",
+            module, module, fname
+        );
         FrontError {
             file: file.to_string(),
             msg: e.msg,
@@ -128,7 +147,9 @@ pub fn parse_source(src: &str, file: &str) -> Result<Module, FrontError> {
 /// by the platform path separator (`:` on Unix, `;` on Windows).
 pub fn library_paths() -> Vec<PathBuf> {
     match std::env::var_os("TLA_LIBRARY") {
-        Some(v) => std::env::split_paths(&v).filter(|p| !p.as_os_str().is_empty()).collect(),
+        Some(v) => std::env::split_paths(&v)
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect(),
         None => vec![],
     }
 }
@@ -143,7 +164,10 @@ pub fn library_paths() -> Vec<PathBuf> {
 pub fn load(root_file: &Path, extra_paths: &[PathBuf]) -> Result<ModuleSet, FrontError> {
     let root = parse_file(root_file)?;
     check_file_name(&root, root_file)?;
-    let dir = root_file.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let dir = root_file
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
     let mut sp = vec![dir];
     sp.extend(extra_paths.iter().cloned());
     sp.extend(library_paths());
@@ -157,16 +181,19 @@ pub fn load_from(root: Module, search_path: Vec<PathBuf>) -> Result<ModuleSet, F
     load_with(root, search_path, None)
 }
 
-fn load_with(root: Module, search_path: Vec<PathBuf>, root_file: Option<PathBuf>) -> Result<ModuleSet, FrontError> {
-    let mut set =
-        ModuleSet {
-            root: root.name.clone(),
-            modules: HashMap::new(),
-            order: vec![],
-            search_path,
-            root_file,
-            parsed: HashMap::new(),
-        };
+fn load_with(
+    root: Module,
+    search_path: Vec<PathBuf>,
+    root_file: Option<PathBuf>,
+) -> Result<ModuleSet, FrontError> {
+    let mut set = ModuleSet {
+        root: root.name.clone(),
+        modules: HashMap::new(),
+        order: vec![],
+        search_path,
+        root_file,
+        parsed: HashMap::new(),
+    };
     let root = Rc::new(root);
     register(&mut set, root.clone());
     let mut work = vec![root];
@@ -175,14 +202,21 @@ fn load_with(root: Module, search_path: Vec<PathBuf>, root_file: Option<PathBuf>
             if set.modules.contains_key(&dep) {
                 continue;
             }
-            let md = Rc::new(find_module(&set.search_path, set.root_file.as_deref(), &dep, &m.file).map_err(|mut e| {
-                if e.msg.starts_with("Cannot find source file") {
-                    // SpecObj: "Cannot find source file for module X imported in module M."
-                    let msg = format!("Cannot find source file for module {} imported in module {}.", dep, m.name);
-                    e.sany_fatal = Some(format!("In module {}\n\n{}", m.name, msg));
-                }
-                e
-            })?);
+            let md = Rc::new(
+                find_module(&set.search_path, set.root_file.as_deref(), &dep, &m.file).map_err(
+                    |mut e| {
+                        if e.msg.starts_with("Cannot find source file") {
+                            // SpecObj: "Cannot find source file for module X imported in module M."
+                            let msg = format!(
+                                "Cannot find source file for module {} imported in module {}.",
+                                dep, m.name
+                            );
+                            e.sany_fatal = Some(format!("In module {}\n\n{}", m.name, msg));
+                        }
+                        e
+                    },
+                )?,
+            );
             register(&mut set, md.clone());
             work.push(md);
         }
@@ -246,7 +280,12 @@ fn collect_expr_instances(d: &ast::OpDef, out: &mut Vec<String>) {
     }
 }
 
-fn find_module(search_path: &[PathBuf], root_file: Option<&Path>, name: &str, from: &str) -> Result<Module, FrontError> {
+fn find_module(
+    search_path: &[PathBuf],
+    root_file: Option<&Path>,
+    name: &str,
+    from: &str,
+) -> Result<Module, FrontError> {
     for dir in search_path {
         let p = dir.join(format!("{}.tla", name));
         if p.exists() {
@@ -282,8 +321,14 @@ pub fn sany_parse_failure_output(root: &str, e: &FrontError) -> Option<String> {
     let mut fatal = e.sany_fatal.clone()?;
     // The root file is named as given on the command line.
     if e.file == format!("{}.tla", root) {
-        if let Some(f) = Path::new(&e.file).file_name().map(|f| f.to_string_lossy().into_owned()) {
-            fatal = fatal.replace(&format!("from file {}", f), &format!("from file {}", e.file));
+        if let Some(f) = Path::new(&e.file)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+        {
+            fatal = fatal.replace(
+                &format!("from file {}", f),
+                &format!("from file {}", e.file),
+            );
         }
     }
     let fatal = &fatal;
@@ -292,7 +337,10 @@ pub fn sany_parse_failure_output(root: &str, e: &FrontError) -> Option<String> {
         out.push_str(rep);
         out.push('\n');
     }
-    out.push_str(&format!("\nFatal errors while parsing TLA+ spec in file {}\n\n", root));
+    out.push_str(&format!(
+        "\nFatal errors while parsing TLA+ spec in file {}\n\n",
+        root
+    ));
     out.push_str(fatal);
     out.push('\n');
     out.push_str(&format!("*** Errors: 1\n\n{}\n\n\n", fatal));
@@ -301,11 +349,17 @@ pub fn sany_parse_failure_output(root: &str, e: &FrontError) -> Option<String> {
 
 /// `ParseUnit`: the top-level module of a file must be named like the file.
 fn check_file_name(m: &Module, path: &Path) -> Result<(), FrontError> {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if stem == m.name {
         return Ok(());
     }
-    let msg = format!("File name '{}' does not match the name '{}' of the top level module it contains.", stem, m.name);
+    let msg = format!(
+        "File name '{}' does not match the name '{}' of the top level module it contains.",
+        stem, m.name
+    );
     Err(FrontError {
         file: path.display().to_string(),
         msg: msg.clone(),
@@ -358,11 +412,15 @@ fn is_monolith_header(line: &str, name: &str) -> bool {
         return false;
     }
     let rest = line[i..].trim_start();
-    let Some(rest) = rest.strip_prefix("MODULE") else { return false };
+    let Some(rest) = rest.strip_prefix("MODULE") else {
+        return false;
+    };
     if !rest.starts_with(|c: char| c.is_whitespace()) {
         return false;
     }
-    let Some(rest) = rest.trim_start().strip_prefix(name) else { return false };
+    let Some(rest) = rest.trim_start().strip_prefix(name) else {
+        return false;
+    };
     let rest = rest.trim_start();
     let dashes = rest.bytes().take_while(|&c| c == b'-').count();
     dashes >= 3 && dashes == rest.len()

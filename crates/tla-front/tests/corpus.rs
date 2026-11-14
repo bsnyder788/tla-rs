@@ -19,11 +19,17 @@ struct CorpusTest {
 
 fn is_header(l: &str) -> bool {
     let t = l.trim_end_matches('\r');
-    t.len() > 6 && t.ends_with("|||") && t[..t.len() - 3].chars().all(|c| c == '=') && t.len() - 3 >= 3
+    t.len() > 6
+        && t.ends_with("|||")
+        && t[..t.len() - 3].chars().all(|c| c == '=')
+        && t.len() - 3 >= 3
 }
 fn is_sep(l: &str) -> bool {
     let t = l.trim_end_matches('\r');
-    t.len() > 6 && t.ends_with("|||") && t[..t.len() - 3].chars().all(|c| c == '-') && t.len() - 3 >= 3
+    t.len() > 6
+        && t.ends_with("|||")
+        && t[..t.len() - 3].chars().all(|c| c == '-')
+        && t.len() - 3 >= 3
 }
 
 fn parse_corpus(path: &Path) -> Vec<CorpusTest> {
@@ -49,9 +55,23 @@ fn parse_corpus(path: &Path) -> Vec<CorpusTest> {
             input.push('\n');
             i += 1;
         }
-        let name = header.iter().take_while(|l| !l.starts_with(':')).cloned().collect::<Vec<_>>().join("\n");
-        let attrs = header.iter().filter(|l| l.starts_with(':')).map(|l| l[1..].trim().to_lowercase()).collect();
-        out.push(CorpusTest { file: path.to_path_buf(), name: name.trim().to_string(), attrs, input });
+        let name = header
+            .iter()
+            .take_while(|l| !l.starts_with(':'))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let attrs = header
+            .iter()
+            .filter(|l| l.starts_with(':'))
+            .map(|l| l[1..].trim().to_lowercase())
+            .collect();
+        out.push(CorpusTest {
+            file: path.to_path_buf(),
+            name: name.trim().to_string(),
+            attrs,
+            input,
+        });
     }
     out
 }
@@ -98,7 +118,9 @@ fn syntax_corpus() {
             }
             n += 1;
             let is_error = t.attrs.iter().any(|a| a == "error");
-            let expect_fail = EXPECTED_FAILURES.iter().any(|x| x.eq_ignore_ascii_case(&t.name));
+            let expect_fail = EXPECTED_FAILURES
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&t.name));
             let accepted = tla_front::parse_source(&t.input, "Test.tla");
             // SANY's behaviour: error tests are rejected, others accepted;
             // known deviations behave the other way.
@@ -119,5 +141,11 @@ fn syntax_corpus() {
         }
     }
     assert!(n > 150, "found only {} corpus tests", n);
-    assert!(bad.is_empty(), "{} of {} corpus tests mismatch:\n{}", bad.len(), n, bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "{} of {} corpus tests mismatch:\n{}",
+        bad.len(),
+        n,
+        bad.join("\n")
+    );
 }

@@ -22,7 +22,13 @@ pub struct Ir {
 
 impl Ir {
     pub fn new(kind: IrKind, span: Span, module: u32) -> IrRef {
-        Arc::new(Ir { kind, span, module, primed: AtomicBool::new(true), state: AtomicBool::new(true) })
+        Arc::new(Ir {
+            kind,
+            span,
+            module,
+            primed: AtomicBool::new(true),
+            state: AtomicBool::new(true),
+        })
     }
     #[inline]
     pub fn is_primed(&self) -> bool {
