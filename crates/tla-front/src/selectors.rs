@@ -173,7 +173,7 @@ impl<'a> Rewriter<'a> {
                         _ => None,
                     }
                 }
-                Unit::Assume(Some(n), e) if n == name => return Some((m.to_string(), Head::Thm(vec![e.clone()], false))),
+                Unit::Assume(Some(n), e, _) if n == name => return Some((m.to_string(), Head::Thm(vec![e.clone()], false))),
                 Unit::TheoremFull(t) if t.name.as_deref() == Some(name) => {
                     return Some((
                         m.to_string(),
@@ -308,7 +308,13 @@ impl<'a> Rewriter<'a> {
                 if !a.is_empty() {
                     return None;
                 }
-                if let ExprKind::Let(defs, b) = &cur.kind {
+                // Labels are transparent; a LET's definitions stay in scope
+                // of the selected subexpression.
+                let mut c = cur.clone();
+                while let ExprKind::Label(_, b) = &c.kind {
+                    c = b.clone();
+                }
+                if let ExprKind::Let(defs, b) = &c.kind {
                     arg_num(s, 1)?;
                     lets.push(defs.clone());
                     cur = b.clone();
@@ -477,7 +483,7 @@ impl<'a> Rewriter<'a> {
             .map(|u| match u {
                 Unit::Def(d) => Unit::Def(self.def(m, d)),
                 Unit::Instance(i) => Unit::Instance(self.inst(m, i)),
-                Unit::Assume(n, e) => Unit::Assume(n.clone(), self.expr(m, e)),
+                Unit::Assume(n, e, ax) => Unit::Assume(n.clone(), self.expr(m, e), *ax),
                 Unit::Theorem(n, e) => Unit::Theorem(n.clone(), self.expr(m, e)),
                 Unit::TheoremFull(t) => match &t.stmt {
                     Statement::Expr(e) => Unit::TheoremFull(Rc::new(Theorem {
@@ -532,7 +538,7 @@ fn module_has_paths(m: &Module) -> bool {
             DefKind::Op { body, .. } | DefKind::Fun { body, .. } => contains_selector(body),
             DefKind::Inst { inst, .. } => inst.subst.iter().any(|(_, e)| contains_selector(e)),
         },
-        Unit::Assume(_, e) | Unit::Theorem(_, e) => contains_selector(e),
+        Unit::Assume(_, e, _) | Unit::Theorem(_, e) => contains_selector(e),
         Unit::Instance(i) => i.subst.iter().any(|(_, e)| contains_selector(e)),
         Unit::TheoremFull(t) => matches!(&t.stmt, Statement::Expr(e) if contains_selector(e)),
         _ => false,
@@ -596,7 +602,7 @@ pub fn rewrite(ms: &mut ModuleSet) {
                     DefKind::Op { body, .. } | DefKind::Fun { body, .. } => note(body),
                     DefKind::Inst { inst, .. } => inst.subst.iter().for_each(|(_, e)| note(e)),
                 },
-                Unit::Assume(_, e) | Unit::Theorem(_, e) => note(e),
+                Unit::Assume(_, e, _) | Unit::Theorem(_, e) => note(e),
                 Unit::Instance(i) => i.subst.iter().for_each(|(_, e)| note(e)),
                 _ => {}
             }
@@ -648,7 +654,7 @@ pub fn rewrite(ms: &mut ModuleSet) {
             .position(|u| match u {
                 Unit::Def(d) => d.name == s.after,
                 Unit::TheoremFull(t) => t.name.as_deref() == Some(s.after.as_str()),
-                Unit::Assume(Some(n), _) => *n == s.after,
+                Unit::Assume(Some(n), ..) => *n == s.after,
                 _ => false,
             })
             .map(|i| i + 1)

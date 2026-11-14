@@ -329,6 +329,12 @@ pub struct ExtraNames {
 pub const SANY_SEMANTIC_ERROR: i32 = -4200;
 
 fn sany_error(e: crate::compile::CompileError) -> (i32, Vec<String>) {
+    // SpecProcessor.processConstants (TLC, not SANY) reports unassigned constants.
+    if let Some(rest) = e.msg.strip_prefix("The constant parameter ") {
+        if let Some(name) = rest.strip_suffix(" is not assigned a value by the configuration file.") {
+            return (ec::TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM, vec![name.to_string()]);
+        }
+    }
     if e.span.line == 0 {
         return (ec::GENERAL, vec![e.msg]);
     }
@@ -1015,6 +1021,14 @@ pub fn run(opts: &Options) -> i32 {
             mp::print_error(ec::TLC_PARSING_FAILED, &[]);
             finish(start);
             return ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED);
+        }
+        Err((code, params)) if code == ec::TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM => {
+            // Raised by TLC's SpecProcessor, i.e. after SANY and "Starting...".
+            mp::print_message(ec::TLC_SANY_END, &[]);
+            mp::print_message(ec::TLC_STARTING, &[]);
+            mp::print_error(code, &params);
+            finish(start);
+            return ec::error_constant_to_exit_status(code);
         }
         Err((code, params)) => {
             // If SANY's semantic analysis rejects the spec, report it the way

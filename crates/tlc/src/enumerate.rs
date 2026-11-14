@@ -309,6 +309,22 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 Ok(())
             }
+            // Tool.getInitStates/getNextStates OPCODE_implies: P => Q
+            // enumerates Q when P holds.
+            Implies(p, q) => match self.eval_v(p, env)? {
+                Value::Bool(true) => self.gen(q, env, cont),
+                Value::Bool(false) => self.resume(cont),
+                v => Err(crate::value::EvalError::new(match self.mode {
+                    Mode::Init => format!(
+                        "In computing initial states of a predicate of form P => Q, P was {}\n.",
+                        crate::eval::kind_string(&v)
+                    ),
+                    Mode::Next => format!(
+                        "In computing next states of a predicate of the form P => Q, P was\n{}.",
+                        crate::eval::kind_string(&v)
+                    ),
+                })),
+            },
             If(c, a, b) => {
                 if self.eval_b(c, env)? {
                     self.gen(a, env, cont)
@@ -522,6 +538,20 @@ impl<'a, 's> Gen<'a, 's> {
                     })?;
                 }
                 self.forall(body, &envs, cont)
+            }
+            FunApp(f, a) => {
+                let fv = self.eval_v(f, env)?;
+                if matches!(fv, Value::FcnLambda(_)) {
+                    let arg = self.eval_v(a, env)?;
+                    if let Some((body, env2)) = crate::eval::lambda_body_env(&fv, &arg)? {
+                        return self.gen(&body, &env2, cont);
+                    }
+                }
+                if self.eval_b(ir, env)? {
+                    self.resume(cont)
+                } else {
+                    Ok(())
+                }
             }
             Unchanged(e) if self.mode == Mode::Next => self.unchanged(e, env, cont),
             BoxAction(a, v) if self.mode == Mode::Next => {

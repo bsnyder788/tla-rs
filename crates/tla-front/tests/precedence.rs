@@ -223,7 +223,7 @@ fn is_ident(e: &Expr) -> bool {
 fn assume_expr(src: &str) -> Result<Expr, String> {
     let m = tla_front::parse_source(src, "Test.tla").map_err(|e| e.msg)?;
     match &m.units[0] {
-        Unit::Assume(_, e) => Ok(e.clone()),
+        Unit::Assume(_, e, _) => Ok(e.clone()),
         u => panic!("{:?}", u),
     }
 }

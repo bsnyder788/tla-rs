@@ -285,7 +285,7 @@ impl<'a> Sim<'a> {
                         }
                     }
                 }
-                Unit::Assume(Some(n), _) | Unit::Theorem(Some(n), _) => b.put(n, Class::Thm, false, &me),
+                Unit::Assume(Some(n), ..) | Unit::Theorem(Some(n), _) => b.put(n, Class::Thm, false, &me),
                 Unit::TheoremFull(t) => {
                     if let Some(n) = &t.name {
                         b.put(n, Class::Thm, false, &me);

@@ -547,7 +547,7 @@ impl<'a> Analyzer<'a> {
                 Unit::Constants(cs) => cs.first().map(|d| ("A declaration", d.span)),
                 Unit::Module(inner) => Some(("A MODULE ", inner.span)),
                 Unit::TheoremFull(t) => Some((if t.proof.is_some() { "A proof" } else { "A THEOREM" }, t.span)),
-                Unit::Assume(_, e) => Some(("An ASSUME", e.span)),
+                Unit::Assume(_, e, _) => Some(("An ASSUME", e.span)),
                 Unit::UseOrHide(uh) => Some(("A USE or HIDE", uh.span)),
                 _ => None,
             };
@@ -614,7 +614,7 @@ impl<'a> Analyzer<'a> {
                         }
                     }
                 }
-                Unit::Assume(name, e) => {
+                Unit::Assume(name, e, _) => {
                     let saved_def = std::mem::replace(&mut sc.in_def, name.is_some());
                     let lvl = self.expr(&mut sc, e);
                     sc.in_def = saved_def;
@@ -722,7 +722,7 @@ impl<'a> Analyzer<'a> {
             };
             for u in &m.units {
                 match u {
-                    Unit::Assume(_, e) => merge(occ_max_at(e, 3)),
+                    Unit::Assume(_, e, _) => merge(occ_max_at(e, 3)),
                     Unit::TheoremFull(t) => match &t.stmt {
                         Statement::Expr(e) => merge(occ_max_at(e, 3)),
                         Statement::AssumeProve(ap) => {

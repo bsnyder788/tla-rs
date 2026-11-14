@@ -266,6 +266,17 @@ impl FcnFn for LambdaFcn {
     }
 }
 
+/// Tool.getInitStates/getNextStates OPCODE_fa: when `f` is a (not yet
+/// materialized) FcnLambdaValue, TLC enumerates the function's body with the
+/// parameter bound (`getFcnContext`) instead of evaluating `f[arg]`.
+pub(crate) fn lambda_body_env(f: &Value, arg: &Value) -> VResult<Option<(IrRef, Env)>> {
+    let Value::FcnLambda(fl) = f else { return Ok(None) };
+    let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() else { return Ok(None) };
+    l.check_arg(arg)?;
+    let env = bind_fcn_arg(&l.bounds, &l.env, arg)?;
+    Ok(Some((l.body.clone(), env)))
+}
+
 impl LambdaFcn {
     /// `Values.ppr(FcnLambdaValue.toString())`: the expanded function
     /// (`toFcnRcd`), or the symbolic form if it cannot be computed.
@@ -1101,6 +1112,7 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 ))),
             }
         }
+        Fail(m) => Err(EvalError::new(m.clone())),
         ChooseUnbounded(_) => Err(gen_err(
             "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).",
         )),

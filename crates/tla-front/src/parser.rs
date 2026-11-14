@@ -1149,6 +1149,8 @@ impl Parser {
 
     fn assumption_inner(&mut self) -> PResult<Unit> {
         self.bpa();
+        // AssumeNode.isAxiom: the keyword as written is AXIOM.
+        let axiom = self.tok(0).image == "AXIOM";
         self.advance();
         let mut name = None;
         // LOOKAHEAD(2) [DEFBREAK] Identifier ==
@@ -1168,7 +1170,7 @@ impl Parser {
         self.belch_def();
         self.expecting = "Expression".into();
         let (e, _) = self.expression()?;
-        Ok(Unit::Assume(name, e))
+        Ok(Unit::Assume(name, e, axiom))
     }
 
     // ----------------------------------------------------------- proofs

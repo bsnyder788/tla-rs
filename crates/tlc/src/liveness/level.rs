@@ -108,8 +108,11 @@ impl<'a> Leveler<'a> {
     fn bounds_body(&mut self, bs: &[BoundIr], body: &IrRef, env: &Env, st: &mut Vec<u8>) -> u8 {
         let base = st.len();
         let mut l = 0;
+        // Every bound set is evaluated in the enclosing scope.
         for b in bs {
             l = l.max(self.lvl(b.set(), env, st));
+        }
+        for b in bs {
             for _ in 0..b.slots() {
                 st.push(0);
             }
@@ -241,7 +244,7 @@ pub fn has_free_locals(ir: &IrRef) -> bool {
 fn free_bounds(bs: &[BoundIr], body: &IrRef, depth: usize) -> bool {
     let mut d = depth;
     for b in bs {
-        if free(b.set(), d) {
+        if free(b.set(), depth) {
             return true;
         }
         d += b.slots();

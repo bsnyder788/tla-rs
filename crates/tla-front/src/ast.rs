@@ -34,7 +34,8 @@ pub enum Unit {
     /// RECURSIVE F(_), G
     Recursive(Vec<OpDecl>),
     Instance(Instance),
-    Assume(Option<String>, Expr),
+    /// (name, statement, declared with AXIOM)
+    Assume(Option<String>, Expr, bool),
     /// Legacy: no longer produced by the parser (see [`Unit::TheoremFull`]).
     Theorem(Option<String>, Expr),
     /// THEOREM / PROPOSITION / LEMMA / COROLLARY with its statement and proof.

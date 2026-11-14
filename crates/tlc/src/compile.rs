@@ -486,7 +486,8 @@ impl<'a> Compiler<'a> {
             let c = self.ctx_for(&mname, None, 0)?;
             let m = self.ctxs[c].module.clone();
             for u in &m.units {
-                if let Unit::Assume(name, e) = u {
+                // Tool.checkAssumptions skips assumptions declared with AXIOM.
+                if let Unit::Assume(name, e, false) = u {
                     let mut scope = vec![];
                     let ir = self.expr(c, &mut scope, e)?;
                     assumes.push((ir, name.clone()));
@@ -608,13 +609,13 @@ impl<'a> Compiler<'a> {
     }
 
     fn bounds(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, bs: &[ast::Bound]) -> CResult<Vec<BoundIr>> {
-        // Bound sets are evaluated outside the scope of the bound variables, but
-        // later bounds may not reference earlier bound variables either in TLA+.
-        // We compile each set with the scope as it is at that point (variables of
-        // earlier bounds are pushed), which matches evaluation order.
-        let mut out = vec![];
+        // All bound sets are evaluated outside the scope of the bound variables
+        // (TLC's ContextEnumerator evaluates every domain in the enclosing
+        // context), so each set is compiled in the scope before any bound
+        // variable is pushed; the variables are pushed afterwards.
+        let mut sets = vec![];
         for b in bs {
-            let set = match &b.set {
+            sets.push(match &b.set {
                 Some(s) => self.expr(ctx, scope, s)?,
                 None => {
                     return err(
@@ -623,7 +624,10 @@ impl<'a> Compiler<'a> {
                         Span::default(),
                     )
                 }
-            };
+            });
+        }
+        let mut out = vec![];
+        for (b, set) in bs.iter().zip(sets) {
             match &b.pat {
                 ast::BoundPat::Names(ns) => {
                     for n in ns {
@@ -737,11 +741,12 @@ impl<'a> Compiler<'a> {
             ExprKind::Forall(bs, body) | ExprKind::Exists(bs, body) => {
                 let is_all = matches!(e.kind, ExprKind::Forall(..));
                 if bs.iter().any(|b| b.set.is_none()) {
-                    return err(
-                        "TLC encountered an unbounded quantifier, which it cannot evaluate.",
-                        &self.mname(ctx),
-                        sp,
-                    );
+                    // Tool OPCODE_ue / OPCODE_uf: only an error when evaluated.
+                    let q = if is_all { "\\A" } else { "\\E" };
+                    return Ok(self.mk(ctx, IrKind::Fail(format!(
+                        "TLC attempted to evaluate an unbounded {}.\nMake sure that the expression is of form {} x \\in S: P(x).",
+                        q, q
+                    )), sp));
                 }
                 let b = self.bounds(ctx, scope, bs)?;
                 let body = self.expr(ctx, scope, body)?;
@@ -1113,7 +1118,20 @@ impl<'a> Compiler<'a> {
                 let prefix = self.ops[id].nargs - own;
                 if args.is_empty() && own > 0 {
                     if prefix > 0 {
-                        return err("Passing an instance operator as an argument is not supported yet", &self.mname(ctx), sp);
+                        if via_path {
+                            return err("Passing an instance operator as an argument is not supported yet", &self.mname(ctx), sp);
+                        }
+                        // LAMBDA p1..pn : Op(<instance params>, p1..pn)
+                        for _ in 0..own {
+                            scope.push(ScopeEnt { name: String::new(), kind: SK::Val });
+                        }
+                        let mut all = self.prefix_args(ctx, scope, prefix, sp);
+                        for j in 0..own {
+                            all.push(self.mk(ctx, IrKind::Local(own - 1 - j), sp));
+                        }
+                        scope.truncate(scope.len() - own);
+                        let call = self.mk(ctx, IrKind::Call(id, all), sp);
+                        return Ok(self.mk(ctx, IrKind::Lambda(own, call), sp));
                     }
                     IrKind::OpRef(id)
                 } else {

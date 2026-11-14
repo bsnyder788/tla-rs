@@ -121,6 +121,9 @@ pub enum IrKind {
     Choose(BoundIr, IrRef),
     /// Unbounded CHOOSE x : P (only usable with special forms).
     ChooseUnbounded(IrRef),
+    /// An expression TLC compiles but cannot evaluate (e.g. an unbounded
+    /// quantifier): evaluating it raises `Assert.fail(msg)`.
+    Fail(String),
     SetEnum(Vec<IrRef>),
     SetFilter(BoundIr, IrRef),
     SetMap(IrRef, Vec<BoundIr>),
