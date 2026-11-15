@@ -2558,7 +2558,8 @@ def main():
 PKG_NOTES = OrderedDict([
     ("formatter", "TLA+ source formatter (tlaplus formatter): no Rust counterpart yet"),
     ("org.apache.commons", "vendored third-party library test: out of scope"),
-    ("pcal", "PlusCal translator: not ported"),
+    ("pcal", "PlusCal translator unit tests: the translator is ported (crates/pcal, verified "
+             "byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not"),
     ("tla2sany.xml", "SANY XML exporter: not ported"),
     ("tla2sany", "SANY parser / semantic analysis unit tests: to be ported against tla-front"),
     ("tlc2.debug", "TLC debugger (DAP): not ported"),
@@ -2579,6 +2580,38 @@ PKG_NOTES = OrderedDict([
     ("tlc2.value", "value unit tests: ported by hand where the Rust API exists"),
     ("tlc2", "TLC front-end / option parsing: not ported"),
     ("util", "util (FilenameToStream, ToolIO, ...): not ported"),
+])
+
+
+# Java test classes ported outside crates/tlc/tests (mostly data-driven, so the
+# number of Rust tests does not match the number of Java @Test methods):
+# fqcn -> (Rust location, status).
+_FS = "crates/tla-front/tests/"
+PORTED_ELSEWHERE = OrderedDict([
+    ("tla2sany.parser.TlaPlusSyntaxCorpusTests", (_FS + "corpus.rs", "ported: all 355 corpus cases")),
+    ("tla2sany.parser.OperatorPrecedenceTests", (_FS + "precedence.rs", "ported")),
+    ("tla2sany.parser.OperatorAssociativityTests", (_FS + "precedence.rs", "ported")),
+    ("tla2sany.parser.CanonicalOperatorTests", (_FS + "precedence.rs", "ported")),
+    ("tla2sany.parser.ParseErrorTests", (_FS + "parser_misc.rs", "ported")),
+    ("tla2sany.parser.ProofTests", (_FS + "parser_misc.rs", "ported")),
+    ("tla2sany.parser.BelchDefTests", (_FS + "parser_misc.rs", "ported")),
+    ("tla2sany.parser.TokenizerTests", (_FS + "parser_misc.rs", "ported")),
+    ("tla2sany.parser.IncrementalSyntaxParseTests", (_FS + "parser_misc.rs", "ported")),
+    ("tla2sany.semantic.SemanticErrorCorpusTests", (_FS + "semantic.rs",
+        "ported: one test per corpus file; the PlusCal-checksum warnings 4803-4805 are ignored")),
+    ("tla2sany.semantic.SemanticCorpusTests", (_FS + "semantic.rs", "ported")),
+    ("tla2sany.semantic.TestLevelChecking", (_FS + "semantic.rs", "ported (51 cases)")),
+    ("tla2sany.semantic.TestErrors", (_FS + "semantic.rs", "ported")),
+    ("tla2sany.Github723Test", (_FS + "semantic.rs", "ported")),
+    ("tla2sany.RecursiveDefDeclMismatchTest", (_FS + "semantic.rs", "ported")),
+    ("tla2sany.drivers.IllegalOperatorTest", (_FS + "semantic.rs", "ported")),
+    ("tla2sany.drivers.Github429Test", (_FS + "semantic.rs", "ported")),
+    ("tla2sany.semantic.TestSubexpressionSelectors", (_FS + "semantic.rs",
+        "ignored: inspects resolved semantic nodes through the Java API")),
+    ("tla2sany.semantic.TestInstanceNode", (_FS + "semantic.rs",
+        "ignored: inspects InstanceNode objects through the Java API")),
+    ("tla2sany.semantic.NestedModuleInstanceTest", (_FS + "semantic.rs",
+        "ignored: inspects InstanceNode objects through the Java API")),
 ])
 
 
@@ -2626,6 +2659,7 @@ def write_doc(path, inventory, tests, out_dir):
     L.append("  (one Rust `#[test]` per Java `@Test`, incl. inherited ones). Tests the converter cannot translate")
     L.append("  are emitted with `#[ignore = \"port: <reason>\"]` and `// TODO port` comments.")
     L.append("* Unit tests of pure functions (values, FP64) are ported by hand into `crates/tlc/tests/unit_*.rs`.")
+    L.append("* SANY parser/semantic tests are ported (mostly data-driven) in `crates/tla-front/tests/`.")
     L.append("* Everything else is listed as *not yet ported* with a note.")
     L.append("")
     mc_total = len(tests)
@@ -2633,6 +2667,7 @@ def write_doc(path, inventory, tests, out_dir):
     non = [c for c in inventory if not c["mctc"] and c["tests"] > 0]
     non_total = sum(c["tests"] for c in non)
     hand_total = sum(len(hand.get(c["class"], [])) for c in non)
+    elsewhere = [c for c in non if c["class"] in PORTED_ELSEWHERE and c["class"] not in hand]
     hand_ign = sum(sum(1 for x in hand.get(c["class"], []) if x[2]) for c in non)
     L.append("## Totals")
     L.append("")
@@ -2642,7 +2677,9 @@ def write_doc(path, inventory, tests, out_dir):
     L.append("| ModelCheckerTestCase (generated) | %d | %d | %d | %d |" % (len(mcc), mc_total, mc_total, mc_ign))
     hc = [c for c in non if c["class"] in hand]
     L.append("| Unit tests ported by hand | %d | %d | %d | %d |" % (len(hc), sum(c["tests"] for c in hc), hand_total, hand_ign))
-    nc = [c for c in non if c["class"] not in hand]
+    L.append("| Ported in `crates/tla-front/tests` (data-driven) | %d | %d | see below | see below |"
+             % (len(elsewhere), sum(c["tests"] for c in elsewhere)))
+    nc = [c for c in non if c["class"] not in hand and c["class"] not in PORTED_ELSEWHERE]
     L.append("| Not yet ported | %d | %d | 0 | - |" % (len(nc), sum(c["tests"] for c in nc)))
     L.append("| **All** | %d | %d | %d | %d |" % (len(mcc) + len(non), mc_total + non_total, mc_total + hand_total,
                                                    mc_ign + hand_ign))
@@ -2695,6 +2732,9 @@ def write_doc(path, inventory, tests, out_dir):
             ni = sum(1 for x in h if x[2])
             st = "ported by hand (%d tests, %d ignored)" % (len(h), ni)
             L.append("| `%s` | %d | %s | %s |" % (c["class"], c["tests"], ", ".join("`%s`" % f for f in files), st))
+        elif c["class"] in PORTED_ELSEWHERE:
+            loc, st = PORTED_ELSEWHERE[c["class"]]
+            L.append("| `%s` | %d | `%s` | %s |" % (c["class"], c["tests"], loc, st))
         else:
             L.append("| `%s` | %d | - | not yet ported: %s |" % (c["class"], c["tests"], pkg_note(c["class"])))
     L.append("")
