@@ -4,7 +4,10 @@
 //! INSTANCE'd modules from the spec directory and the bundled standard modules).
 
 pub mod ast;
+mod gen_expr;
+mod generator;
 pub mod intern;
+mod level;
 pub mod lexer;
 pub mod parser;
 pub mod selectors;
@@ -173,12 +176,355 @@ pub fn load(root_file: &Path, extra_paths: &[PathBuf]) -> Result<ModuleSet, Fron
     sp.extend(library_paths());
     let mut set = load_with(root, sp, Some(root_file.to_path_buf()))?;
     set.root_file = Some(root_file.to_path_buf());
+    intern_string_literals(&set);
     selectors::rewrite(&mut set);
     Ok(set)
 }
 
 pub fn load_from(root: Module, search_path: Vec<PathBuf>) -> Result<ModuleSet, FrontError> {
-    load_with(root, search_path, None)
+    let set = load_with(root, search_path, None)?;
+    intern_string_literals(&set);
+    Ok(set)
+}
+
+/// Intern the contents of all string literals in the order SANY creates
+/// their `StringNode`s: file modules in `SpecObj.semanticAnalysisVector`
+/// order (`calculateDependencies`: extendees, then instancees, then the
+/// module itself, starting from the root), and within a file in the order
+/// the `Generator` visits the syntax tree. (Identifiers and numbers are
+/// interned earlier, by the lexer, when the files are parsed.)
+pub fn intern_string_literals(set: &ModuleSet) {
+    use ast::*;
+    // Names of nested modules (not separate files).
+    let mut nested: std::collections::HashSet<String> = std::collections::HashSet::new();
+    fn collect_nested(m: &Module, out: &mut std::collections::HashSet<String>) {
+        for u in &m.units {
+            if let Unit::Module(inner) = u {
+                out.insert(inner.name.clone());
+                collect_nested(inner, out);
+            }
+        }
+    }
+    for m in set.modules.values() {
+        collect_nested(m, &mut nested);
+    }
+    // Extendees and instancees of a file (its module and nested modules).
+    fn file_deps(m: &Module, ext: &mut Vec<String>, inst: &mut Vec<String>) {
+        ext.extend(m.extends.iter().cloned());
+        fn e(x: &Expr, inst: &mut Vec<String>) {
+            walk_expr(x, &mut |y| {
+                if let ExprKind::Let(defs, _) = &y.kind {
+                    for d in defs {
+                        if let DefKind::Inst { inst: i, .. } = &d.kind {
+                            inst.push(i.module.clone());
+                        }
+                    }
+                }
+            });
+        }
+        fn proof(p: &Proof, inst: &mut Vec<String>) {
+            if let ProofKind::Steps { steps, .. } = &p.kind {
+                for s in steps {
+                    match &s.kind {
+                        StepKind::Instance(i) => inst.push(i.module.clone()),
+                        StepKind::Define(ds) => {
+                            for d in ds {
+                                def(d, inst);
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Some(p) = &s.proof {
+                        proof(p, inst);
+                    }
+                }
+            }
+        }
+        fn def(d: &OpDef, inst: &mut Vec<String>) {
+            match &d.kind {
+                DefKind::Op { body, .. } => e(body, inst),
+                DefKind::Fun { body, .. } => e(body, inst),
+                DefKind::Inst { inst: i, .. } => inst.push(i.module.clone()),
+            }
+        }
+        for u in &m.units {
+            match u {
+                Unit::Def(d) => def(d, inst),
+                Unit::Instance(i) => inst.push(i.module.clone()),
+                Unit::Module(inner) => file_deps(inner, ext, inst),
+                Unit::TheoremFull(t) => {
+                    if let Some(p) = &t.proof {
+                        proof(p, inst);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn calc(
+        set: &ModuleSet,
+        name: &str,
+        nested: &std::collections::HashSet<String>,
+        visiting: &mut Vec<String>,
+        out: &mut Vec<String>,
+    ) {
+        if out.iter().any(|n| n == name) || visiting.iter().any(|n| n == name) {
+            return;
+        }
+        let Some(m) = set.modules.get(name) else {
+            return;
+        };
+        visiting.push(name.to_string());
+        let (mut ext, mut inst) = (vec![], vec![]);
+        file_deps(m, &mut ext, &mut inst);
+        for d in ext.iter().chain(inst.iter()) {
+            if !nested.contains(d) {
+                calc(set, d, nested, visiting, out);
+            }
+        }
+        visiting.pop();
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    let mut order = vec![];
+    calc(set, &set.root, &nested, &mut vec![], &mut order);
+    for n in &order {
+        if let Some(m) = set.modules.get(n) {
+            intern_module_strings(m);
+        }
+    }
+}
+
+/// Visit `e` and its subexpressions (pre-order, LET definitions included).
+fn walk_expr(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
+    use ast::*;
+    f(e);
+    let mut sub = |x: &Expr| walk_expr(x, f);
+    match &e.kind {
+        ExprKind::Let(defs, b) => {
+            for d in defs {
+                match &d.kind {
+                    DefKind::Op { body, .. } => sub(body),
+                    DefKind::Fun { bounds, body } => {
+                        for x in bounds.iter().filter_map(|b| b.set.as_ref()) {
+                            sub(x);
+                        }
+                        sub(body)
+                    }
+                    DefKind::Inst { inst, .. } => {
+                        for (_, x) in &inst.subst {
+                            sub(x);
+                        }
+                    }
+                }
+            }
+            sub(b)
+        }
+        _ => semantic::for_each_child(e, &mut sub),
+    }
+}
+
+/// Intern string-literal contents of a file module in `Generator` order.
+fn intern_module_strings(m: &ast::Module) {
+    use ast::*;
+    fn ex(e: &Expr) {
+        let x = |y: &Expr| ex(y);
+        let bounds = |bs: &[Bound]| {
+            for s in bs.iter().filter_map(|b| b.set.as_ref()) {
+                ex(s);
+            }
+        };
+        match &e.kind {
+            ExprKind::Str(s) => {
+                intern::intern(s);
+            }
+            ExprKind::Num(_) | ExprKind::Decimal(..) | ExprKind::Bool(_) | ExprKind::At => {}
+            ExprKind::OpApp { path, args, .. } => {
+                for (_, a) in path {
+                    a.iter().for_each(x);
+                }
+                args.iter().for_each(x);
+            }
+            ExprKind::Op { args, .. }
+            | ExprKind::And(args)
+            | ExprKind::Or(args)
+            | ExprKind::SetEnum(args)
+            | ExprKind::Tuple(args)
+            | ExprKind::Times(args) => args.iter().for_each(x),
+            ExprKind::Not(a)
+            | ExprKind::Prime(a)
+            | ExprKind::Unchanged(a)
+            | ExprKind::Enabled(a)
+            | ExprKind::Always(a)
+            | ExprKind::Eventually(a)
+            | ExprKind::Lambda(_, a)
+            | ExprKind::Label(_, a)
+            | ExprKind::Field(a, _)
+            | ExprKind::TemporalForall(_, a)
+            | ExprKind::TemporalExists(_, a) => ex(a),
+            ExprKind::Implies(a, b)
+            | ExprKind::Equiv(a, b)
+            | ExprKind::FunSet(a, b)
+            | ExprKind::BoxAction(a, b)
+            | ExprKind::AngleAction(a, b)
+            | ExprKind::LeadsTo(a, b)
+            | ExprKind::WF(a, b)
+            | ExprKind::SF(a, b)
+            | ExprKind::Cdot(a, b)
+            | ExprKind::WhilePlus(a, b) => {
+                ex(a);
+                ex(b)
+            }
+            ExprKind::If(a, b, c) => {
+                ex(a);
+                ex(b);
+                ex(c)
+            }
+            ExprKind::Case(arms, o) => {
+                for (a, b) in arms {
+                    ex(a);
+                    ex(b);
+                }
+                if let Some(o) = o {
+                    ex(o)
+                }
+            }
+            ExprKind::Let(defs, b) => {
+                for d in defs {
+                    def(d);
+                }
+                ex(b)
+            }
+            ExprKind::Forall(bs, b) | ExprKind::Exists(bs, b) | ExprKind::FunDef(bs, b) => {
+                bounds(bs);
+                ex(b)
+            }
+            // processSetOfAll generates the bounds before the expression.
+            ExprKind::SetMap(b, bs) => {
+                bounds(bs);
+                ex(b)
+            }
+            ExprKind::Choose(bd, b) | ExprKind::SetFilter(bd, b) => {
+                if let Some(s) = &bd.set {
+                    ex(s)
+                }
+                ex(b)
+            }
+            ExprKind::FunApp(g, a) => {
+                ex(g);
+                a.iter().for_each(x)
+            }
+            ExprKind::Record(fs) | ExprKind::RecordSet(fs) => fs.iter().for_each(|(_, v)| ex(v)),
+            ExprKind::Except(g, upds) => {
+                ex(g);
+                for (p, v) in upds {
+                    for el in p {
+                        if let ExceptPathElem::Index(ix) = el {
+                            ix.iter().for_each(x);
+                        }
+                    }
+                    ex(v)
+                }
+            }
+        }
+    }
+    fn def(d: &OpDef) {
+        match &d.kind {
+            DefKind::Op { body, .. } => ex(body),
+            DefKind::Fun { bounds, body } => {
+                for s in bounds.iter().filter_map(|b| b.set.as_ref()) {
+                    ex(s);
+                }
+                ex(body)
+            }
+            DefKind::Inst { inst, .. } => inst_(inst),
+        }
+    }
+    fn inst_(i: &Instance) {
+        for (_, e) in &i.subst {
+            ex(e);
+        }
+    }
+    fn ap(a: &AssumeProve) {
+        for x in &a.assumptions {
+            match x {
+                Assumption::Expr(e) => ex(e),
+                Assumption::New(n) => {
+                    if let Some(s) = &n.set {
+                        ex(s)
+                    }
+                }
+                Assumption::AssumeProve(i) => ap(i),
+            }
+        }
+        ex(&a.prove)
+    }
+    fn stmt(s: &Statement) {
+        match s {
+            Statement::Expr(e) => ex(e),
+            Statement::AssumeProve(a) => ap(a),
+        }
+    }
+    fn uh(u: &UseOrHide) {
+        for f in u.facts.iter().chain(u.defs.iter()) {
+            if let Fact::Expr(e) = f {
+                ex(e)
+            }
+        }
+    }
+    fn proof(p: &Proof) {
+        match &p.kind {
+            ProofKind::Obvious | ProofKind::Omitted => {}
+            ProofKind::By(u) => uh(u),
+            ProofKind::Steps { steps, .. } => {
+                for s in steps {
+                    match &s.kind {
+                        StepKind::UseOrHide(u) => uh(u),
+                        StepKind::Instance(i) => inst_(i),
+                        StepKind::Define(ds) => ds.iter().for_each(|d| def(d)),
+                        StepKind::Have(e) | StepKind::Case(e) => ex(e),
+                        StepKind::Take(bs) => {
+                            for s in bs.iter().filter_map(|b| b.set.as_ref()) {
+                                ex(s)
+                            }
+                        }
+                        StepKind::Witness(es) => es.iter().for_each(|e| ex(e)),
+                        StepKind::Pick(bs, e) => {
+                            for s in bs.iter().filter_map(|b| b.set.as_ref()) {
+                                ex(s)
+                            }
+                            ex(e)
+                        }
+                        StepKind::Assert { stmt: st, .. } => stmt(st),
+                        StepKind::Qed => {}
+                    }
+                    if let Some(p) = &s.proof {
+                        proof(p);
+                    }
+                }
+            }
+        }
+    }
+    fn module(m: &Module) {
+        for u in &m.units {
+            match u {
+                Unit::Def(d) => def(d),
+                Unit::Instance(i) => inst_(i),
+                Unit::Assume(_, e, _) | Unit::Theorem(_, e) => ex(e),
+                Unit::TheoremFull(t) => {
+                    stmt(&t.stmt);
+                    if let Some(p) = &t.proof {
+                        proof(p);
+                    }
+                }
+                Unit::UseOrHide(u) => uh(u),
+                Unit::Module(inner) => module(inner),
+                Unit::Variables(_) | Unit::Constants(_) | Unit::Recursive(_) | Unit::Separator => {}
+            }
+        }
+    }
+    module(m)
 }
 
 fn load_with(

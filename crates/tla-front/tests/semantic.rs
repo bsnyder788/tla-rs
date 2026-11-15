@@ -1,6 +1,7 @@
 //! Port of `test/tla2sany/semantic/SemanticErrorCorpusTests.java` (one test
 //! per file of `tests/semantic/error_corpus`), `SemanticCorpusTests.java`
 //! (resolution only; the RefersTo/IsLevel assertions are not checked),
+//! `TestLevelChecking.java`,
 //! `TestErrors.java`, and the SANY driver tests `Github723Test`,
 //! `RecursiveDefDeclMismatchTest`, `IllegalOperatorTest`.
 //!
@@ -208,49 +209,41 @@ fn corpus_e4243_2_required_1_provided_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: level parameters / Leibniz checks of INSTANCE substitutions"]
 fn corpus_e4244_always_test() {
     check_corpus("E4244_Always_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: level parameters / Leibniz checks of INSTANCE substitutions"]
 fn corpus_e4244_eventually_test() {
     check_corpus("E4244_Eventually_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: level parameters / Leibniz checks of INSTANCE substitutions"]
 fn corpus_e4244_op_test() {
     check_corpus("E4244_Op_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: level parameters / Leibniz checks of INSTANCE substitutions"]
 fn corpus_e4244_prime_test() {
     check_corpus("E4244_Prime_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: INSTANCE substitution level constraints"]
 fn corpus_e4245_constant_sub_test() {
     check_corpus("E4245_Constant_Sub_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: INSTANCE substitution level constraints"]
 fn corpus_e4245_variable_sub_test() {
     check_corpus("E4245_Variable_Sub_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: INSTANCE substitution level constraints"]
 fn corpus_e4246_test() {
     check_corpus("E4246_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: INSTANCE substitution level constraints"]
 fn corpus_e4247_test() {
     check_corpus("E4247_Test.tla");
 }
@@ -306,13 +299,11 @@ fn corpus_e4271_2_required_3_provided_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: higher-order operator level constraints"]
 fn corpus_e4272_test() {
     check_corpus("E4272_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: higher-order operator level constraints"]
 fn corpus_e4273_test() {
     check_corpus("E4273_Test.tla");
 }
@@ -368,13 +359,11 @@ fn corpus_e4292_function_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: LET-level RECURSIVE declarations are not kept in the AST"]
 fn corpus_e4293_function_test() {
     check_corpus("E4293_Function_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: LET-level RECURSIVE declarations are not kept in the AST"]
 fn corpus_e4293_test() {
     check_corpus("E4293_Test.tla");
 }
@@ -490,49 +479,41 @@ fn corpus_e4315_universal_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4330_quantifier_test() {
     check_corpus("E4330_Quantifier_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4331_function_test() {
     check_corpus("E4331_Function_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4331_quantifier_test() {
     check_corpus("E4331_Quantifier_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4331_set_test() {
     check_corpus("E4331_Set_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4332_collision_test() {
     check_corpus("E4332_Collision_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4332_op_test() {
     check_corpus("E4332_Op_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4332_quantifier_test() {
     check_corpus("E4332_Quantifier_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label parameters"]
 fn corpus_e4332_set_test() {
     check_corpus("E4332_Set_Test.tla");
 }
@@ -548,13 +529,11 @@ fn corpus_e4333_theorem_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: labels in nested ASSUME/PROVE with NEW"]
 fn corpus_e4334_test() {
     check_corpus("E4334_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: labels in EXCEPT"]
 fn corpus_e4335_test() {
     check_corpus("E4335_Test.tla");
 }
@@ -565,25 +544,21 @@ fn corpus_e4336_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: label arity"]
 fn corpus_e4337_test() {
     check_corpus("E4337_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof step name checks"]
 fn corpus_e4350_plus_test() {
     check_corpus("E4350_Plus_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof step name checks"]
 fn corpus_e4350_star_test() {
     check_corpus("E4350_Star_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof step checks"]
 fn corpus_e4351_test() {
     check_corpus("E4351_Test.tla");
 }
@@ -609,7 +584,6 @@ fn corpus_e4353_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof level checks"]
 fn corpus_e4354_test() {
     check_corpus("E4354_Test.tla");
 }
@@ -620,7 +594,6 @@ fn corpus_e4355_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: proof level checks"]
 fn corpus_e4356_test() {
     check_corpus("E4356_Test.tla");
 }
@@ -651,19 +624,19 @@ fn corpus_w4802_pre_test() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: PlusCal checksum warnings"]
+#[ignore = "needs the PlusCal translator: the checksum is computed over the PlusCal AST (pcal.Validator)"]
 fn corpus_w4803_test() {
     check_corpus("W4803_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: PlusCal checksum warnings"]
+#[ignore = "needs the PlusCal translator: the checksum is computed over the PlusCal AST (pcal.Validator)"]
 fn corpus_w4804_test() {
     check_corpus("W4804_Test.tla");
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: PlusCal checksum warnings"]
+#[ignore = "needs the PlusCal translator: the checksum is computed over the PlusCal AST (pcal.Validator)"]
 fn corpus_w4805_test() {
     check_corpus("W4805_Test.tla");
 }
@@ -694,19 +667,95 @@ fn semantic_corpus_has_no_errors() {
 }
 
 #[test]
-#[ignore = "semantic analysis not implemented: RefersTo / IsLevel assertions (exact resolution & level checking)"]
+#[ignore = "Java API test: RefersTo / IsLevel assertions inspect the semantic graph through the Java API"]
 fn semantic_corpus_assertions() {}
 
+/// TestLevelChecking: `op == <expr>` in a module with a constant and a
+/// variable; the level checker must accept or reject it.
 #[test]
-#[ignore = "semantic analysis not implemented: TestLevelChecking (exact level computation)"]
-fn level_checking() {}
+fn level_checking() {
+    let cases: &[(&str, bool)] = &[
+        ("\\neg c", true),
+        ("c.foo", true),
+        ("([]c).foo", false),
+        ("[]c", true),
+        ("□c", true),
+        ("<>c", true),
+        ("◇c", true),
+        ("[]x", true),
+        ("□x", true),
+        ("<>x", true),
+        ("◇x", true),
+        ("[](x')", false),
+        ("□(x')", false),
+        ("<>(x')", false),
+        ("◇(x')", false),
+        ("[][c]_x", true),
+        ("□[c]_x", true),
+        ("[]<<c>>_x", false),
+        ("□⟨c⟩_x", false),
+        ("<><<c>>_x", true),
+        ("◇⟨c⟩_x", true),
+        ("<>[c]_x", false),
+        ("◇[c]_x", false),
+        ("c ~> c", true),
+        ("x' ~> c", false),
+        ("c ~> x'", false),
+        ("c ↝ c", true),
+        ("x' ↝ c", false),
+        ("c ↝ x'", false),
+        ("c -+-> c", true),
+        ("x' -+-> c", false),
+        ("c -+-> x'", false),
+        ("c ⇸ c", true),
+        ("x' ⇸ c", false),
+        ("c ⇸ x'", false),
+        ("c /\\ c", true),
+        ("c ∧ c", true),
+        ("x /\\ c", true),
+        ("x ∧ c", true),
+        ("[]c /\\ c", true),
+        ("□c ∧ c", true),
+        ("c /\\ x'", true),
+        ("c ∧ x'", true),
+        ("[]c /\\ x'", false),
+        ("□c ∧ x'", false),
+        ("∀ v ∈ c  : v", true),
+        ("∃ v ∈ x  : v", true),
+        ("∀ v ∈ x' : v", true),
+        ("∃ v ∈ x  : □v", true),
+        ("∀ v ∈ x' : □v", false),
+        ("∃ v ∈ □x : v", false),
+    ];
+    let base = std::env::temp_dir().join(format!("tla_front_levelcheck_{}", std::process::id()));
+    let mut bad = vec![];
+    for (i, (e, expected)) in cases.iter().enumerate() {
+        let d = base.join(i.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("Test.tla");
+        std::fs::write(
+            &f,
+            format!(
+                "---- MODULE Test ----\nCONSTANT c\nVARIABLE x\nop == {}\n====",
+                e
+            ),
+        )
+        .unwrap();
+        let log = analyze_file(&f, &[]);
+        if log.is_success() != *expected {
+            bad.push(format!("{} (expected {}):\n{}", e, expected, log));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
 
 #[test]
-#[ignore = "semantic analysis not implemented: TestSubexpressionSelectors (resolution of Op!1, Op!lab, ...)"]
+#[ignore = "Java API test: TestSubexpressionSelectors inspects the resolved nodes through the Java API"]
 fn subexpression_selectors() {}
 
 #[test]
-#[ignore = "semantic analysis not implemented: TestInstanceNode / NestedModuleInstanceTest (semantic instance nodes)"]
+#[ignore = "Java API test: TestInstanceNode / NestedModuleInstanceTest inspect InstanceNode objects"]
 fn instance_nodes() {}
 
 fn sany(rel: &str) -> Errors {

@@ -25,7 +25,7 @@ pub fn base_path() -> PathBuf {
 }
 
 /// TLC uses process-global state (registers, message switches); serialize runs.
-fn lock() -> MutexGuard<'static, ()> {
+pub fn lock() -> MutexGuard<'static, ()> {
     static L: Mutex<()> = Mutex::new(());
     L.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -46,6 +46,32 @@ pub struct Setup {
     pub workers: usize,
     /// `ModelCheckerTestCase.noRandomFPandSeed()` (default true: `-fp 0`).
     pub fp0: bool,
+    /// `ModelCheckerTestCase.noGenerateSpec()` (default false: the Java
+    /// harness runs TLC with `-generateSpecTE -teSpecOutDir ...`).
+    pub no_generate_spec: bool,
+    /// Name of the test whose per-test overrides (`NO_DEBUGGER`,
+    /// `CHECKPOINT`) apply (default: the running test).
+    pub name: Option<String>,
+    /// Simple name of the Java test class (`getTESpecOutDir()` writes
+    /// `<class>TTrace.tla`); defaults to the running test's name.
+    pub java_class: Option<String>,
+    /// Additional module search paths (Java: `getResolver()`).
+    pub lib_paths: Vec<PathBuf>,
+    /// `TTraceModelCheckerTestCase`: the original test, run first to
+    /// generate the TE spec that this test checks.
+    pub pre: Option<Box<Setup>>,
+    /// Directory into which the TE spec is generated.
+    pub te_dir: Option<PathBuf>,
+    /// `getTESpecOutDir()` overridden: the `-teSpecOutDir` argument verbatim
+    /// (e.g. a directory, in which case the TE spec is named
+    /// `<Spec>_TTrace_<secs>.tla`).
+    pub te_spec_out: Option<PathBuf>,
+    /// Directory of the spec if not in `test-model` (the TE spec checked by
+    /// a `TTraceModelCheckerTestCase`).
+    pub spec_dir: Option<PathBuf>,
+    /// `pcal.PCalModelCheckerTestCase`: run the PlusCal translator with these
+    /// extra arguments before TLC.
+    pub pcal: Option<Vec<String>>,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
@@ -202,7 +228,62 @@ impl Setup {
             check_deadlock: false,
             workers: 1,
             fp0: true,
+            no_generate_spec: false,
+            name: None,
+            java_class: None,
+            lib_paths: vec![],
+            pre: None,
+            te_dir: None,
+            te_spec_out: None,
+            spec_dir: None,
+            pcal: None,
         }
+    }
+    /// `TTraceModelCheckerTestCase(clazz, [path | extraArgs], exitStatus)`:
+    /// `original` is the setup of the test `clazz` (named `java_class`),
+    /// which generates the TE spec `<java_class>TTrace.tla`; this test then
+    /// runs TLC on that spec with `-config <java_class>TTrace.tla` and
+    /// `extra`, resolving the original spec's modules in `path`.
+    pub fn ttrace(original: Setup, java_class: &str, path: &str, extra: &[&str]) -> Self {
+        // TTraceModelCheckerTestCase.getSpecFileName(clazz)
+        let file = format!("{}TTrace.tla", java_class);
+        let te_dir = te_root().join(format!("{}-{}", exe_name(), test_name()));
+        let mut orig = original;
+        orig.java_class = Some(java_class.to_string());
+        orig.te_dir = Some(te_dir.clone());
+        orig.no_generate_spec = false;
+        let mut extra_args = vec!["-config".to_string(), file.clone()];
+        extra_args.extend(extra.iter().map(|s| s.to_string()));
+        let mut s = Setup::new(&file);
+        s.extra = extra_args;
+        // TTraceModelCheckerTestCase.noGenerateSpec()
+        s.no_generate_spec = true;
+        s.lib_paths = vec![base_path().join(path.trim_start_matches('/'))];
+        s.spec_dir = Some(te_dir.clone());
+        s.te_dir = Some(te_dir);
+        s.pre = Some(Box::new(orig));
+        s
+    }
+    /// `noGenerateSpec()` overridden to return true.
+    pub fn no_generate_spec(mut self) -> Self {
+        self.no_generate_spec = true;
+        self
+    }
+    /// `getTESpecOutDir()` overridden.
+    pub fn te_spec_out_dir(mut self, p: impl Into<PathBuf>) -> Self {
+        self.te_spec_out = Some(p.into());
+        self
+    }
+    /// The test whose `NO_DEBUGGER`/`CHECKPOINT` overrides apply.
+    pub fn name(mut self, n: &str) -> Self {
+        self.name = Some(n.into());
+        self
+    }
+    /// `PCalModelCheckerTestCase`: translate the spec with `pcal.trans`
+    /// (`-unixEOL` + `extra`) before model checking it.
+    pub fn pcal(mut self, extra: &[&str]) -> Self {
+        self.pcal = Some(extra.iter().map(|s| s.to_string()).collect());
+        self
     }
     pub fn path(mut self, p: &str) -> Self {
         self.path = p.into();
@@ -228,6 +309,47 @@ impl Setup {
     }
     pub fn run(self) -> ModelCheckerTestCase {
         let _g = lock();
+        self.run_locked()
+    }
+
+    fn run_locked(mut self) -> ModelCheckerTestCase {
+        if let Some(mut pre) = self.pre.take() {
+            // TTraceModelCheckerTestCase: the original test generates the TE spec.
+            let te_dir = self.te_dir.clone().expect("TE spec directory");
+            let te_file = te_dir.join(&self.spec);
+            let _ = std::fs::remove_file(&te_file);
+            // A PlusCal original: Java translates the spec in place, so the TE
+            // spec's run also resolves the translated module. Translate once
+            // and use that copy for both runs.
+            let pcal_dir = pre.pcal.take().map(|extra| {
+                let src = base_path().join(pre.path.trim_start_matches('/'));
+                translate_pcal(&src, &pre.spec, &extra)
+            });
+            if let Some(d) = &pcal_dir {
+                pre.spec_dir = Some(d.clone());
+                self.lib_paths = vec![d.clone()];
+            }
+            let r = self.run_with_pre(*pre, te_file);
+            if let Some(d) = &pcal_dir {
+                let _ = std::fs::remove_dir_all(d);
+            }
+            return r;
+        }
+        self.run_main()
+    }
+
+    fn run_with_pre(self, pre: Setup, te_file: PathBuf) -> ModelCheckerTestCase {
+        let orig = pre.run_locked();
+        assert!(
+            te_file.is_file(),
+            "No TE spec was generated by the original test ({}); its run:\n{}",
+            te_file.display(),
+            orig.summary()
+        );
+        self.run_main()
+    }
+
+    fn run_main(self) -> ModelCheckerTestCase {
         // The Java test classpath includes lib/CommunityModules.jar.
         static LIB: std::sync::Once = std::sync::Once::new();
         LIB.call_once(|| {
@@ -236,16 +358,43 @@ impl Setup {
                 .join("community-modules");
             std::env::set_var("TLA_LIBRARY", cm);
         });
-        let dir = base_path().join(self.path.trim_start_matches('/'));
+        let mut dir = match &self.spec_dir {
+            Some(d) => d.clone(),
+            None => base_path().join(self.path.trim_start_matches('/')),
+        };
+        let name = self.name.clone().unwrap_or_else(test_name);
+        let pcal_dir = self
+            .pcal
+            .as_ref()
+            .map(|extra| translate_pcal(&dir, &self.spec, extra));
+        if let Some(d) = &pcal_dir {
+            dir = d.clone();
+        }
         let mut args: Vec<String> = vec![];
         if !self.check_deadlock {
             args.push("-deadlock".into());
+        }
+        if self.no_generate_spec {
+            args.push("-noGenerateSpecTE".into());
+        } else {
+            // Make sure the generated spec ends up in a designated location.
+            let te_dir = self
+                .te_dir
+                .clone()
+                .unwrap_or_else(|| te_root().join(format!("{}-{}", exe_name(), name)));
+            let class = self.java_class.clone().unwrap_or_else(|| name.clone());
+            let out = self
+                .te_spec_out
+                .clone()
+                .unwrap_or_else(|| te_dir.join(format!("{}TTrace.tla", class)));
+            args.push("-generateSpecTE".into());
+            args.push("-teSpecOutDir".into());
+            args.push(out.to_string_lossy().to_string());
         }
         if self.fp0 {
             // Deterministic simulation (order in which actions are explored).
             args.extend(["-fp", "0", "-seed", "1"].iter().map(|s| s.to_string()));
         }
-        let name = test_name();
         let extended = self.workers == 1 && !NO_DEBUGGER.contains(&name.as_str());
         if extended {
             args.extend(
@@ -264,6 +413,7 @@ impl Setup {
         args.extend(self.extra.iter().cloned());
         args.push(dir.join(&self.spec).to_string_lossy().to_string());
 
+        let lib_paths = self.lib_paths.clone();
         let (tx, rx) = mpsc::channel();
         let recorder = Recorder::new_arc();
         let rec2 = recorder.clone();
@@ -274,14 +424,31 @@ impl Setup {
                 mp::set_thread_recorder(rec2.clone());
                 mp::begin_capture();
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    tlc::driver::main_with_args(&args)
+                    if lib_paths.is_empty() {
+                        tlc::driver::main_with_args(&args)
+                    } else {
+                        // getResolver(): look up modules in additional directories.
+                        match tlc::driver::parse_args(&args) {
+                            Ok(mut o) => {
+                                o.extra_paths.extend(lib_paths.iter().cloned());
+                                tlc::driver::run(&o)
+                            }
+                            Err(_) => tlc::driver::main_with_args(&args),
+                        }
+                    }
                 }));
                 let output = mp::end_capture();
                 mp::unsubscribe_thread_recorder(&rec2);
                 let _ = tx.send((r, output));
             })
             .expect("spawn TLC thread");
-        match rx.recv_timeout(timeout()) {
+        let res = rx.recv_timeout(timeout());
+        if let Some(d) = &pcal_dir {
+            if res.is_ok() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+        match res {
             Ok((Ok(code), output)) => {
                 let _ = handle.join();
                 ModelCheckerTestCase {
@@ -302,6 +469,51 @@ impl Setup {
             Err(_) => panic!("TLC timed out after {:?} (spec {})", timeout(), self.spec),
         }
     }
+}
+
+/// `TTraceModelCheckerTestCase.GEN_SPEC_PATH`: where generated TE specs go.
+pub fn te_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("GeneratedTESpecs")
+}
+
+/// Name of the test binary (without the hash suffix).
+fn exe_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .map(|s| s.split('-').next().unwrap_or("").to_string())
+        .unwrap_or_default()
+}
+
+/// `PCalModelCheckerTestCase.setUp`: runs `pcal.trans -unixEOL <extra> spec.tla`
+/// and checks it succeeded with 4 or 5 messages. Java translates the spec in
+/// place; the port translates a copy of the model directory (returned).
+fn translate_pcal(src: &std::path::Path, spec: &str, extra: &[String]) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("tlc-pcal-{}-{}-{}", std::process::id(), n, spec));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create pcal temp dir");
+    for e in std::fs::read_dir(src).expect("read model dir").flatten() {
+        if e.path().is_file() {
+            std::fs::copy(e.path(), dir.join(e.file_name())).expect("copy model file");
+        }
+    }
+    let mut args = vec!["-unixEOL".to_string()];
+    args.extend(extra.iter().cloned());
+    args.push(
+        dir.join(format!("{}.tla", spec))
+            .to_string_lossy()
+            .to_string(),
+    );
+    let run = pcal::run_tool(&args);
+    assert_eq!(0, run.status, "pcal.trans failed: {:?}", run.messages);
+    assert!(
+        run.messages.len() == 4 || run.messages.len() == 5,
+        "{:?}",
+        run.messages
+    );
+    dir
 }
 
 /// Last `n` lines of `s`.

@@ -164,11 +164,28 @@ fn one_over_2sig(dis: i64) -> f64 {
 }
 
 pub fn print_banner(seed: i64, workers: usize, fp_index: usize) {
-    let p = crate::simulate::runtime_params();
-    let poly = crate::fp64::Fp64::new(fp_index);
-    let _ = poly;
-    mp::print_message(
+    print_mc_banner(
         ec::TLC_MODE_MC_DFS,
+        seed,
+        workers,
+        fp_index,
+        "MemFPIntSet",
+        "",
+    );
+}
+
+/// `TLC.printStartupBanner(TLC_MODE_MC | TLC_MODE_MC_DFS, ...)`.
+pub fn print_mc_banner(
+    mode: i32,
+    seed: i64,
+    workers: usize,
+    fp_index: usize,
+    fpset: &str,
+    queue: &str,
+) {
+    let p = crate::simulate::runtime_params();
+    mp::print_message(
+        mode,
         &[
             workers.to_string(),
             if workers == 1 {
@@ -188,8 +205,8 @@ pub fn print_banner(seed: i64, workers: usize, fp_index: usize) {
             seed.to_string(),
             fp_index.to_string(),
             std::process::id().to_string(),
-            "MemFPIntSet".into(),
-            "".into(),
+            fpset.into(),
+            queue.into(),
         ],
     );
 }
@@ -463,6 +480,7 @@ impl<'m> Dfid<'m> {
             } else {
                 Some(&self.state_stack[idx - 1][..])
             };
+            crate::spec_te::record_state(idx + 1, &self.state_stack[idx]);
             mp::print_state(
                 ec::TLC_STATE_PRINT2,
                 &[
@@ -473,6 +491,7 @@ impl<'m> Dfid<'m> {
             );
         }
         let prev = &self.state_stack[self.cur_level];
+        crate::spec_te::record_state(self.cur_level + 2, s2);
         mp::print_state(
             ec::TLC_STATE_PRINT2,
             &[

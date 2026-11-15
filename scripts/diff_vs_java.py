@@ -2,7 +2,11 @@
 """Differential test: run Java TLC and the Rust port on every (spec, cfg) pair
 under a directory and compare their normalized output line by line.
 
-Usage: scripts/diff_vs_java.py <dir> [--jobs N] [--timeout S] [--show N] [--filter SUBSTR]
+Usage: scripts/diff_vs_java.py <dir> [--jobs N] [--timeout S] [--show N] [--filter SUBSTR] [--te]
+
+Both TLCs run with -noGenerateSpecTE unless --te is given, in which case both
+generate a trace exploration spec (SpecTE) into a temporary directory and the
+generated specs are compared as well (modulo the generation timestamp).
 env: JAVA (default: java), TLA2TOOLS_JAR (default: ../tla-rs-ref/jar/tla2tools.jar)
 
 Lines that legitimately differ (versions, paths, pids, timestamps, durations,
@@ -27,6 +31,7 @@ SUBS = [
     (r'calculated \(optimistic\):\s+val = \S+', 'calculated (optimistic): val = <P>'),
     (r'based on the actual fingerprints:\s+val = \S+', 'based on the actual fingerprints: val = <P>'),
     (r'\(\d[\d,]* s/min\)', '(<N> s/min)'), (r'\(\d[\d,]* ds/min\)', '(<N> ds/min)'),
+    (r'^Trace exploration spec path: .*', 'Trace exploration spec path: <PATH>'),
 ]
 
 
@@ -63,21 +68,44 @@ def run(cmd, cwd, timeout):
         return 'TIMEOUT', ''
 
 
+def read_te(path):
+    """A generated SpecTE without its generation timestamp (None if absent)."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        return [l for l in fh.read().split('\n') if not l.startswith('\\* Generated on ')]
+
+
 def check(args, d, spec, cfg):
     common = ['-fp', '0', '-workers', '1', '-deadlock', '-config', cfg]
-    with tempfile.TemporaryDirectory() as meta:
+    with tempfile.TemporaryDirectory() as tmp:
+        te = {}
+        for who in ('java', 'rust'):
+            if args.te:
+                te[who] = os.path.join(tmp, who, spec[:-4] + '_TTrace.tla')
+                # Java writes the binary trace (.bin) before it creates the
+                # directory of the TE spec and fails if it does not exist.
+                os.makedirs(os.path.dirname(te[who]), exist_ok=True)
+                te[who + '_args'] = ['-generateSpecTE', '-teSpecOutDir', te[who]]
+            else:
+                te[who + '_args'] = ['-noGenerateSpecTE']
         jcmd = [JAVA, '-XX:+UseParallelGC', '-Dtlc2.tool.impl.Tool.cdot=true', '-cp', JAR, 'tlc2.TLC',
-                '-noGenerateSpecTE', '-metadir', meta] + common + [spec]
+                '-metadir', os.path.join(tmp, 'meta')] + te['java_args'] + common + [spec]
         jrc, jout = run(jcmd, d, args.timeout)
-    rrc, rout = run([RUST] + common + [spec], d, args.timeout)
+        rrc, rout = run([RUST] + te['rust_args'] + common + [spec], d, args.timeout)
+        jte = read_te(te['java']) if args.te else None
+        rte = read_te(te['rust']) if args.te else None
     if jrc == 'TIMEOUT':
         return 'java-timeout', None
     j, r = norm(jout), norm(rout)
-    if j == r and jrc == rrc:
+    if j == r and jrc == rrc and jte == rte:
         return 'same', None
     diff = list(difflib.unified_diff(j, r, 'java', 'rust', n=1, lineterm=''))
-    if j == r:
+    if j == r and jrc != rrc:
         diff = [f'exit codes differ: java={jrc} rust={rrc}']
+    if jte != rte:
+        diff += ['--- TE spec ---'] + list(difflib.unified_diff(jte or ['<none>'], rte or ['<none>'],
+                                                              'java', 'rust', n=1, lineterm=''))
     return 'diff', diff
 
 
@@ -88,6 +116,7 @@ def main():
     ap.add_argument('--timeout', type=float, default=60)
     ap.add_argument('--show', type=int, default=0, help='print diffs of the first N mismatches')
     ap.add_argument('--filter', default='')
+    ap.add_argument('--te', action='store_true', help='generate and compare trace exploration specs')
     args = ap.parse_args()
     todo = [p for p in pairs(args.dir) if args.filter in os.path.join(*p)]
     results = {}

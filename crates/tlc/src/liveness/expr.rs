@@ -601,9 +601,14 @@ impl StateAtom {
                                     s1: StateView::None,
                                     primed: true,
                                 };
-                                match eval(&ctx1, sub, &env) {
+                                // Tool.enabled CHANGED: `v'` is evaluated with EvalControl.Primed.
+                                let r = {
+                                    let _g = crate::eval::PrimedControl::set(true);
+                                    eval(&ctx1, sub, &env)
+                                };
+                                match r {
                                     Ok(after) => {
-                                        if !after.equals(&before)? {
+                                        if !before.equals(&after)? {
                                             found = true;
                                             return Ok(false);
                                         }

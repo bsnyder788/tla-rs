@@ -12,10 +12,12 @@
 use std::cmp::Ordering;
 use std::sync::{Arc, Once};
 
+use tlc::enumerable::{self, ValueEnumeration};
 use tlc::fp64::Fp64;
 use tlc::mp;
 use tlc::value::{
-    intern, make_fcn, EvalError, Fcn, FcnDomain, FcnFn, LazySet, VResult, Value, FALSE, TRUE,
+    intern, make_fcn, EvalError, Fcn, FcnDomain, FcnFn, LazySet, Record, VResult, Value,
+    ValueExcept, FALSE, TRUE,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -145,22 +147,40 @@ mod enumerable_value_test {
 
     /// Java: tlc2.value.impl.EnumerableValueTest#test
     #[test]
-    #[ignore = "port: no EnumerableValue.SubsetEnumerator / elements(k) / RandomEnumerableValues.setSeed"]
     fn test() {
-        // TODO: RandomEnumerableValues.setSeed(15041980);
-        // for n in 1..10657: the SubsetEnumerator of a DummyValue of size n,
-        // created by elements(n), yields every index 0 <= i < n exactly once
-        // (nextIndex() in bounds; collected index set has size n).
+        enumerable::set_seed(15041980);
+        let mut indices = std::collections::HashSet::new();
+        // For the first n \in Nat+ up to 10657 show that:
+        for n in 1..10657 {
+            // new DummyValue(n).elements(n)
+            let mut enumerator = ValueEnumeration::dummy_subset_enumerator(n, n);
+            while enumerator.has_next() {
+                let index = enumerator.next_index().unwrap();
+                assert!(0 <= index && index < n, "Index {} out of bounds.", index);
+                indices.insert(index);
+            }
+            assert_eq!(n as usize, indices.len(), "Missing indices.");
+            indices.clear();
+        }
     }
 
     /// Java: tlc2.value.impl.EnumerableValueTest#testNearMaxInt
     #[test]
-    #[ignore = "port: no EnumerableValue.computeOptimalMandA / SubsetEnumerator"]
     fn test_near_max_int() {
-        // TODO: assertArrayEquals({2147483650L, 429496731L},
-        //   EnumerableValue.computeOptimalMandA(Integer.MAX_VALUE));
-        // For n in {MAX-2, MAX-1, MAX}: elements(1000) of a DummyValue(n) yields
-        // only indices 0 <= i < n.
+        enumerable::set_seed(15041980);
+        // 2^31 + 2 = 2 * 5^2 * 13 * 41 * 61 * 1321
+        assert_eq!(
+            [2147483650i64, 429496731i64],
+            enumerable::compute_optimal_m_and_a(i32::MAX)
+        );
+        for n in [i32::MAX - 2, i32::MAX - 1, i32::MAX] {
+            // new DummyValue(n).elements(1000)
+            let mut enumerator = ValueEnumeration::dummy_subset_enumerator(1000, n);
+            while enumerator.has_next() {
+                let index = enumerator.next_index().unwrap();
+                assert!(0 <= index && index < n, "Index {} out of bounds.", index);
+            }
+        }
     }
 }
 
@@ -169,8 +189,9 @@ mod enumerable_value_test {
 mod fcn_lambda_value_test {
     use super::*;
 
+    /// `new SetEnumValue({"a", "b"}, false)`
     fn ab() -> Value {
-        set(vec![s("a"), s("b")])
+        Value::set_enum(vec![s("a"), s("b")], false)
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testEmptyIntervalDomainToTuple
@@ -227,11 +248,17 @@ mod fcn_lambda_value_test {
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testTakeExceptOverridesValue
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_take_except_overrides_value() {
-        // TODO: base = [x \in 1..3 |-> 7]; updated = [base EXCEPT ![2] = 99]
-        // updated[1] = 7, updated[2] = 99, updated[3] = 7;
-        // base.toString() = "<<7, 7, 7>>"; updated.toString() = "<<7, 99, 7>>".
+        setup();
+        let base = create_fcn_lambda(Value::Interval(1, 3), int(7));
+        let ex = ValueExcept::new(vec![int(2)], int(99));
+        let updated = base.take_except(ex).unwrap();
+        assert!(matches!(updated, Value::FcnLambda(_)));
+        assert_val_eq(&int(7), &select(&updated, &int(1)).unwrap().unwrap());
+        assert_val_eq(&int(99), &select(&updated, &int(2)).unwrap().unwrap());
+        assert_val_eq(&int(7), &select(&updated, &int(3)).unwrap().unwrap());
+        assert_eq!("<<7, 7, 7>>", base.to_string());
+        assert_eq!("<<7, 99, 7>>", updated.to_string());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testDomainIsStableAcrossConversion
@@ -262,24 +289,25 @@ mod fcn_lambda_value_test {
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToRcdForIntervalDomainIsNull
     #[test]
-    #[ignore = "port: no FcnLambdaValue.toRcd() API"]
     fn test_to_rcd_for_interval_domain_is_null() {
-        // TODO: [x \in 1..2 |-> 42].toRcd() == null
+        setup();
+        let flv = create_fcn_lambda(Value::Interval(1, 2), int(42));
+        assert!(flv.to_rcd().unwrap().is_none());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToRcdForStringDomain
     #[test]
-    #[ignore = "port: no FcnLambdaValue.toRcd() API"]
     fn test_to_rcd_for_string_domain() {
         setup();
-        let flv = create_fcn_lambda(ab(), int(5));
+        let flv = create_fcn_lambda(Value::set_enum(vec![s("a"), s("b")], false), int(5));
         assert_eq!("[a |-> 5, b |-> 5]", flv.to_string());
-        // TODO: assertEquals("[a |-> 5, b |-> 5]", flv.toRcd().toString());
+        assert_eq!(
+            "[a |-> 5, b |-> 5]",
+            flv.to_rcd().unwrap().unwrap().to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testFingerprintStableAcrossConversion
-    ///
-    /// The `toRcd()` assertions have no Rust counterpart and are omitted.
     #[test]
     fn test_fingerprint_stable_across_conversion() {
         setup();
@@ -292,6 +320,7 @@ mod fcn_lambda_value_test {
             interval_fcn.to_explicit_fcn().unwrap().to_string()
         );
         assert_eq!("<<9, 9, 9>>", interval_fcn.to_string());
+        assert!(interval_fcn.to_rcd().unwrap().is_none());
         let after = interval_fcn.fingerprint(&f, 0).unwrap();
         assert_eq!(before, after);
 
@@ -302,6 +331,10 @@ mod fcn_lambda_value_test {
             "[a |-> 9, b |-> 9]",
             string_fcn.to_explicit_fcn().unwrap().to_string()
         );
+        assert_eq!(
+            "[a |-> 9, b |-> 9]",
+            string_fcn.to_rcd().unwrap().unwrap().to_string()
+        );
         assert_eq!("[a |-> 9, b |-> 9]", string_fcn.to_string());
         let after = string_fcn.fingerprint(&f, 0).unwrap();
         assert_eq!(before, after);
@@ -309,67 +342,133 @@ mod fcn_lambda_value_test {
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testTakeExceptThenConvertToFcnRcd
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_take_except_then_convert_to_fcn_rcd() {
-        // TODO: [[x \in 1..2 |-> 1] EXCEPT ![1] = 8].toFcnRcd().toString() == "<<8, 1>>"
+        setup();
+        let base = create_fcn_lambda(Value::Interval(1, 2), int(1));
+        let updated = base
+            .take_except(ValueExcept::new(vec![int(1)], int(8)))
+            .unwrap();
+        assert_eq!("<<8, 1>>", updated.to_explicit_fcn().unwrap().to_string());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdAssertFail
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_to_fcn_rcd_assert_fail() {
-        // TODO: base = [x \in 1..2 |-> 42]; flv1 = [base EXCEPT ![1] = 99];
-        // flv2 = [flv1 EXCEPT ![2] = 100]; flv1.toFcnRcd(); flv2.toFcnRcd() (must not
-        // fail with "Attempted to apply EXCEPT construct to the integer 99.");
-        // flv1[1] = 99, flv1[2] = 42, flv2[1] = 99, flv2[2] = 100.
+        setup();
+        let base = create_fcn_lambda(Value::Interval(1, 2), int(42));
+        let ex1 = ValueExcept::new(vec![int(1)], int(99));
+        let flv1 = base.take_except(ex1).unwrap();
+        let ex2 = ValueExcept::new(vec![int(2)], int(100));
+        let flv2 = flv1.take_except(ex2).unwrap();
+        flv1.to_explicit_fcn().unwrap();
+        // Must not fail with "Attempted to apply EXCEPT construct to the integer 99."
+        flv2.to_explicit_fcn().unwrap();
+        assert_val_eq(&int(99), &select(&flv1, &int(1)).unwrap().unwrap());
+        assert_val_eq(&int(42), &select(&flv1, &int(2)).unwrap().unwrap());
+        assert_val_eq(&int(99), &select(&flv2, &int(1)).unwrap().unwrap());
+        assert_val_eq(&int(100), &select(&flv2, &int(2)).unwrap().unwrap());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdClassCastException
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_to_fcn_rcd_class_cast_exception() {
-        // TODO: as testToFcnRcdAssertFail, but flv2.toFcnRcd() before flv1.toFcnRcd()
-        // (must not throw ClassCastException); same four select assertions.
+        setup();
+        let base = create_fcn_lambda(Value::Interval(1, 2), int(42));
+        let ex1 = ValueExcept::new(vec![int(1)], int(99));
+        let flv1 = base.take_except(ex1).unwrap();
+        let ex2 = ValueExcept::new(vec![int(2)], int(100));
+        let flv2 = flv1.take_except(ex2).unwrap();
+        flv2.to_explicit_fcn().unwrap();
+        // Must not throw a ClassCastException.
+        flv1.to_explicit_fcn().unwrap();
+        assert_val_eq(&int(99), &select(&flv1, &int(1)).unwrap().unwrap());
+        assert_val_eq(&int(42), &select(&flv1, &int(2)).unwrap().unwrap());
+        assert_val_eq(&int(99), &select(&flv2, &int(1)).unwrap().unwrap());
+        assert_val_eq(&int(100), &select(&flv2, &int(2)).unwrap().unwrap());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdSilentCorruption
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_to_fcn_rcd_silent_corruption() {
-        // TODO: base = [i \in 1..2 |-> <<0, 0>>]; x = [base EXCEPT ![1] = <<11, 12>>];
-        // y = [x EXCEPT ![2] = <<21, 22>>];
-        // x.toFcnRcd().toString() == "<<<<11, 12>>, <<0, 0>>>>";
-        // y.toFcnRcd().toString() == "<<<<11, 12>>, <<21, 22>>>>".
+        setup();
+        let default_fcn = fcn(FcnDomain::Interval(1, 2), vec![int(0), int(0)]);
+        let base = create_fcn_lambda(Value::Interval(1, 2), default_fcn);
+        let val1 = fcn(FcnDomain::Interval(1, 2), vec![int(11), int(12)]);
+        let ex1 = ValueExcept::new(vec![int(1)], val1.clone());
+        let flv1 = base.take_except(ex1).unwrap();
+        let val2 = fcn(FcnDomain::Interval(1, 2), vec![int(21), int(22)]);
+        let ex2 = ValueExcept::new(vec![int(2)], val2.clone());
+        let flv2 = flv1.take_except(ex2).unwrap();
+        assert_eq!(
+            "<<<<11, 12>>, <<0, 0>>>>",
+            flv1.to_explicit_fcn().unwrap().to_string()
+        );
+        assert_eq!(
+            "<<<<11, 12>>, <<21, 22>>>>",
+            flv2.to_explicit_fcn().unwrap().to_string()
+        );
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdSilentCorruptionFP
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_to_fcn_rcd_silent_corruption_fp() {
-        // TODO: as testToFcnRcdSilentCorruption; after x.toFcnRcd(),
-        // y.toFcnRcd().fingerPrint(0) == <<<<11, 12>>, <<21, 22>>>>.fingerPrint(0).
+        setup();
+        let default_fcn = fcn(FcnDomain::Interval(1, 2), vec![int(0), int(0)]);
+        let base = create_fcn_lambda(Value::Interval(1, 2), default_fcn);
+        let val1 = fcn(FcnDomain::Interval(1, 2), vec![int(11), int(12)]);
+        let ex1 = ValueExcept::new(vec![int(1)], val1.clone());
+        let flv1 = base.take_except(ex1).unwrap();
+        let val2 = fcn(FcnDomain::Interval(1, 2), vec![int(21), int(22)]);
+        let ex2 = ValueExcept::new(vec![int(2)], val2.clone());
+        let flv2 = flv1.take_except(ex2).unwrap();
+        flv1.to_explicit_fcn().unwrap();
+        let fcn_rcd = flv2.to_explicit_fcn().unwrap();
+        // Freshly create the correct y: [1 |-> val1, 2 |-> val2]
+        let fresh_y = fcn(FcnDomain::Interval(1, 2), vec![val1, val2]);
+        let f = Fp64::new(0);
+        assert_eq!(
+            fresh_y.fingerprint(&f, 0).unwrap(),
+            fcn_rcd.fingerprint(&f, 0).unwrap()
+        );
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToTupleWithExceptIntervalDomain
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_to_tuple_with_except_interval_domain() {
-        // TODO: [[x \in 1..3 |-> 42] EXCEPT ![2] = 99].toTuple().toString() == "<<42, 99, 42>>"
+        setup();
+        let base = create_fcn_lambda(Value::Interval(1, 3), int(42));
+        let ex = ValueExcept::new(vec![int(2)], int(99));
+        let updated = base.take_except(ex).unwrap();
+        let t = Value::Tuple(updated.as_seq().unwrap().unwrap());
+        assert_eq!("<<42, 99, 42>>", t.to_string());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToTupleWithExceptSetEnumDomain
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_to_tuple_with_except_set_enum_domain() {
-        // TODO: [[x \in {1, 2, 3} |-> 42] EXCEPT ![2] = 99].toTuple().toString() == "<<42, 99, 42>>"
+        setup();
+        let domain = Value::set_enum(vec![int(1), int(2), int(3)], true);
+        let base = create_fcn_lambda(domain, int(42));
+        let ex = ValueExcept::new(vec![int(2)], int(99));
+        let updated = base.take_except(ex).unwrap();
+        let t = Value::Tuple(updated.as_seq().unwrap().unwrap());
+        assert_eq!("<<42, 99, 42>>", t.to_string());
     }
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToTupleWithExceptFP
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_to_tuple_with_except_fp() {
-        // TODO: [[x \in 1..3 |-> 42] EXCEPT ![2] = 99].toTuple().fingerPrint(0)
-        //   == <<42, 99, 42>>.fingerPrint(0)
+        setup();
+        let base = create_fcn_lambda(Value::Interval(1, 3), int(42));
+        let ex = ValueExcept::new(vec![int(2)], int(99));
+        let updated = base.take_except(ex).unwrap();
+        let tuple = Value::Tuple(updated.as_seq().unwrap().unwrap());
+        let correct = Value::tuple(vec![int(42), int(99), int(42)]);
+        let f = Fp64::new(0);
+        assert_eq!(
+            correct.fingerprint(&f, 0).unwrap(),
+            tuple.fingerprint(&f, 0).unwrap()
+        );
     }
 }
 
@@ -544,10 +643,15 @@ mod fcn_rcd_value_test {
 
     /// Java: tlc2.value.impl.FcnRcdValueTest#testMalformedIntervalFcnExceptDoesNotWrap
     #[test]
-    #[ignore = "port: no public takeExcept/ValueExcept API on Value"]
     fn test_malformed_interval_fcn_except_does_not_wrap() {
-        // TODO: fcn = FcnRcdValue(IntervalValue(MIN, MAX), {0});
-        // assertSame(fcn, fcn.takeExcept(ValueExcept({MAX}, 1))).
+        setup();
+        let f = fcn(FcnDomain::Interval(i32::MIN, i32::MAX), vec![int(0)]);
+        let except = ValueExcept::new(vec![int(i32::MAX)], int(1));
+        // assertSame(fcn, fcn.takeExcept(except))
+        match (&f, &f.take_except(except).unwrap()) {
+            (Value::Fcn(a), Value::Fcn(b)) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("not a function"),
+        }
     }
 
     /// Java: tlc2.value.impl.FcnRcdValueTest#testEmptyIntervalFcnCompareToAgreesWithEquals
@@ -589,85 +693,236 @@ mod fcn_rcd_value_test {
 mod initialize_value_test {
     use super::*;
 
-    // Rust set/record/function values are always constructed normalized
-    // (`Value::set_from`, `Value::record`, `make_fcn`); there is no
-    // isNormalized()/initialize()/deepNormalize() to observe.
+    // Rust values are immutable: `initialize()` returns the normalized value
+    // instead of normalizing in place. Unnormalized sets are built with
+    // `Value::set_enum(elems, false)` (Java `new SetEnumValue(vec, false)`).
 
     /// Java: tlc2.value.impl.InitializeValueTest#union
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn union() {
-        // TODO: UnionValue({{42}, {23}, {4711}, {1}} unnormalized): !isNormalized, !set.isNormalized;
-        // after initialize(): set.isNormalized && isNormalized.
+        setup();
+        let v = vec![
+            Value::set_enum(vec![int(42)], false),
+            Value::set_enum(vec![int(23)], false),
+            Value::set_enum(vec![int(4711)], false),
+            Value::set_enum(vec![int(1)], false),
+        ];
+        let uv = lazy(LazySet::Union(Value::set_enum(v, false)));
+        let set = |u: &Value| match u {
+            Value::Lazy(l) => match &**l {
+                LazySet::Union(s) => s.clone(),
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        assert!(!uv.is_normalized());
+        assert!(!set(&uv).is_normalized());
+        // Rust values are immutable: initialize() returns the normalized value.
+        let uv = uv.initialize().unwrap();
+        assert!(set(&uv).is_normalized());
+        assert!(uv.is_normalized());
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#setcap
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn setcap() {
-        // TODO: SetCapValue(S, S) with S = {42, 23, 4711, 1} unnormalized; after initialize()
-        // set1, set2 and the cap are normalized.
+        setup();
+        let vec = vec![int(42), int(23), int(4711), int(1)];
+        let scv = lazy(LazySet::Cap(
+            Value::set_enum(vec.clone(), false),
+            Value::set_enum(vec, false),
+        ));
+        let sets = |u: &Value| match u {
+            Value::Lazy(l) => match &**l {
+                LazySet::Cap(a, b) => (a.clone(), b.clone()),
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        assert!(!scv.is_normalized());
+        assert!(!sets(&scv).0.is_normalized());
+        assert!(!sets(&scv).1.is_normalized());
+        let scv = scv.initialize().unwrap();
+        assert!(sets(&scv).0.is_normalized());
+        assert!(sets(&scv).1.is_normalized());
+        assert!(scv.is_normalized());
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#setcup
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn setcup() {
-        // TODO: as setcap, for SetCupValue.
+        setup();
+        let vec = vec![int(42), int(23), int(4711), int(1)];
+        let scv = lazy(LazySet::Cup(
+            Value::set_enum(vec.clone(), false),
+            Value::set_enum(vec, false),
+        ));
+        let sets = |u: &Value| match u {
+            Value::Lazy(l) => match &**l {
+                LazySet::Cup(a, b) => (a.clone(), b.clone()),
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        assert!(!scv.is_normalized());
+        assert!(!sets(&scv).0.is_normalized());
+        assert!(!sets(&scv).1.is_normalized());
+        let scv = scv.initialize().unwrap();
+        assert!(sets(&scv).0.is_normalized());
+        assert!(sets(&scv).1.is_normalized());
+        assert!(scv.is_normalized());
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#setdiff
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn setdiff() {
-        // TODO: as setcap, for SetDiffValue.
+        setup();
+        let vec = vec![int(42), int(23), int(4711), int(1)];
+        let scv = lazy(LazySet::Diff(
+            Value::set_enum(vec.clone(), false),
+            Value::set_enum(vec, false),
+        ));
+        let sets = |u: &Value| match u {
+            Value::Lazy(l) => match &**l {
+                LazySet::Diff(a, b) => (a.clone(), b.clone()),
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        assert!(!scv.is_normalized());
+        assert!(!sets(&scv).0.is_normalized());
+        assert!(!sets(&scv).1.is_normalized());
+        let scv = scv.initialize().unwrap();
+        assert!(sets(&scv).0.is_normalized());
+        assert!(sets(&scv).1.is_normalized());
+        assert!(scv.is_normalized());
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#subset
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn subset() {
-        // TODO: SubsetValue({42, 23, 4711, 1} unnormalized); after initialize() set and
-        // subset are normalized.
+        setup();
+        let vec = vec![int(42), int(23), int(4711), int(1)];
+        let sub = lazy(LazySet::Subset(Value::set_enum(vec, false)));
+        let set = |u: &Value| match u {
+            Value::Lazy(l) => match &**l {
+                LazySet::Subset(s) => s.clone(),
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        assert!(!sub.is_normalized());
+        assert!(!set(&sub).is_normalized());
+        let sub = sub.initialize().unwrap();
+        assert!(set(&sub).is_normalized());
+        assert!(sub.is_normalized());
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#record
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn record() {
-        // TODO: RecordValue([b, a], [S, S]) unnormalized; after initialize() all values
-        // and the record are normalized.
+        setup();
+        let (a, b) = (intern("a"), intern("b"));
+        let vec = vec![int(42), int(23), int(4711), int(1)];
+        let a_val = Value::set_enum(vec.clone(), false);
+        let b_val = Value::set_enum(vec, false);
+        let rcdv = Value::Record(Arc::new(Record::new(vec![b, a], vec![b_val, a_val])));
+        let values = |r: &Value| match r {
+            Value::Record(r) => r.values.clone(),
+            _ => panic!(),
+        };
+        assert!(!rcdv.is_normalized());
+        for v in values(&rcdv) {
+            assert!(!v.is_normalized());
+        }
+        let rcdv = rcdv.initialize().unwrap();
+        for v in values(&rcdv) {
+            assert!(v.is_normalized());
+        }
+        assert!(rcdv.is_normalized());
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#fcnrecord
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn fcnrecord() {
-        // TODO: FcnRcdValue(["B", "A"], [S, S]) unnormalized; after initialize() all values
-        // and the function are normalized.
+        setup();
+        let vec = vec![int(42), int(23), int(4711), int(1)];
+        let a_val = Value::set_enum(vec.clone(), false);
+        let b_val = Value::set_enum(vec, false);
+        // new FcnRcdValue(["B", "A"], [bVal, aVal], false)
+        let rcdv = Value::fcn_unnormalized(vec![s("B"), s("A")], vec![b_val, a_val]);
+        let values = |f: &Value| f.to_fcn_parts().unwrap().unwrap().1;
+        assert!(!rcdv.is_normalized());
+        for v in values(&rcdv) {
+            assert!(!v.is_normalized());
+        }
+        let rcdv = rcdv.initialize().unwrap();
+        for v in values(&rcdv) {
+            assert!(v.is_normalized());
+        }
+        assert!(rcdv.is_normalized());
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#tuple
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn tuple() {
-        // TODO: TupleValue(S); after initialize() tuple and its elements are normalized.
+        setup();
+        let vec = vec![int(42), int(23), int(4711), int(1)];
+        let a_val = Value::set_enum(vec, false);
+        let tuple = Value::tuple(vec![a_val]);
+        let tuple = tuple.initialize().unwrap();
+        assert!(tuple.is_normalized());
+        for v in tuple.as_seq().unwrap().unwrap().iter() {
+            assert!(v.is_normalized());
+        }
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#setOfTuple
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn set_of_tuple() {
-        // TODO: ((1..2 \X 1..2) \X (1..2 \X 1..2)); after initialize() it and its sets are
-        // normalized.
+        setup();
+        let int_val = Value::Interval(1, 2);
+        let inner = lazy(LazySet::SetOfTuples(vec![int_val.clone(), int_val]));
+        let tuples = lazy(LazySet::SetOfTuples(vec![inner.clone(), inner]));
+        let tuples = tuples.initialize().unwrap();
+        assert!(tuples.is_normalized());
+        match &tuples {
+            Value::Lazy(l) => match &**l {
+                LazySet::SetOfTuples(sets) => {
+                    for v in sets {
+                        assert!(v.is_normalized());
+                    }
+                }
+                _ => panic!(),
+            },
+            _ => panic!(),
+        }
     }
 
     /// Java: tlc2.value.impl.InitializeValueTest#setOfRcds
     #[test]
-    #[ignore = "port: no isNormalized()/initialize() API (Rust values are normalized on construction)"]
     fn set_of_rcds() {
-        // TODO: [N0: {"a0".."a6"}, N1: 1..2, N2: 1..4]; after initialize() it and its values
-        // are normalized.
+        setup();
+        let values = vec![
+            Value::set_enum((0..7).map(|i| s(&format!("a{}", i))).collect(), true),
+            Value::Interval(1, 2),
+            Value::Interval(1, 4),
+        ];
+        let names = (0..3).map(|i| intern(&format!("N{}", i))).collect();
+        let set_of_rcrds = lazy(LazySet::SetOfRcds(names, values));
+        let set_of_rcrds = set_of_rcrds.initialize().unwrap();
+        assert!(set_of_rcrds.is_normalized());
+        match &set_of_rcrds {
+            Value::Lazy(l) => match &**l {
+                LazySet::SetOfRcds(_, vals) => {
+                    for v in vals {
+                        assert!(v.is_normalized());
+                    }
+                }
+                _ => panic!(),
+            },
+            _ => panic!(),
+        }
     }
 }
 
@@ -679,29 +934,25 @@ mod interval_value_test {
     const SIZE_MSG: &str = "Size of interval value exceeds the maximum representable size (32bits)";
 
     /// Java: tlc2.value.impl.IntervalValueTest#testElementAt
-    ///
-    /// `elementAt(i)` approximated by indexing the enumeration.
     #[test]
     fn test_element_at() {
         let iv = Value::Interval(3, 11);
-        let elems = iv.to_set_vec().unwrap();
-        for i in 0..iv.set_size().unwrap() {
-            assert_val_eq(&int(i as i32 + 3), &elems[i]);
+        for i in 0..iv.set_size().unwrap() as i32 {
+            assert_val_eq(&int(i + 3), &iv.element_at(i).unwrap());
         }
     }
 
     /// Java: tlc2.value.impl.IntervalValueTest#testElementAtOutOfBoundsNegative
     #[test]
-    #[ignore = "port: no IntervalValue.elementAt(int) API"]
     fn test_element_at_out_of_bounds_negative() {
-        // TODO: new IntervalValue(3, 11).elementAt(-1) throws TLCRuntimeException.
+        assert!(Value::Interval(3, 11).element_at(-1).is_err());
     }
 
     /// Java: tlc2.value.impl.IntervalValueTest#testElementAtOutOfBoundsSize
     #[test]
-    #[ignore = "port: no IntervalValue.elementAt(int) API"]
     fn test_element_at_out_of_bounds_size() {
-        // TODO: iv.elementAt(iv.size()) throws TLCRuntimeException.
+        let iv = Value::Interval(3, 11);
+        assert!(iv.element_at(iv.set_size().unwrap() as i32).is_err());
     }
 
     /// Java: tlc2.value.impl.IntervalValueTest#sizeOverflow
@@ -799,9 +1050,13 @@ mod interval_value_test {
 
     /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonSubsetEq
     #[test]
-    #[ignore = "port: no Value::is_subset_eq (IntervalValue.isSubsetEq) API"]
     fn test_max_int_singleton_subset_eq() {
-        // TODO: assertEquals(ValTrue, (MAX..MAX).isSubsetEq({MAX}))
+        let iv = Value::Interval(i32::MAX, i32::MAX);
+        assert_val_eq(
+            &TRUE,
+            &iv.is_subset_eq(&Value::set_sorted(vec![int(i32::MAX)]))
+                .unwrap(),
+        );
     }
 
     /// Java: tlc2.value.impl.IntervalValueTest#testMaxIntSingletonFingerprint
@@ -1355,21 +1610,28 @@ mod record_value_test {
 
     /// Java: tlc2.value.impl.RecordValueTest#testDeepCopy
     #[test]
-    #[ignore = "port: no RecordValue deepCopy()/deepNormalize() or unnormalized records (Value::record always sorts fields)"]
     fn test_deep_copy() {
         setup();
         let (a, b) = (intern("a"), intern("b"));
-        let orig = Value::record(vec![(b, s("bVal")), (a, s("aVal"))]);
-        // TODO: Java builds the record unnormalized ([b, a]), deep-copies it, then
-        // deepNormalize()s the original: the original becomes [a, b] while the copy
-        // stays [b, a]. Rust records are normalized on construction:
-        if let Value::Record(r) = &orig {
-            assert_eq!(r.names, vec![a, b]);
-            assert_val_eq(&s("aVal"), &r.values[0]);
-            assert_val_eq(&s("bVal"), &r.values[1]);
-        } else {
+        // new RecordValue([b, a], [bVal, aVal], false)
+        let orig = Value::Record(Arc::new(Record::new(
+            vec![b, a],
+            vec![s("bVal"), s("aVal")],
+        )));
+        let copy = orig.deep_copy();
+        // Rust values are immutable: deepNormalize() returns the normalized value.
+        let orig = orig.deep_normalize().unwrap();
+        let (Value::Record(o), Value::Record(c)) = (&orig, &copy) else {
             panic!("not a record");
-        }
+        };
+        // The original is normalized ...
+        assert_eq!(o.names, vec![a, b]);
+        assert_val_eq(&s("aVal"), &o.values[0]);
+        assert_val_eq(&s("bVal"), &o.values[1]);
+        // ... the copy is not.
+        assert_eq!(c.names, vec![b, a]);
+        assert_val_eq(&s("bVal"), &c.values[0]);
+        assert_val_eq(&s("aVal"), &c.values[1]);
     }
 
     /// Java: tlc2.value.impl.RecordValueTest#testErrorMessages

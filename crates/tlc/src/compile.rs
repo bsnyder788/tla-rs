@@ -174,6 +174,10 @@ pub struct Compiler<'a> {
     /// Name of the operator whose body is being compiled (for cyclic
     /// redefinitions `Init <- ReDefInit` where ReDefInit refers to Init).
     current_op: Option<String>,
+    /// Definitions overridden by the configuration (`NoPid = NoPid`), by
+    /// AST node: Java sets the override on the OpDefNode itself, so it also
+    /// applies to references from INSTANCE'd modules.
+    overridden_defs: HashMap<*const ast::OpDef, crate::value::Value>,
 }
 
 fn err<T>(msg: impl Into<String>, module: &str, span: Span) -> CResult<T> {
@@ -209,6 +213,7 @@ impl<'a> Compiler<'a> {
             inline_depth: 0,
             nested_outer: HashMap::new(),
             current_op: None,
+            overridden_defs: HashMap::new(),
         }
     }
 
@@ -381,8 +386,22 @@ impl<'a> Compiler<'a> {
         if inst_key == 0 {
             for (k, v) in &self.ov.values {
                 if let Some((e, _)) = ns.get(k) {
+                    if let Entry::Op(op) = e {
+                        let def = Rc::as_ptr(&self.op_src[*op].0);
+                        self.overridden_defs.insert(def, v.clone());
+                    }
                     if matches!(e, Entry::Op(_) | Entry::Bi(_)) {
                         ns.insert(k.clone(), (Entry::Lit(v.clone()), false));
+                    }
+                }
+            }
+        } else if !self.overridden_defs.is_empty() {
+            // An INSTANCE'd module referring to an overridden definition.
+            for (e, _) in ns.values_mut() {
+                if let Entry::Op(op) = e {
+                    let def = Rc::as_ptr(&self.op_src[*op].0);
+                    if let Some(v) = self.overridden_defs.get(&def) {
+                        *e = Entry::Lit(v.clone());
                     }
                 }
             }

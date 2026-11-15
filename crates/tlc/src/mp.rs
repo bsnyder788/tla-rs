@@ -549,6 +549,7 @@ pub fn unsubscribe_thread_recorder(r: &Arc<Recorder>) {
 /// Broadcasts `(code, params)` to all subscribed recorders
 /// (`BroadcastMessagePrinterRecorder.record`).
 pub fn record(code: i32, params: &[String]) {
+    crate::spec_te::on_record(code, params);
     let global: Vec<Arc<Recorder>> = lock(&RECORDERS).clone();
     for r in &global {
         r.record(code, params);

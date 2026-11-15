@@ -209,6 +209,13 @@ pub trait PredFn: Send + Sync + std::fmt::Debug {
     fn test(&self, v: &Value) -> VResult<bool>;
     /// Source text-ish description used when printing a non-enumerable set.
     fn describe(&self) -> String;
+    /// `SetPredValue.toString` with `TLCGlobals.expand = false` (-terse):
+    /// `{x \in S : <expression line .., col .. of module M> }` given the
+    /// printed domain `S` (`None` if the bound names / predicate location are
+    /// unknown; the printer then uses `x` and [`PredFn::describe`]).
+    fn terse_string(&self, _domain: &Value) -> Option<String> {
+        None
+    }
 }
 
 /// A function value defined by a lambda over a (possibly infinite) domain:
@@ -218,6 +225,12 @@ pub trait FcnFn: Send + Sync + std::fmt::Debug {
     fn apply(&self, arg: &Value) -> VResult<Value>;
     /// Downcasting hook (used for EXCEPT on lazy functions).
     fn as_any(&self) -> &dyn std::any::Any;
+    /// `FcnLambdaValue.toString` with `TLCGlobals.expand = false` (-terse):
+    /// `[x \in S |-> <expression line .., col .. of module M>]`. `None`
+    /// (Java: `params == null`) prints the explicit function as with expand.
+    fn terse_string(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Operator values (LAMBDA, operators passed as arguments).
@@ -247,6 +260,28 @@ pub enum Value {
 
 pub const TRUE: Value = Value::Bool(true);
 pub const FALSE: Value = Value::Bool(false);
+
+thread_local! {
+    static PRINT_NORMALIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, records print with their fields in intern order. Java's
+/// `RecordValue.fingerPrint` normalizes (sorts) a record in place, so the
+/// values of a state TLC has fingerprinted print normalized, while e.g. a
+/// fresh record passed to `Print` keeps the order the spec wrote.
+pub struct NormalizedPrint(bool);
+
+impl NormalizedPrint {
+    pub fn enter() -> NormalizedPrint {
+        NormalizedPrint(PRINT_NORMALIZED.with(|c| c.replace(true)))
+    }
+}
+
+impl Drop for NormalizedPrint {
+    fn drop(&mut self) {
+        PRINT_NORMALIZED.with(|c| c.set(self.0));
+    }
+}
 
 /// `Values.ppr(value.toString())` (80-column pretty printing).
 pub fn ppr(v: &Value) -> String {
@@ -282,6 +317,20 @@ impl Value {
         match normalize(&mut w) {
             Ok(()) => Ok(Value::Set(Arc::new(w))),
             Err(_) => Ok(Value::Lazy(Arc::new(LazySet::Unnorm(v)))),
+        }
+    }
+
+    /// `new SetEnumValue(elems, isNorm)`. A normalized set is a
+    /// [`Value::Set`] (sorted, membership by binary search with `compareTo`);
+    /// an unnormalized one keeps its construction order as
+    /// `LazySet::Unnorm` (membership by a linear `equals` scan, enumeration
+    /// in construction order) until it is normalized, e.g. by
+    /// [`Value::deep_normalize`]. `is_norm` asserts that `elems` is sorted.
+    pub fn set_enum(elems: Vec<Value>, is_norm: bool) -> Value {
+        if is_norm {
+            Value::Set(Arc::new(elems))
+        } else {
+            Value::Lazy(Arc::new(LazySet::Unnorm(elems)))
         }
     }
 
@@ -657,18 +706,17 @@ impl Value {
     /// `elem \in self`
     pub fn member(&self, elem: &Value) -> VResult<bool> {
         match self {
+            // SetEnumValue.member of a normalized set: ValueVec.search(elem,
+            // true), a binary search calling `elem.compareTo(elems[mid])`
+            // (unnormalized sets are `LazySet::Unnorm`: linear `equals`).
             Value::Set(v) => {
-                // Binary search on normalized set when comparable, else linear.
-                if v.len() > 8 {
-                    if let Ok(r) = v.binary_search_by(|x| x.cmp_tlc(elem).unwrap_or(Ordering::Less))
-                    {
-                        let _ = r;
-                        return Ok(true);
-                    }
-                }
-                for x in v.iter() {
-                    if x.equals(elem)? {
-                        return Ok(true);
+                let (mut low, mut high) = (0usize, v.len());
+                while low < high {
+                    let mid = low + ((high - low) >> 1);
+                    match elem.cmp_tlc(&v[mid])? {
+                        Ordering::Equal => return Ok(true),
+                        Ordering::Less => high = mid,
+                        Ordering::Greater => low = mid + 1,
                     }
                 }
                 Ok(false)
@@ -1371,17 +1419,24 @@ impl Value {
             Value::Tuple(t) => write_seq(out, "<<", ">>", t),
             Value::Record(r) => {
                 out.push('[');
-                for (i, (n, v)) in r.names.iter().zip(r.values.iter()).enumerate() {
+                let normalized = PRINT_NORMALIZED.with(|c| c.get());
+                for i in 0..r.names.len() {
+                    let j = if normalized { r.at(i) } else { i };
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    out.push_str(n.as_str());
+                    out.push_str(r.names[j].as_str());
                     out.push_str(" |-> ");
-                    v.write_tlc(out);
+                    r.values[j].write_tlc(out);
                 }
                 out.push(']');
             }
             Value::Fcn(f) => write_fcn(out, f),
+            // FcnLambdaValue.toString: with TLCGlobals.expand = false (-terse)
+            // it prints `[x \in S |-> <expression ...>]` (if it has params).
+            Value::FcnLambda(f) if !expand() && f.terse_string().is_some() => {
+                out.push_str(&f.terse_string().unwrap_or_default())
+            }
             Value::FcnLambda(_) => match self.to_explicit_fcn() {
                 Ok(v) => v.write_tlc(out),
                 Err(_) => out.push_str("<function>"),
@@ -1490,9 +1545,63 @@ fn is_rcd_name(name: &str) -> bool {
     has_letter && (len < 4 || (!name.starts_with("WF_") && !name.starts_with("SF_")))
 }
 
+// ------------------------------------------------- printing switches
+
+static EXPAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static ENUM_BOUND: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(2000);
+
+thread_local! {
+    static EXPAND_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static ENUM_BOUND_OVERRIDE: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// `TLCGlobals.setBound` (default 1000000; `-maxSetSize`).
+pub const SET_BOUND: i32 = 1_000_000;
+
+/// `TLCGlobals.expand` (`false` with TLC's `-terse`): whether `toString` of
+/// lazy values (SUBSET S, [S -> T], S \cup T, ...) enumerates them.
+pub fn expand() -> bool {
+    EXPAND_OVERRIDE
+        .with(|c| c.get())
+        .unwrap_or_else(|| EXPAND.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Set `TLCGlobals.expand` process-wide (TLC's `-terse` sets it to false).
+pub fn set_expand(b: bool) {
+    EXPAND.store(b, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Override `TLCGlobals.expand` for the current thread only (`None` restores
+/// the process-wide setting). Used by tests that run in parallel threads.
+pub fn set_thread_expand(b: Option<bool>) {
+    EXPAND_OVERRIDE.with(|c| c.set(b));
+}
+
+/// `TLCGlobals.enumBound` (default 2000): sets of functions/records/tuples
+/// with fewer elements are enumerated by `toString`.
+pub fn enum_bound() -> i32 {
+    ENUM_BOUND_OVERRIDE
+        .with(|c| c.get())
+        .unwrap_or_else(|| ENUM_BOUND.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Set `TLCGlobals.enumBound` process-wide.
+pub fn set_enum_bound(n: i32) {
+    ENUM_BOUND.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Override `TLCGlobals.enumBound` for the current thread only.
+pub fn set_thread_enum_bound(n: Option<i32>) {
+    ENUM_BOUND_OVERRIDE.with(|c| c.set(n));
+}
+
 /// Whether Java's `toString` of a lazy set expands it (`TLCGlobals.expand`,
 /// `enumBound` = 2000, SUBSET only for |S| < 7).
 fn expand_lazy(l: &LazySet) -> bool {
+    if !expand() {
+        return false;
+    }
+    let bound = enum_bound() as i64;
     let sz = |v: &Value| -> Option<i64> { v.set_size().ok().map(|n| n as i64) };
     match l {
         LazySet::SetOfFcns(d, r) => {
@@ -1513,7 +1622,7 @@ fn expand_lazy(l: &LazySet) -> bool {
                     _ => None,
                 }
             };
-            matches!(total, Some(t) if t < 2000)
+            matches!(total, Some(t) if t < bound)
         }
         LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
             let mut t: i64 = 1;
@@ -1531,7 +1640,7 @@ fn expand_lazy(l: &LazySet) -> bool {
                     None => return false,
                 }
             }
-            t < 2000
+            t < bound
         }
         LazySet::Subset(s) => matches!(sz(s), Some(n) if n < 7),
         _ => true,
@@ -1541,6 +1650,10 @@ fn expand_lazy(l: &LazySet) -> bool {
 fn write_lazy(out: &mut String, l: &LazySet, whole: &Value) {
     if let LazySet::KSubset(k, s) = l {
         // KSubsetValue.toString (swallowing errors).
+        if !expand() {
+            crate::ksubset::write_symbolic(out, *k, s);
+            return;
+        }
         match crate::ksubset::expand(*k, s) {
             Ok(Some(0)) => out.push_str("{}"),
             Ok(Some(_)) => match crate::ksubset::to_set_enum(*k, s) {
@@ -1616,6 +1729,17 @@ fn write_lazy(out: &mut String, l: &LazySet, whole: &Value) {
             s.write_tlc(out);
             out.push(')');
         }
+        // TLCGlobals.expand = false (-terse): UnionValue, SetCupValue,
+        // SetCapValue, SetDiffValue and SetPredValue print symbolically.
+        LazySet::Union(_)
+        | LazySet::Cup(..)
+        | LazySet::Cap(..)
+        | LazySet::Diff(..)
+        | LazySet::Pred(..)
+            if !expand() =>
+        {
+            write_lazy_symbolic(out, l)
+        }
         _ => {
             thread_local! { static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
             let enumerated = if DEPTH.with(|d| d.get()) == 0 {
@@ -1634,9 +1758,10 @@ fn write_lazy(out: &mut String, l: &LazySet, whole: &Value) {
     }
 }
 
-/// `toStringForCupCapDiff`: enumerable operands are parenthesized.
+/// `toStringForCupCapDiff`: operands that are `EnumerableValue`s (incl.
+/// intervals) are parenthesized, other values (e.g. `Nat`) are not.
 fn write_cup_operand(out: &mut String, v: &Value) {
-    if v.is_enumerable() && !matches!(v, Value::Interval(..)) {
+    if v.is_enumerable() {
         out.push('(');
         v.write_tlc(out);
         out.push(')');
@@ -1659,6 +1784,7 @@ fn write_lazy_symbolic(out: &mut String, l: &LazySet) {
             out.push_str("SUBSET ");
             s.write_tlc(out);
         }
+        LazySet::KSubset(k, s) => crate::ksubset::write_symbolic(out, *k, s),
         LazySet::Union(s) => {
             out.push_str("UNION(");
             s.write_tlc(out);
@@ -1674,6 +1800,16 @@ fn write_lazy_symbolic(out: &mut String, l: &LazySet) {
             write_cup_operand(out, b);
         }
         LazySet::Pred(s, p) => {
+            if !expand() {
+                // SetPredValue.toString with TLCGlobals.expand = false.
+                match p.terse_string(s) {
+                    Some(t) => out.push_str(&t),
+                    None => {
+                        let _ = write!(out, "{{x \\in {} : <expression {}> }}", s, p.describe());
+                    }
+                }
+                return;
+            }
             let _ = write!(out, "{{x \\in {} : {}}}", s, p.describe());
         }
         LazySet::Unnorm(v) => write_seq(out, "{", "}", v),
@@ -1711,6 +1847,7 @@ impl Value {
                 }
                 Ok(())
             }
+            Value::FcnLambda(f) if !expand() && f.terse_string().is_some() => Ok(()),
             Value::FcnLambda(_) => {
                 if let Some((d, v)) = self.to_fcn_parts()? {
                     let _ = sort_fcn(d.clone(), v.clone())?;
@@ -1719,6 +1856,40 @@ impl Value {
                     }
                 }
                 Ok(())
+            }
+            Value::Lazy(l) if !expand() => {
+                // -terse: lazy sets print symbolically (their operands only).
+                match &**l {
+                    LazySet::SetOfFcns(a, b)
+                    | LazySet::Cup(a, b)
+                    | LazySet::Cap(a, b)
+                    | LazySet::Diff(a, b) => {
+                        a.check_to_string()?;
+                        b.check_to_string()
+                    }
+                    LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
+                        for x in ss {
+                            x.check_to_string()?;
+                        }
+                        Ok(())
+                    }
+                    LazySet::Subset(s)
+                    | LazySet::KSubset(_, s)
+                    | LazySet::Union(s)
+                    | LazySet::Seq(s)
+                    | LazySet::Pred(s, _) => s.check_to_string(),
+                    LazySet::Unnorm(_) => {
+                        for x in self.to_set_vec()?.iter() {
+                            x.check_to_string()?;
+                        }
+                        Ok(())
+                    }
+                    LazySet::Nat
+                    | LazySet::Int
+                    | LazySet::Real
+                    | LazySet::StringSet
+                    | LazySet::Any => Ok(()),
+                }
             }
             Value::Lazy(l) => {
                 match &**l {
@@ -1729,7 +1900,9 @@ impl Value {
                     | LazySet::Any => return Ok(()),
                     LazySet::Seq(s) => return s.check_to_string(),
                     LazySet::Subset(s) => {
-                        if s.set_size()? >= 7 {
+                        // SubsetValue.toString: a failing size() is swallowed
+                        // (printed as `SUBSET S`).
+                        if !matches!(s.set_size(), Ok(n) if n < 7) {
                             return s.check_to_string();
                         }
                     }
@@ -1770,6 +1943,424 @@ impl Value {
             }
             _ => Ok(()),
         }
+    }
+}
+
+// ------------------------------------------------- EXCEPT (ValueExcept)
+
+/// Java `tlc2.value.impl.ValueExcept`: one `![a][b]... = v` clause applied by
+/// [`Value::take_except`]. `idx` is the current position in `path`.
+#[derive(Clone, Debug)]
+pub struct ValueExcept {
+    pub path: Arc<Vec<Value>>,
+    pub value: Value,
+    pub idx: usize,
+}
+
+impl ValueExcept {
+    /// `new ValueExcept(lhs, rhs)`.
+    pub fn new(path: Vec<Value>, value: Value) -> ValueExcept {
+        ValueExcept {
+            path: Arc::new(path),
+            value,
+            idx: 0,
+        }
+    }
+    /// `new ValueExcept(ex, idx)`.
+    pub fn at(&self, idx: usize) -> ValueExcept {
+        ValueExcept {
+            path: self.path.clone(),
+            value: self.value.clone(),
+            idx,
+        }
+    }
+    /// `current()`: `path[idx]`.
+    pub fn current(&self) -> &Value {
+        &self.path[self.idx]
+    }
+    /// `isLast()`.
+    pub fn is_last(&self) -> bool {
+        self.idx == self.path.len() - 1
+    }
+}
+
+/// A `FcnLambdaValue` with `excepts` (Java keeps the EXCEPT clauses of a lazy
+/// function and applies them on `apply`/`select`/`toFcnRcd`).
+#[derive(Debug)]
+struct ExceptFcn {
+    base: Arc<dyn FcnFn>,
+    excepts: Vec<ValueExcept>,
+}
+
+impl FcnFn for ExceptFcn {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn domain(&self) -> &Value {
+        self.base.domain()
+    }
+    /// `FcnLambdaValue.apply`: the latest matching clause that ends here wins;
+    /// longer matching clauses are applied (oldest first) to the body's value.
+    fn apply(&self, arg: &Value) -> VResult<Value> {
+        let mut pending: Vec<ValueExcept> = vec![];
+        for ex in self.excepts.iter().rev() {
+            if ex.current().equals(arg)? {
+                if ex.is_last() {
+                    return take_excepts_rev(ex.value.clone(), pending);
+                }
+                pending.push(ex.at(ex.idx + 1));
+            }
+        }
+        take_excepts_rev(self.base.apply(arg)?, pending)
+    }
+    fn terse_string(&self) -> Option<String> {
+        self.base.terse_string()
+    }
+}
+
+/// Applies `pending` (collected newest first) oldest first.
+fn take_excepts_rev(mut v: Value, pending: Vec<ValueExcept>) -> VResult<Value> {
+    for ex in pending.into_iter().rev() {
+        v = v.take_except(ex)?;
+    }
+    Ok(v)
+}
+
+impl Value {
+    /// Java `Value.takeExcept(ValueExcept)`: the value with the clause
+    /// `ex` (from position `ex.idx` on) applied. Arguments outside a
+    /// function's domain leave it unchanged (the same value).
+    pub fn take_except(&self, mut ex: ValueExcept) -> VResult<Value> {
+        if ex.idx >= ex.path.len() {
+            return Ok(ex.value);
+        }
+        let fail = |what: &str| -> VResult<Value> {
+            Err(EvalError::new(format!(
+                "Attempted to apply EXCEPT construct to the {} {}.",
+                what,
+                ppr(self)
+            )))
+        };
+        match self {
+            Value::Bool(_) => fail("boolean"),
+            Value::Int(_) => fail("integer"),
+            Value::Str(_) => fail("string"),
+            Value::Model(_) => fail("model value"),
+            Value::Interval(..) => fail("interval value"),
+            Value::Op(_) => fail("operator"),
+            Value::Tuple(t) => {
+                let arc = ex.current().clone();
+                if let Value::Int(i) = arc {
+                    let idx = i as i64 - 1;
+                    if 0 <= idx && (idx as usize) < t.len() {
+                        let idx = idx as usize;
+                        let mut elems = (**t).clone();
+                        ex.idx += 1;
+                        elems[idx] = t[idx].take_except(ex)?;
+                        return Ok(Value::Tuple(Arc::new(elems)));
+                    }
+                    // Java returns a TupleValue of nulls here; the evaluator
+                    // never gets here (it checks the domain first).
+                    return Ok(self.clone());
+                }
+                let _ =
+                    crate::mp::print_warning(crate::ec::TLC_WRONG_TUPLE_FIELD_NAME, &[ppr(&arc)]);
+                Ok(ex.value)
+            }
+            Value::Record(r) => {
+                let arc = ex.current().clone();
+                if let Value::Str(name) = arc {
+                    let mut values = r.values.clone();
+                    for (i, n) in r.names.iter().enumerate() {
+                        if *n == name {
+                            ex.idx += 1;
+                            values[i] = r.values[i].take_except(ex.clone())?;
+                        }
+                    }
+                    return Ok(Value::Record(Arc::new(Record {
+                        names: r.names.clone(),
+                        values,
+                        order: r.order.clone(),
+                    })));
+                }
+                let _ =
+                    crate::mp::print_warning(crate::ec::TLC_WRONG_RECORD_FIELD_NAME, &[ppr(&arc)]);
+                Ok(ex.value)
+            }
+            Value::Fcn(f) => {
+                let arg = ex.current().clone();
+                let idx = match &f.domain {
+                    FcnDomain::Interval(lo, hi) => match arg {
+                        Value::Int(i) if i >= *lo && i <= *hi => {
+                            let offset = i as i64 - *lo as i64;
+                            if offset >= f.values.len() as i64 {
+                                return Ok(self.clone());
+                            }
+                            Some(offset as usize)
+                        }
+                        Value::Int(_) => None,
+                        // Java: a non-int argument falls through to the
+                        // (null) domain array search: no match.
+                        _ => return Ok(self.clone()),
+                    },
+                    FcnDomain::Values(d) => {
+                        let mut found = None;
+                        for (i, x) in d.iter().enumerate() {
+                            if arg.equals(x)? {
+                                found = Some(i);
+                                break;
+                            }
+                        }
+                        match found {
+                            Some(i) => Some(i),
+                            None => return Ok(self.clone()),
+                        }
+                    }
+                };
+                let mut values = f.values.clone();
+                if let Some(i) = idx {
+                    ex.idx += 1;
+                    values[i] = f.values[i].take_except(ex)?;
+                }
+                let domain = match &f.domain {
+                    FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
+                    FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
+                };
+                Ok(Value::Fcn(Arc::new(Fcn { domain, values })))
+            }
+            Value::FcnLambda(f) => {
+                if let Some(u) = f.as_any().downcast_ref::<UnnormFcn>() {
+                    // An unnormalized FcnRcdValue.
+                    let arg = ex.current().clone();
+                    for (i, k) in u.keys.iter().enumerate() {
+                        if arg.equals(k)? {
+                            let mut values = u.values.clone();
+                            ex.idx += 1;
+                            values[i] = u.values[i].take_except(ex)?;
+                            return Ok(Value::FcnLambda(Arc::new(UnnormFcn {
+                                dom: u.dom.clone(),
+                                keys: u.keys.clone(),
+                                values,
+                            })));
+                        }
+                    }
+                    return Ok(self.clone());
+                }
+                // FcnLambdaValue.takeExcept: record the clause.
+                let (base, mut excepts) = match f.as_any().downcast_ref::<ExceptFcn>() {
+                    Some(e) => (e.base.clone(), e.excepts.clone()),
+                    None => (f.clone(), vec![]),
+                };
+                excepts.push(ex);
+                Ok(Value::FcnLambda(Arc::new(ExceptFcn { base, excepts })))
+            }
+            Value::Lazy(l) => match &**l {
+                LazySet::SetOfTuples(_) => Err(EvalError::new(format!(
+                    "Attempted to apply EXCEPT construct to the set of tuples:\n{}",
+                    ppr(self)
+                ))),
+                LazySet::SetOfRcds(..) => Err(EvalError::new(format!(
+                    "Attempted to apply EXCEPT to the set of records:\n{}",
+                    ppr(self)
+                ))),
+                LazySet::SetOfFcns(..) => Err(EvalError::new(format!(
+                    "Attempted to apply EXCEPT to the set of functions:\n{}",
+                    ppr(self)
+                ))),
+                LazySet::Union(_) => Err(EvalError::new(format!(
+                    "Attempted to apply EXCEPT to the set:\n{}",
+                    ppr(self)
+                ))),
+                _ => Err(EvalError::new(format!(
+                    "Attempted to apply EXCEPT to the set {}.",
+                    ppr(self)
+                ))),
+            },
+            Value::Set(_) => Err(EvalError::new(format!(
+                "Attempted to apply EXCEPT to the set {}.",
+                ppr(self)
+            ))),
+        }
+    }
+
+    /// Java `Value.takeExcept(ValueExcept[])`: the clauses applied in order.
+    pub fn take_excepts(&self, exs: &[ValueExcept]) -> VResult<Value> {
+        let mut v = self.clone();
+        for ex in exs {
+            v = v.take_except(ex.clone())?;
+        }
+        Ok(v)
+    }
+
+    /// `FcnLambdaValue.toRcd()` / `FcnRcdValue.toRcd()`: the function as a
+    /// record if its (finite) domain consists of strings only, else `None`
+    /// (Java `null`).
+    pub fn to_rcd(&self) -> VResult<Option<Value>> {
+        match self {
+            Value::Record(_) => Ok(Some(self.clone())),
+            Value::Fcn(_) | Value::FcnLambda(_) => match self.to_explicit_fcn()? {
+                Value::Fcn(f) => match &f.domain {
+                    // FcnRcdValue with an interval domain (`domain == null`).
+                    FcnDomain::Interval(..) => Ok(None),
+                    FcnDomain::Values(d) => {
+                        let mut names = Vec::with_capacity(d.len());
+                        for x in d {
+                            match x {
+                                Value::Str(s) => names.push(*s),
+                                _ => return Ok(None),
+                            }
+                        }
+                        Ok(Some(Value::Record(Arc::new(Record::new(
+                            names,
+                            f.values.clone(),
+                        )))))
+                    }
+                },
+                r @ Value::Record(_) => Ok(Some(r)),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// `IntervalValue.elementAt(idx)`.
+    pub fn element_at(&self, idx: i32) -> VResult<Value> {
+        match self {
+            Value::Interval(lo, _) => {
+                if 0 <= idx && (idx as usize) < self.set_size()? {
+                    return Ok(Value::Int(lo + idx));
+                }
+                Err(EvalError::new(format!(
+                    "Attempted to retrieve out-of-bounds element from the interval value {}.",
+                    ppr(self)
+                )))
+            }
+            _ => {
+                let v = self.to_set_vec()?;
+                v.get(idx.max(0) as usize)
+                    .filter(|_| idx >= 0)
+                    .cloned()
+                    .ok_or_else(|| EvalError::new(format!("Index {} out of bounds", idx)))
+            }
+        }
+    }
+
+    /// `Enumerable.isSubsetEq(other)` (with IntervalValue's and SubsetValue's
+    /// symbolic shortcuts).
+    pub fn is_subset_eq(&self, other: &Value) -> VResult<Value> {
+        Ok(Value::Bool(crate::modules::is_subset_eq(self, other)?))
+    }
+}
+
+// ------------------------------------------------- normalization
+
+impl Value {
+    /// Java `isNormalized()`. Explicit Rust values are normalized on
+    /// construction except for unnormalized enumerated sets
+    /// (`LazySet::Unnorm`, Java `SetEnumValue` with `isNorm == false`),
+    /// records whose fields are not in intern order and unnormalized explicit
+    /// functions. Rust's enumeration caches of lazy sets are transparent, so a
+    /// lazy set counts as normalized iff the operands Java consults are.
+    pub fn is_normalized(&self) -> bool {
+        match self {
+            Value::Record(r) => r.is_normalized(),
+            Value::FcnLambda(f) => f.as_any().downcast_ref::<UnnormFcn>().is_none(),
+            Value::Lazy(l) => match &**l {
+                LazySet::Unnorm(_) => false,
+                LazySet::Union(s) | LazySet::Subset(s) | LazySet::KSubset(_, s) => {
+                    s.is_normalized()
+                }
+                LazySet::Cup(a, b) | LazySet::Cap(a, b) | LazySet::SetOfFcns(a, b) => {
+                    a.is_normalized() && b.is_normalized()
+                }
+                LazySet::Diff(a, _) => a.is_normalized(),
+                LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
+                    ss.iter().all(|x| x.is_normalized())
+                }
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+
+    /// Java `deepNormalize()`: the value with every nested enumerated set,
+    /// record and explicit function normalized (Rust values are immutable, so
+    /// the normalized value is returned). Lazy sets are not enumerated; only
+    /// their operands are normalized. Fails like Java's `normalize` when
+    /// elements cannot be compared.
+    pub fn deep_normalize(&self) -> VResult<Value> {
+        fn all(v: &[Value]) -> VResult<Vec<Value>> {
+            v.iter().map(|x| x.deep_normalize()).collect()
+        }
+        Ok(match self {
+            Value::Set(v) => Value::Set(Arc::new(all(v)?)),
+            Value::Tuple(v) => Value::Tuple(Arc::new(all(v)?)),
+            Value::Record(r) => {
+                let values = all(&r.values)?;
+                let rec = Record::new(r.names.clone(), values);
+                Value::Record(Arc::new(rec.sorted().into_owned()))
+            }
+            Value::Fcn(f) => Value::Fcn(Arc::new(Fcn {
+                domain: match &f.domain {
+                    FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
+                    FcnDomain::Values(d) => FcnDomain::Values(all(d)?),
+                },
+                values: all(&f.values)?,
+            })),
+            Value::FcnLambda(f) => match f.as_any().downcast_ref::<UnnormFcn>() {
+                Some(u) => {
+                    let (d, v) = sort_fcn(all(&u.keys)?, all(&u.values)?)?;
+                    make_fcn(d, v)?
+                }
+                None => self.clone(),
+            },
+            Value::Lazy(l) => {
+                let n = |v: &Value| v.deep_normalize();
+                let lz = match &**l {
+                    LazySet::Unnorm(v) => {
+                        let mut w = all(v)?;
+                        normalize(&mut w)?;
+                        return Ok(Value::Set(Arc::new(w)));
+                    }
+                    LazySet::Union(s) => LazySet::Union(n(s)?),
+                    LazySet::Subset(s) => LazySet::Subset(n(s)?),
+                    LazySet::KSubset(k, s) => LazySet::KSubset(*k, n(s)?),
+                    LazySet::Cup(a, b) => LazySet::Cup(n(a)?, n(b)?),
+                    LazySet::Cap(a, b) => LazySet::Cap(n(a)?, n(b)?),
+                    LazySet::Diff(a, b) => LazySet::Diff(n(a)?, n(b)?),
+                    LazySet::SetOfFcns(a, b) => LazySet::SetOfFcns(n(a)?, n(b)?),
+                    LazySet::SetOfRcds(names, ss) => LazySet::SetOfRcds(names.clone(), all(ss)?),
+                    LazySet::SetOfTuples(ss) => LazySet::SetOfTuples(all(ss)?),
+                    LazySet::Pred(s, p) => LazySet::Pred(n(s)?, p.clone()),
+                    _ => return Ok(self.clone()),
+                };
+                Value::Lazy(Arc::new(lz))
+            }
+            _ => self.clone(),
+        })
+    }
+
+    /// Java `IValue.initialize()`: `deepNormalize()` and then `fingerPrint(0L)`
+    /// (which makes lazy sets enumerate and cache themselves).
+    pub fn initialize(&self) -> VResult<Value> {
+        let v = self.deep_normalize()?;
+        v.fingerprint(&Fp64::new(0), 0)?;
+        Ok(v)
+    }
+
+    /// Java `deepCopy()` (values are immutable, so this is a clone).
+    pub fn deep_copy(&self) -> Value {
+        self.clone()
+    }
+
+    /// `new FcnRcdValue(domain, values, false)`: an explicit function kept in
+    /// construction order until it is normalized (lookups by `equals`).
+    pub fn fcn_unnormalized(domain: Vec<Value>, values: Vec<Value>) -> Value {
+        Value::FcnLambda(Arc::new(UnnormFcn {
+            dom: Value::Lazy(Arc::new(LazySet::Unnorm(domain.clone()))),
+            keys: domain,
+            values,
+        }))
     }
 }
 
@@ -2475,6 +3066,18 @@ impl FcnFn for UnnormFcn {
             "Attempted to apply function:\n<function>\nto argument {}, which is not in the domain of the function.",
             ppr(arg)
         )))
+    }
+}
+
+/// The (domain, values) of an unnormalized explicit function (Java
+/// `FcnRcdValue` with `isNorm == false`), in construction order.
+pub fn unnormalized_fcn_parts(v: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
+    match v {
+        Value::FcnLambda(f) => f
+            .as_any()
+            .downcast_ref::<UnnormFcn>()
+            .map(|u| (u.keys.clone(), u.values.clone())),
+        _ => None,
     }
 }
 

@@ -21,7 +21,74 @@ impl BigNat {
         BigNat(l)
     }
 
-    fn mul_small(&mut self, m: u64) {
+    pub fn from_u128(mut v: u128) -> BigNat {
+        let mut l = vec![];
+        while v > 0 {
+            l.push(v as u32);
+            v >>= 32;
+        }
+        BigNat(l)
+    }
+
+    /// The low 64 bits (Java `BigInteger.longValue()` as unsigned).
+    pub fn low_u64(&self) -> u64 {
+        let mut v: u64 = 0;
+        for (i, x) in self.0.iter().take(2).enumerate() {
+            v |= (*x as u64) << (32 * i);
+        }
+        v
+    }
+
+    pub fn to_u128(&self) -> Option<u128> {
+        if self.0.len() > 4 {
+            return None;
+        }
+        let mut v: u128 = 0;
+        for (i, x) in self.0.iter().enumerate() {
+            v |= (*x as u128) << (32 * i);
+        }
+        Some(v)
+    }
+
+    /// Bit `b` (0 = least significant).
+    pub fn bit(&self, b: u64) -> bool {
+        let limb = (b / 32) as usize;
+        limb < self.0.len() && (self.0[limb] >> (b % 32)) & 1 == 1
+    }
+
+    pub fn add_small(&mut self, a: u64) {
+        let mut carry: u128 = a as u128;
+        for x in self.0.iter_mut() {
+            if carry == 0 {
+                break;
+            }
+            let s = *x as u128 + carry;
+            *x = s as u32;
+            carry = s >> 32;
+        }
+        while carry > 0 {
+            self.0.push(carry as u32);
+            carry >>= 32;
+        }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `self /= d`, returning the remainder.
+    pub fn div_rem_small(&mut self, d: u64) -> u64 {
+        let mut rem: u128 = 0;
+        for x in self.0.iter_mut().rev() {
+            let cur = (rem << 32) | (*x as u128);
+            *x = (cur / d as u128) as u32;
+            rem = cur % d as u128;
+        }
+        self.trim();
+        rem as u64
+    }
+
+    pub fn mul_small(&mut self, m: u64) {
         let mut carry: u128 = 0;
         for x in self.0.iter_mut() {
             let p = (*x as u128) * (m as u128) + carry;
@@ -35,7 +102,7 @@ impl BigNat {
         self.trim();
     }
 
-    fn div_small(&mut self, d: u64) {
+    pub fn div_small(&mut self, d: u64) {
         let mut rem: u128 = 0;
         for x in self.0.iter_mut().rev() {
             let cur = (rem << 32) | (*x as u128);

@@ -36,6 +36,23 @@ pub struct LiveTool {
     pub fp: Fp64,
 }
 
+/// `TLCGet("level")` (Java keeps the level in the state).
+fn set_level(level: i64) {
+    crate::eval::runtime()
+        .level
+        .store(level, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Run `f` with `TLCGet("level")` set to `level`, restoring it afterwards.
+fn with_level<T>(level: i64, f: impl FnOnce() -> T) -> T {
+    let saved = crate::eval::runtime()
+        .level
+        .swap(level, std::sync::atomic::Ordering::Relaxed);
+    let r = f();
+    set_level(saved);
+    r
+}
+
 fn complete(st: &[Option<Value>]) -> Option<Vec<Value>> {
     st.iter().cloned().collect()
 }
@@ -86,6 +103,12 @@ impl LiveTool {
 
     /// `Tool.getState(fp)`: the initial state with the given fingerprint.
     fn get_init_state(&self, fp: u64) -> VResult<Option<Vec<Value>>> {
+        // TLCGet("level") is 0 in the initial predicate and 1 for an initial
+        // state (e.g. when a VIEW is fingerprinted).
+        with_level(0, || self.get_init_state0(fp))
+    }
+
+    fn get_init_state0(&self, fp: u64) -> VResult<Option<Vec<Value>>> {
         let mut cands = vec![];
         let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
             if let Some(s) = complete(st) {
@@ -96,6 +119,7 @@ impl LiveTool {
         crate::modules::reset_random();
         crate::modules::set_current_state_fp(None);
         crate::enumerate::init_states(&self.spec, &self.init, &mut sink)?;
+        set_level(1);
         for s in cands {
             if self.fingerprint(&s)? == fp {
                 return Ok(Some(s));
@@ -106,16 +130,33 @@ impl LiveTool {
 
     /// `Tool.getState(fp, sinfo)`: a successor of `prev` with the given
     /// fingerprint, with its action info.
-    fn get_succ_state(&self, fp: u64, prev: &[Value]) -> VResult<Option<(Vec<Value>, String)>> {
-        crate::modules::set_current_state_fp(Some(self.fingerprint(prev)?));
-        for a in &self.actions {
-            for s in self.next_states(a, prev)? {
-                if self.fingerprint(&s)? == fp {
-                    return Ok(Some((s, a.location(&self.spec))));
+    /// `prev_level` is `TLCGet("level")` of `prev` (its successors have
+    /// level `prev_level + 1`, which matters if a VIEW refers to it).
+    fn get_succ_state(
+        &self,
+        fp: u64,
+        prev: &[Value],
+        prev_level: usize,
+    ) -> VResult<Option<(Vec<Value>, String)>> {
+        let prev_level = prev_level as i64;
+        with_level(prev_level, || {
+            crate::modules::set_current_state_fp(Some(self.fingerprint(prev)?));
+            for a in &self.actions {
+                set_level(prev_level);
+                for s in self.next_states(a, prev)? {
+                    set_level(prev_level + 1);
+                    if self.fingerprint(&s)? == fp {
+                        return Ok(Some((s, a.location(&self.spec))));
+                    }
                 }
             }
-        }
-        Ok(None)
+            Ok(None)
+        })
+    }
+
+    /// Fingerprint of a state of the given level.
+    fn fingerprint_at(&self, s: &[Value], level: usize) -> VResult<u64> {
+        with_level(level as i64, || self.fingerprint(s))
     }
 }
 
@@ -503,7 +544,7 @@ impl LiveCheck {
             let prev = out.last().unwrap().0.clone();
             let (s, info) = self
                 .tool
-                .get_succ_state(fp, &prev)?
+                .get_succ_state(fp, &prev, out.len())?
                 .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
             out.push((Arc::new(s), info));
         }
@@ -599,7 +640,7 @@ impl LiveCheck {
                 let prev = states.last().unwrap().0.clone();
                 let (s, info) = self
                     .tool
-                    .get_succ_state(postfix[i], &prev)?
+                    .get_succ_state(postfix[i], &prev, states.len())?
                     .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
                 states.push((Arc::new(s), info));
             }
@@ -611,7 +652,7 @@ impl LiveCheck {
         self.print_states(&states, &cycle_state);
         let state_number = cycle_pos + 1;
         let last = states.last().unwrap().0.clone();
-        let last_fp = self.tool.fingerprint(&last)?;
+        let last_fp = self.tool.fingerprint_at(&last, states.len())?;
         if last_fp == cycle_fp {
             mp::print_state(ec::TLC_STATE_PRINT3, &[(state_number + 1).to_string()]);
             if !oos.has_empty_pem_and_box_free_promises() {
@@ -620,7 +661,7 @@ impl LiveCheck {
         } else {
             let (_, info) = self
                 .tool
-                .get_succ_state(cycle_fp, &last)?
+                .get_succ_state(cycle_fp, &last, states.len())?
                 .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
             let _ = cycle_state;
             mp::print_message(ec::TLC_BACK_TO_STATE, &[state_number.to_string(), info]);

@@ -14,7 +14,7 @@ use common::*;
 /// Java: `tlc2.TraceExpressionSpecDeadlockTest#testSpec`
 /// (test method inherited from `tlc2.TraceExpressionSpecTest`)
 #[test]
-#[ignore = "port: overrides getResolver() in TraceExpressionSpecTest; local of type Date; unknown identifier `TraceExplorationSpec`; local of type SpecProcessor; local of type Action[]; unknown identifier `actions`; unknown identifier `invariants`; local of type Vect<Action>; unknown identifier `initPred`; assertNotNull on non-record; local of type StateVec; unknown identifier `sv`; new FastTool; local of typ"]
+#[ignore = "port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs"]
 fn trace_expression_spec_deadlock_test() {
     let t = Setup::new("TESpecDeadlockTest")
         .path("TESpecTest")
@@ -80,7 +80,7 @@ fn trace_expression_spec_deadlock_test() {
 /// Java: `tlc2.TraceExpressionSpecLassoTest#testSpec`
 /// (test method inherited from `tlc2.TraceExpressionSpecTest`)
 #[test]
-#[ignore = "port: overrides getResolver() in TraceExpressionSpecTest; local of type Date; unknown identifier `TraceExplorationSpec`; local of type SpecProcessor; local of type Action[]; unknown identifier `actions`; unknown identifier `specProcessor`; unknown identifier `property`; local of type Vect<Action>; unknown identifier `initPred`; assertNotNull on non-record; new FastTool; local of type ExternalModul"]
+#[ignore = "port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs"]
 fn trace_expression_spec_lasso_test() {
     let t = Setup::new("TESpecTest")
         .path("TESpecTest")
@@ -149,7 +149,7 @@ fn trace_expression_spec_lasso_test() {
 /// Java: `tlc2.TraceExpressionSpecRuntimeTest#testSpec`
 /// (test method inherited from `tlc2.TraceExpressionSpecTest`)
 #[test]
-#[ignore = "port: overrides getResolver() in TraceExpressionSpecTest; local of type Date; unknown identifier `TraceExplorationSpec`; local of type SpecProcessor; local of type Action[]; unknown identifier `actions`; unknown identifier `invariants`; local of type Vect<Action>; unknown identifier `initPred`; assertNotNull on non-record; local of type StateVec; unknown identifier `sv`; new FastTool; local of typ"]
+#[ignore = "port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs"]
 fn trace_expression_spec_runtime_test() {
     let t = Setup::new("TESpecRuntimeErrorTest")
         .path("TESpecTest")
@@ -214,7 +214,7 @@ fn trace_expression_spec_runtime_test() {
 /// Java: `tlc2.TraceExpressionSpecSafetyBFSTest#testSpec`
 /// (test method inherited from `tlc2.TraceExpressionSpecTest`)
 #[test]
-#[ignore = "port: overrides getResolver() in TraceExpressionSpecTest; local of type Date; unknown identifier `TraceExplorationSpec`; local of type SpecProcessor; local of type Action[]; unknown identifier `actions`; unknown identifier `invariants`; local of type Vect<Action>; unknown identifier `initPred`; assertNotNull on non-record; local of type StateVec; unknown identifier `sv`; new FastTool; local of typ"]
+#[ignore = "port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs"]
 fn trace_expression_spec_safety_bfs_test() {
     let t = Setup::new("TESpecTest")
         .path("TESpecTest")
@@ -276,7 +276,7 @@ fn trace_expression_spec_safety_bfs_test() {
 /// Java: `tlc2.TraceExpressionSpecSafetySimTest#testSpec`
 /// (test method inherited from `tlc2.TraceExpressionSpecTest`)
 #[test]
-#[ignore = "port: overrides getResolver() in TraceExpressionSpecTest; local of type Date; unknown identifier `TraceExplorationSpec`; local of type SpecProcessor; local of type Action[]; unknown identifier `actions`; unknown identifier `invariants`; local of type Vect<Action>; unknown identifier `initPred`; assertNotNull on non-record; local of type StateVec; unknown identifier `sv`; new FastTool; local of typ"]
+#[ignore = "port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs"]
 fn trace_expression_spec_safety_sim_test() {
     let t = Setup::new("TESpecTest")
         .path("TESpecTest")

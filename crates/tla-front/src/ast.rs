@@ -29,6 +29,19 @@ pub struct Module {
     pub units: Vec<Unit>,
     pub span: Span,
     pub file: Rc<str>,
+    /// RECURSIVE declarations inside LET expressions of this module (the
+    /// expression tree does not keep them).
+    pub let_recursive: Vec<LetRecursive>,
+}
+
+/// A `RECURSIVE` declaration in the LET of the LET expression starting at
+/// (`line`, `col`), appearing before its `before`-th definition.
+#[derive(Clone, Debug)]
+pub struct LetRecursive {
+    pub line: u32,
+    pub col: u32,
+    pub before: usize,
+    pub decls: Vec<OpDecl>,
 }
 
 #[derive(Clone, Debug)]

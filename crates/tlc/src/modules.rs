@@ -248,7 +248,7 @@ pub fn set_current_state_fp(fp: Option<u64>) {
     RAND.lock().unwrap().current = fp;
 }
 
-fn with_rng<R>(f: impl FnOnce(&mut JavaRandom) -> R) -> R {
+pub(crate) fn with_rng<R>(f: impl FnOnce(&mut JavaRandom) -> R) -> R {
     let mut g = RAND.lock().unwrap();
     let st = &mut *g;
     let seed = st.seed;
@@ -401,7 +401,7 @@ const PRIMES: [i32; 1341] = [
     1295953,
 ];
 
-fn next_prime(r: &mut JavaRandom) -> i64 {
+pub(crate) fn next_prime(r: &mut JavaRandom) -> i64 {
     let mut index = PRIMES.len();
     while index == PRIMES.len() {
         index = (r.next_double() * index as f64).floor() as usize;
@@ -426,7 +426,7 @@ fn prime_factors(mut n: i64) -> Vec<i64> {
 }
 
 /// `EnumerableValue.computeOptimalMandA`.
-fn optimal_m_and_a(size: i32) -> (i64, i64) {
+pub(crate) fn optimal_m_and_a(size: i32) -> (i64, i64) {
     static CACHE: Mutex<Option<HashMap<i32, (i64, i64)>>> = Mutex::new(None);
     if let Some(v) = CACHE
         .lock()

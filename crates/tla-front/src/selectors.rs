@@ -883,6 +883,7 @@ pub fn rewrite(ms: &mut ModuleSet) {
             units,
             span: old.span,
             file: old.file.clone(),
+            let_recursive: old.let_recursive.clone(),
         });
         done.insert(name.to_string(), m.clone());
         Some(m)

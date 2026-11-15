@@ -25,6 +25,8 @@ pub enum ContKind<'c> {
     Changed(&'c IrRef, &'c Env),
     /// Remaining instances of a `\A` body (TLC OPCODE_bf).
     Forall(&'c IrRef, &'c [Env]),
+    /// Leaving an operator-argument expression: restore `no_byname`.
+    Flag(bool),
 }
 
 pub struct Cont<'c> {
@@ -50,6 +52,10 @@ pub struct Gen<'a, 's> {
     /// Computing ENABLED (Tool.enabled): substituted instance variables bind
     /// by name.
     pub enabled_mode: bool,
+    /// Inside an ENABLED operand reached through an operator argument (a
+    /// LazyValue evaluated in its call-site context): substituted instance
+    /// variables resolve to the substituted expressions, not by name.
+    no_byname: bool,
 }
 
 impl<'a, 's> Gen<'a, 's> {
@@ -64,6 +70,7 @@ impl<'a, 's> Gen<'a, 's> {
             stopped: false,
             extra_generated: 0,
             enabled_mode: false,
+            no_byname: false,
         }
     }
 
@@ -193,9 +200,14 @@ impl<'a, 's> Gen<'a, 's> {
                 // Tool.getInitStates / getNextStatesAllAssigned: once every
                 // variable is assigned, the pending conjuncts are evaluated as
                 // booleans instead of being enumerated (no duplicate states).
+                let saved = self.no_byname;
                 let mut cur = Some(c);
                 while let Some(node) = cur {
                     let ok = match &node.kind {
+                        ContKind::Flag(old) => {
+                            self.no_byname = *old;
+                            true
+                        }
                         ContKind::Items(items, env) => {
                             let mut all = true;
                             for it in items.iter() {
@@ -224,22 +236,35 @@ impl<'a, 's> Gen<'a, 's> {
                                 s1: StateView::None,
                                 primed: true,
                             };
-                            let after = eval(&c2, v, env)?;
+                            // Tool CHANGED: v1 (current state) first, then v1.equals(v2).
                             let before = eval(&ctx, v, env)?;
-                            !after.equals(&before)?
+                            let after = {
+                                let _g = crate::eval::PrimedControl::set(self.enabled_mode);
+                                eval(&c2, v, env)?
+                            };
+                            !before.equals(&after)?
                         }
                     };
                     if !ok {
+                        self.no_byname = saved;
                         return Ok(());
                     }
                     cur = node.next;
                 }
+                self.no_byname = saved;
                 if !(self.sink)(&self.st)? {
                     self.stopped = true;
                 }
                 Ok(())
             }
             Some(c) => match &c.kind {
+                ContKind::Flag(old) => {
+                    let inner = self.no_byname;
+                    self.no_byname = *old;
+                    let r = self.resume(c.next);
+                    self.no_byname = inner;
+                    r
+                }
                 ContKind::Items(items, env) => self.items(items, env, c.next),
                 ContKind::Forall(body, envs) => self.forall(body, envs, c.next),
                 ContKind::Changed(v, env) => {
@@ -250,9 +275,13 @@ impl<'a, 's> Gen<'a, 's> {
                         s1: StateView::None,
                         primed: true,
                     };
-                    let after = eval(&c2, v, env)?;
+                    // Tool CHANGED: v1 (current state) first, then v1.equals(v2).
                     let before = eval(&ctx, v, env)?;
-                    if !after.equals(&before)? {
+                    let after = {
+                        let _g = crate::eval::PrimedControl::set(self.enabled_mode);
+                        eval(&c2, v, env)?
+                    };
+                    if !before.equals(&after)? {
                         self.resume(c.next)
                     } else {
                         Ok(())
@@ -452,6 +481,18 @@ impl<'a, 's> Gen<'a, 's> {
                 // An action passed as an operator argument: enumerate through the thunk.
                 if let Slot::Thunk(t) = env.resolved(*k) {
                     let (tir, tenv) = (t.ir.clone(), t.env.clone());
+                    if self.enabled_mode && !self.no_byname {
+                        // Tool.enabled on a LazyValue: its context resolves
+                        // substituted variables (getPrimedVar -> the real var).
+                        self.no_byname = true;
+                        let c = Cont {
+                            kind: ContKind::Flag(false),
+                            next: cont,
+                        };
+                        let r = self.gen(&tir, &tenv, Some(&c));
+                        self.no_byname = false;
+                        return r;
+                    }
                     return self.gen(&tir, &tenv, cont);
                 }
                 // Zero-arity LET definition used as an action.
@@ -473,7 +514,7 @@ impl<'a, 's> Gen<'a, 's> {
             // substituted instance variable to its *name*; if a state variable
             // of that name exists it is bound, otherwise the conjunct holds.
             Eq(lhs, rhs) | In(lhs, rhs)
-                if self.enabled_mode && matches!(lhs.kind, SubstPrime(..)) =>
+                if self.enabled_mode && !self.no_byname && matches!(lhs.kind, SubstPrime(..)) =>
             {
                 let SubstPrime(name, _) = &lhs.kind else {
                     unreachable!()
@@ -727,6 +768,7 @@ impl<'a, 's> Gen<'a, 's> {
         let mut ok = true;
         for (x, xenv) in other {
             let u = Ir::new(IrKind::Unchanged(x.clone()), x.span, x.module);
+            let _g = crate::eval::PrimedControl::set(self.enabled_mode);
             if !self.eval_b(&u, &xenv)? {
                 ok = false;
                 break;

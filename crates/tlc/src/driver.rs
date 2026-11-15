@@ -51,6 +51,8 @@ pub struct Options {
     pub checkpoint: Option<i64>,
     /// `-metadir dir`.
     pub metadir: Option<String>,
+    /// `-generateSpecTE`, `-noGenerateSpecTE`, `-noGenerateSpecTEBin`, `-teSpecOutDir`.
+    pub te: crate::spec_te::TeArgs,
 }
 
 /// Simulation / DFID command-line parameters (see `TLC.handleParameters`).
@@ -107,6 +109,7 @@ impl Options {
             post_conditions: vec![],
             checkpoint: None,
             metadir: None,
+            te: crate::spec_te::TeArgs::default(),
         }
     }
 }
@@ -286,21 +289,36 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "-metadir" => opts.metadir = Some(next(&mut i)?),
             "-fpmem" | "-fpbits" | "-coverage" | "-maxSetSize" | "-userFile" | "-gzip"
-            | "-recover" | "-teSpecOutDir" | "-suppressMessages" | "-messagesAsErrors" => {
+            | "-suppressMessages" | "-messagesAsErrors" => {
                 next(&mut i)?;
             }
+            "-recover" => {
+                next(&mut i)?;
+                // AbstractChecker.isRecovery(): no TE spec when starting from
+                // a checkpoint.
+                opts.te.recover = true;
+            }
+            "-teSpecOutDir" => {
+                let p = args.get(i + 1).ok_or_else(|| {
+                    "Error: expected a path for -teSpecOutDir option.".to_string()
+                })?;
+                i += 1;
+                opts.te.out = Some(PathBuf::from(p));
+            }
+            "-generateSpecTE" => {
+                opts.te.force = true;
+                if args.get(i + 1).map(|s| s.as_str()) == Some("nomonolith") {
+                    i += 1;
+                }
+            }
+            "-noGenerateSpecTE" => opts.te.generate = false,
+            "-noGenerateSpecTEBin" => opts.te.generate_bin = false,
+            a if a.eq_ignore_ascii_case("-noTE") => opts.te.generate = false,
+            a if a.eq_ignore_ascii_case("-noTEBin") => opts.te.generate_bin = false,
             "-nowarning" => mp::set_warn(false),
-            "-cleanup"
-            | "-noGenerateSpecTE"
-            | "-noTE"
-            | "-noGenerateSpecTEBin"
-            | "-generateSpecTE"
-            | "-modelcheck"
-            | "-terse"
-            | "-debug"
-            | "-nooutput"
-            | "-h"
-            | "-help" => {}
+            // TLCGlobals.expand = false: print lazy values symbolically.
+            "-terse" => crate::value::set_expand(false),
+            "-cleanup" | "-modelcheck" | "-debug" | "-nooutput" | "-h" | "-help" => {}
             "-noTimestamps" => mp::set_no_timestamps(true),
             s if s.starts_with('-') => return Err(format!("Error: unrecognized option: {}", s)),
             s => spec = Some(s.to_string()),
@@ -1213,6 +1231,26 @@ pub(crate) fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
 
 /// Run TLC on the given options. Returns the process exit status.
 pub fn run(opts: &Options) -> i32 {
+    // TLC.handleParameters/process: a trace exploration spec is generated
+    // after TLC_FINISHED if an error trace was found.
+    let start_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    crate::spec_te::begin(
+        &opts.te,
+        &opts.spec,
+        opts.tool,
+        opts.cont,
+        opts.fp_index,
+        start_secs,
+    );
+    let code = run_tlc(opts);
+    crate::spec_te::finish();
+    code
+}
+
+fn run_tlc(opts: &Options) -> i32 {
     mp::set_tool(opts.tool);
     crate::checker::set_diff_trace(opts.diff_trace);
     let seed = opts.seed.unwrap_or_else(|| {
@@ -1248,7 +1286,14 @@ pub fn run(opts: &Options) -> i32 {
     match opts.mode {
         RunMode::Simulate => crate::simulate::print_banner(seed, opts.workers),
         RunMode::Dfid => crate::dfid::print_banner(seed, opts.workers, opts.fp_index),
-        RunMode::ModelCheck => {}
+        RunMode::ModelCheck => crate::dfid::print_mc_banner(
+            ec::TLC_MODE_MC,
+            seed,
+            opts.workers,
+            opts.fp_index,
+            "MSBDiskFPSet",
+            "DiskStateQueue",
+        ),
     }
     mp::print_message(ec::TLC_SANY_START, &[]);
     // SANY: report parse errors, semantic errors and linter warnings exactly
@@ -1335,6 +1380,7 @@ pub fn run(opts: &Options) -> i32 {
             return ec::error_constant_to_exit_status(code);
         }
     };
+    crate::spec_te::set_spec(&built.model.spec, &built.cfg);
     if let Err((code, params)) = setup_features(&built, opts) {
         mp::print_error(code, &params);
         finish(start);

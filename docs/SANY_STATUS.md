@@ -24,15 +24,19 @@ Reference: `tlatools/org.lamport.tlatools` — `javacc/tla+.jj`, `src/tla2sany/*
 ### Operator name mapping (Rust AST name -> SANY canonical, `parser::sany_canonical`)
 `/\`->`\land`, `\/`->`\lor`, `~`->`\lnot`, `<=>`->`\equiv`, `<=`->`\leq`, `>=`->`\geq`, `\X`->`\times`, `(+)`->`\oplus`, `(-)`->`\ominus`, `(.)`->`\odot`, `(/)`->`\oslash`, `(\X)`->`\otimes`; all other names are already SANY's (`\union`, `\intersect`, `\o`, `/=`, `-.` for prefix minus, ...).
 
-### Semantic analysis (`semantic.rs`, opt-in: `semantic::analyze(&ModuleSet)` / `analyze_file(path, extra)`)
-Reports SANY error codes and messages for: 4200, 4201, 4202, 4203, 4204, 4205 (prime/UNCHANGED/ENABLED/action/fairness argument levels), 4206, 4220, 4221, 4222, 4223, 4224, 4240-4243, 4260, 4261, 4262, 4270, 4271, 4274, 4275, 4290, 4291, 4292, 4294, 4310-4315, 4333, 4336, 4355, 4357, 4800, 4801, 4802 (linter). Levels use a simplified algorithm (application level = max of body level and levels of arguments for parameters occurring in the body).
+### Semantic analysis
+Two cooperating passes, combined by `semantic::sany_report` (which `analyze`/`analyze_file` and TLC use):
+- `semantic.rs`: name resolution and most generation-time errors: 4200-4206, 4220-4224, 4240-4243, 4260-4262, 4270, 4271, 4274, 4275, 4355, 4357, 4800-4802 (linter).
+- `generator.rs` + `gen_expr.rs`: a port of `tla2sany.semantic.Generator` that builds SANY's semantic graph (`level.rs`: OpApplNode, OpDefNode, ThmOrAssumpDefNode, LabelNode, LetInNode, SubstInNode/APSubstInNode, AssumeProveNode, InstanceNode, ...) including `selectorToNode` (subexpression names `Op!1`, `Op!lab(a)`, `Thm!2!<<`, `<1>2!lab`, `I(x)!Op`, `!:`, `!@`), `generateLabel`, `processLetIn` with LET-level RECURSIVE (kept in `Module::let_recursive`), `processExcept`, `processFunction` (recursive function specs). It supplies the codes 4004, 4005 (selector errors, unresolved infix/prefix/postfix operators), 4291-4294, 4330-4337 (labels), 4350, 4351.
+- `level.rs`: faithful port of the `levelCheck` methods (level, levelParams, levelConstraints, argLevelConstraints, argLevelParams, allParams, nonLeibnizParams, recursive sections) giving all level errors: 4205, 4206, 4244-4247, 4272, 4273, 4290, 4310-4315, 4352-4354, 4356. As in SANY, level errors of a module are shown only when no errors were reported before.
+- The generator runs on a thread with a large stack; if it panicked, the level errors of `semantic.rs`'s simplified level computation are used instead.
 
 ### Tests (`crates/tla-front/tests/`)
 - `corpus.rs`: all 355 tree-sitter corpus tests (`test/tla2sany/corpus`) — accept/reject parity incl. SANY's known deviations.
 - `precedence.rs`: OperatorPrecedenceTests (~10k combinations incl. tree shape), OperatorAssociativityTests, CanonicalOperatorTests.
 - `parser_misc.rs`: ParseErrorTests, ProofTests, BelchDefTests, TokenizerTests, IncrementalSyntaxParseTests, lexical errors.
 - `test_model.rs`: every `.tla` in `crates/tlc/tests/test-model` and the semantic corpora parses, except the files SANY rejects.
-- `semantic.rs`: SemanticErrorCorpusTests (one test per file; unimplemented codes `#[ignore]`d), SemanticCorpusTests (no errors), TestErrors, Github723Test, RecursiveDefDeclMismatchTest, IllegalOperatorTest, ETest5 message.
+- `semantic.rs`: SemanticErrorCorpusTests (one test per file; only the PlusCal checksum warnings 4803-4805 are `#[ignore]`d), SemanticCorpusTests (no errors), TestLevelChecking, TestErrors, Github723Test, RecursiveDefDeclMismatchTest, IllegalOperatorTest, ETest5 message.
 
 ### test-model files SANY rejects at parse time
 `pcal/bug-05-12-10.tla` (module name not an identifier), `suite/test30-true.tla` (`=` for `==`), `suite/test49b.tla`, `suite/test49c.tla` (`\mod` is not an operator).
@@ -45,6 +49,9 @@ Reports SANY error codes and messages for: 4200, 4201, 4202, 4203, 4204, 4205 (p
 
 ## Missing
 - Full syntax-tree comparison of the corpus tests (needs SANY's concrete tree / the tree-sitter translator); only acceptance is compared.
-- Semantic: exact level checking (Leibniz 4244, 4246/4247, 4272/4273; label/ASSUME-PROVE scope errors of suite/test210), label parameters (4330-4332, 4334, 4335, 4337), resolution of subexpression selectors and labels, proof checks (4350-4354, 4356), LET-level RECURSIVE (4293; the AST drops RECURSIVE inside LET, so forward references inside LET are not reported), PlusCal checksum warnings (4803-4805), `Context`/`SymbolTable` API tests, XML exporter.
-- Known false positives of the simplified semantic pass on test-model: a few `@` uses and label placements (see `cargo run -p tla-front --example sany_check -- <dir>`).
-- The semantic pass is not wired into `crates/tlc`.
+- PlusCal checksum warnings 4803-4805 (`pcal.Validator` hashes the PlusCal AST; needs the PlusCal translator).
+- Java-API tests: RefersTo/IsLevel assertions of SemanticCorpusTests, TestSubexpressionSelectors, TestInstanceNode, `Context`/`SymbolTable` tests, XML exporter.
+- Known differences from the reference jar (`tla2tools.jar`), checked with Java SANY over `crates/tlc/tests/test-model` (630 of 632 semantic outputs identical):
+  `IllegalOperatorTest` (the jar reports the extra OpApplNode check "Argument number 1 to operator ... should be a 1-parameter operator" at the whole application; the upstream test this port follows expects the argument's location) and `sany/NestedModuleLetInstance` (the jar's monolith extraction reports the nested module as multiply defined).
+  On the semantic error corpus several error messages of the jar differ from the source tree the tests come from (e.g. "check for warnings about multiple declarations", the extra OpApplNode arity errors, locations of multiply-defined parameters); those follow the source tree.
+- Model-value fingerprints use the Rust intern ids, which differ from Java's absolute `UniqueString` ids (Java pre-interns many strings), so traces that depend on fingerprint order (e.g. `examples/SpanningTree/SpanTree.cfg`) can differ.

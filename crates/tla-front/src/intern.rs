@@ -2,8 +2,10 @@
 //!
 //! TLC orders strings (and model values, record fields) by the order in which
 //! they were first interned, *not* lexicographically. SANY interns every
-//! identifier and string literal as it parses, so the lexer calls [`intern`]
-//! for each such token in source order to reproduce that ordering.
+//! token image (identifiers, numbers, ...) as it parses, so the lexer calls
+//! [`intern`] for each such token in source order; the *contents* of string
+//! literals are interned later, when semantic analysis creates their
+//! `StringNode`s (see `crate::intern_string_literals`).
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};

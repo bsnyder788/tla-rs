@@ -13,9 +13,8 @@ use common::*;
 
 /// Java: `pcal.BakeryTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn bakery_test() {
-    let t = Setup::new("Bakery").path("pcal").run();
+    let t = Setup::new("Bakery").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -45,9 +44,8 @@ fn bakery_test() {
 
 /// Java: `pcal.Bug051003Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn bug051003_test() {
-    let t = Setup::new("bug_05_10_03").path("pcal").run();
+    let t = Setup::new("bug_05_10_03").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -77,9 +75,8 @@ fn bug051003_test() {
 
 /// Java: `pcal.Bug051210aTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn bug051210a_test() {
-    let t = Setup::new("bug_05_12_10a").path("pcal").run();
+    let t = Setup::new("bug_05_12_10a").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -109,9 +106,8 @@ fn bug051210a_test() {
 
 /// Java: `pcal.Bug051216bTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn bug051216b_test() {
-    let t = Setup::new("bug_05_12_16b").path("pcal").run();
+    let t = Setup::new("bug_05_12_16b").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -141,9 +137,8 @@ fn bug051216b_test() {
 
 /// Java: `pcal.Bug051231Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn bug051231_test() {
-    let t = Setup::new("bug_05_12_31").path("pcal").run();
+    let t = Setup::new("bug_05_12_31").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -173,9 +168,8 @@ fn bug051231_test() {
 
 /// Java: `pcal.Bug060125Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn bug060125_test() {
-    let t = Setup::new("bug_06_01_25").path("pcal").run();
+    let t = Setup::new("bug_06_01_25").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -205,9 +199,8 @@ fn bug060125_test() {
 
 /// Java: `pcal.CBakeryTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn c_bakery_test() {
-    let t = Setup::new("CBakery").path("pcal").run();
+    let t = Setup::new("CBakery").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -237,9 +230,11 @@ fn c_bakery_test() {
 
 /// Java: `pcal.CCallReturn1Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn c_call_return1_test() {
-    let t = Setup::new("CCallReturn1").path("pcal").run();
+    let t = Setup::new("CCallReturn1")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -270,9 +265,11 @@ fn c_call_return1_test() {
 
 /// Java: `pcal.CDiningPhilosophersTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn c_dining_philosophers_test() {
-    let t = Setup::new("CDiningPhilosophers").path("pcal").run();
+    let t = Setup::new("CDiningPhilosophers")
+        .path("pcal")
+        .pcal(&["-sf"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -302,9 +299,11 @@ fn c_dining_philosophers_test() {
 
 /// Java: `pcal.CEither1Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn c_either1_test() {
-    let t = Setup::new("CEither1").path("pcal").run();
+    let t = Setup::new("CEither1")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -335,9 +334,11 @@ fn c_either1_test() {
 
 /// Java: `pcal.CMultiprocDefineTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn c_multiproc_define_test() {
-    let t = Setup::new("CMultiprocDefine").path("pcal").run();
+    let t = Setup::new("CMultiprocDefine")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -368,9 +369,11 @@ fn c_multiproc_define_test() {
 
 /// Java: `pcal.CallReturn1Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn call_return1_test() {
-    let t = Setup::new("CallReturn1").path("pcal").run();
+    let t = Setup::new("CallReturn1")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -401,9 +404,11 @@ fn call_return1_test() {
 
 /// Java: `pcal.CallReturn2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn call_return2_test() {
-    let t = Setup::new("CallReturn2").path("pcal").run();
+    let t = Setup::new("CallReturn2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -434,9 +439,8 @@ fn call_return2_test() {
 
 /// Java: `pcal.DetlefSpecTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn detlef_spec_test() {
-    let t = Setup::new("DetlefSpec").path("pcal").run();
+    let t = Setup::new("DetlefSpec").path("pcal").pcal(&["-wf"]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -466,9 +470,8 @@ fn detlef_spec_test() {
 
 /// Java: `pcal.DetlefsTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn detlefs_test() {
-    let t = Setup::new("Detlefs").path("pcal").run();
+    let t = Setup::new("Detlefs").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -494,9 +497,8 @@ fn detlefs_test() {
 
 /// Java: `pcal.Dijkstra1Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn dijkstra1_test() {
-    let t = Setup::new("Dijkstra1").path("pcal").run();
+    let t = Setup::new("Dijkstra1").path("pcal").pcal(&["-wf"]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "625"),
@@ -527,9 +529,11 @@ fn dijkstra1_test() {
 
 /// Java: `pcal.DiningPhilosophersTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn dining_philosophers_test() {
-    let t = Setup::new("DiningPhilosophers").path("pcal").run();
+    let t = Setup::new("DiningPhilosophers")
+        .path("pcal")
+        .pcal(&["-sf"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -560,9 +564,11 @@ fn dining_philosophers_test() {
 
 /// Java: `pcal.Either1Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn either1_test() {
-    let t = Setup::new("Either1").path("pcal").run();
+    let t = Setup::new("Either1")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -593,9 +599,11 @@ fn either1_test() {
 
 /// Java: `pcal.Either2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn either2_test() {
-    let t = Setup::new("Either2").path("pcal").run();
+    let t = Setup::new("Either2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -626,9 +634,11 @@ fn either2_test() {
 
 /// Java: `pcal.Either3Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn either3_test() {
-    let t = Setup::new("Either3").path("pcal").run();
+    let t = Setup::new("Either3")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -659,9 +669,11 @@ fn either3_test() {
 
 /// Java: `pcal.Either4Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn either4_test() {
-    let t = Setup::new("Either4").path("pcal").run();
+    let t = Setup::new("Either4")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -692,9 +704,11 @@ fn either4_test() {
 
 /// Java: `pcal.Either5Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn either5_test() {
-    let t = Setup::new("Either5").path("pcal").run();
+    let t = Setup::new("Either5")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -725,9 +739,11 @@ fn either5_test() {
 
 /// Java: `pcal.Euclid2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn euclid2_test() {
-    let t = Setup::new("Euclid2").path("pcal").run();
+    let t = Setup::new("Euclid2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "500"),
@@ -758,9 +774,11 @@ fn euclid2_test() {
 
 /// Java: `pcal.Euclid3Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn euclid3_test() {
-    let t = Setup::new("Euclid3").path("pcal").run();
+    let t = Setup::new("Euclid3")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "3"),
@@ -791,9 +809,11 @@ fn euclid3_test() {
 
 /// Java: `pcal.EuclidTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn euclid_test() {
-    let t = Setup::new("Euclid").path("pcal").run();
+    let t = Setup::new("Euclid")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "400"),
@@ -824,9 +844,11 @@ fn euclid_test() {
 
 /// Java: `pcal.EvenOddBadTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn even_odd_bad_test() {
-    let t = Setup::new("EvenOddBad").path("pcal").run();
+    let t = Setup::new("EvenOddBad")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "2"),
@@ -861,9 +883,11 @@ fn even_odd_bad_test() {
 
 /// Java: `pcal.EvenOddTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn even_odd_test() {
-    let t = Setup::new("EvenOdd").path("pcal").run();
+    let t = Setup::new("EvenOdd")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -894,9 +918,11 @@ fn even_odd_test() {
 
 /// Java: `pcal.Factorial2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn factorial2_test() {
-    let t = Setup::new("Factorial2").path("pcal").run();
+    let t = Setup::new("Factorial2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -927,9 +953,11 @@ fn factorial2_test() {
 
 /// Java: `pcal.FactorialTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn factorial_test() {
-    let t = Setup::new("Factorial").path("pcal").run();
+    let t = Setup::new("Factorial")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -960,9 +988,11 @@ fn factorial_test() {
 
 /// Java: `pcal.FairSeq2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fair_seq2_test() {
-    let t = Setup::new("FairSeq2").path("pcal").run();
+    let t = Setup::new("FairSeq2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -993,9 +1023,11 @@ fn fair_seq2_test() {
 
 /// Java: `pcal.FairSeqTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fair_seq_test() {
-    let t = Setup::new("FairSeq").path("pcal").run();
+    let t = Setup::new("FairSeq")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1026,9 +1058,8 @@ fn fair_seq_test() {
 
 /// Java: `pcal.FastMutex2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fast_mutex2_test() {
-    let t = Setup::new("FastMutex2").path("pcal").run();
+    let t = Setup::new("FastMutex2").path("pcal").pcal(&["-wf"]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1059,9 +1090,8 @@ fn fast_mutex2_test() {
 
 /// Java: `pcal.FastMutex3Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fast_mutex3_test() {
-    let t = Setup::new("FastMutex3").path("pcal").run();
+    let t = Setup::new("FastMutex3").path("pcal").pcal(&["-wf"]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1092,9 +1122,8 @@ fn fast_mutex3_test() {
 
 /// Java: `pcal.FastMutexTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fast_mutex_test() {
-    let t = Setup::new("FastMutex").path("pcal").run();
+    let t = Setup::new("FastMutex").path("pcal").pcal(&["-wf"]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1125,9 +1154,11 @@ fn fast_mutex_test() {
 
 /// Java: `pcal.FastMutexWithGoto2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fast_mutex_with_goto2_test() {
-    let t = Setup::new("FastMutexWithGoto2").path("pcal").run();
+    let t = Setup::new("FastMutexWithGoto2")
+        .path("pcal")
+        .pcal(&["-wfNext"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1158,9 +1189,8 @@ fn fast_mutex_with_goto2_test() {
 
 /// Java: `pcal.FastMutexWithGotoTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fast_mutex_with_goto_test() {
-    let t = Setup::new("FastMutexWithGoto").path("pcal").run();
+    let t = Setup::new("FastMutexWithGoto").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1191,9 +1221,8 @@ fn fast_mutex_with_goto_test() {
 
 /// Java: `pcal.FischerTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn fischer_test() {
-    let t = Setup::new("Fischer").path("pcal").run();
+    let t = Setup::new("Fischer").path("pcal").pcal(&["-wf"]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1224,9 +1253,8 @@ fn fischer_test() {
 
 /// Java: `pcal.Github136Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn github136_test() {
-    let t = Setup::new("Github136").path("pcal").run();
+    let t = Setup::new("Github136").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1246,9 +1274,8 @@ fn github136_test() {
 
 /// Java: `pcal.Github776Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn github776_test() {
-    let t = Setup::new("Github776").path("pcal").run();
+    let t = Setup::new("Github776").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1268,9 +1295,11 @@ fn github776_test() {
 
 /// Java: `pcal.InnerLabeledIfTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn inner_labeled_if_test() {
-    let t = Setup::new("InnerLabeledIf").path("pcal").run();
+    let t = Setup::new("InnerLabeledIf")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "4"),
@@ -1301,9 +1330,11 @@ fn inner_labeled_if_test() {
 
 /// Java: `pcal.MPFactorial2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn mp_factorial2_test() {
-    let t = Setup::new("MPFactorial2").path("pcal").run();
+    let t = Setup::new("MPFactorial2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1334,9 +1365,11 @@ fn mp_factorial2_test() {
 
 /// Java: `pcal.MPFactorialTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn mp_factorial_test() {
-    let t = Setup::new("MPFactorial").path("pcal").run();
+    let t = Setup::new("MPFactorial")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1367,9 +1400,11 @@ fn mp_factorial_test() {
 
 /// Java: `pcal.MPNoParamsTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn mp_no_params_test() {
-    let t = Setup::new("MPNoParams").path("pcal").run();
+    let t = Setup::new("MPNoParams")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1400,9 +1435,11 @@ fn mp_no_params_test() {
 
 /// Java: `pcal.MacroQuicksortTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn macro_quicksort_test() {
-    let t = Setup::new("MacroQuicksort").path("pcal").run();
+    let t = Setup::new("MacroQuicksort")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "256"),
@@ -1432,9 +1469,11 @@ fn macro_quicksort_test() {
 
 /// Java: `pcal.MacroRealQuicksortTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn macro_real_quicksort_test() {
-    let t = Setup::new("MacroRealQuicksort").path("pcal").run();
+    let t = Setup::new("MacroRealQuicksort")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "256"),
@@ -1464,9 +1503,11 @@ fn macro_real_quicksort_test() {
 
 /// Java: `pcal.MergeSortTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn merge_sort_test() {
-    let t = Setup::new("MergeSort").path("pcal").run();
+    let t = Setup::new("MergeSort")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "6"),
@@ -1497,9 +1538,11 @@ fn merge_sort_test() {
 
 /// Java: `pcal.MultiAssignmentTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn multi_assignment_test() {
-    let t = Setup::new("MultiAssignment").path("pcal").run();
+    let t = Setup::new("MultiAssignment")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1530,9 +1573,11 @@ fn multi_assignment_test() {
 
 /// Java: `pcal.MultiProc2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn multi_proc2_test() {
-    let t = Setup::new("MultiProc2").path("pcal").run();
+    let t = Setup::new("MultiProc2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "4"),
@@ -1563,9 +1608,8 @@ fn multi_proc2_test() {
 
 /// Java: `pcal.MultiprocDefineTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn multiproc_define_test() {
-    let t = Setup::new("MultiprocDefine").path("pcal").run();
+    let t = Setup::new("MultiprocDefine").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1595,9 +1639,11 @@ fn multiproc_define_test() {
 
 /// Java: `pcal.NestedMacrosTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn nested_macros_test() {
-    let t = Setup::new("NestedMacros").path("pcal").run();
+    let t = Setup::new("NestedMacros")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1628,9 +1674,11 @@ fn nested_macros_test() {
 
 /// Java: `pcal.NoLoop2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn no_loop2_test() {
-    let t = Setup::new("NoLoop2").path("pcal").run();
+    let t = Setup::new("NoLoop2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1661,9 +1709,11 @@ fn no_loop2_test() {
 
 /// Java: `pcal.NoLoopTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn no_loop_test() {
-    let t = Setup::new("NoLoop").path("pcal").run();
+    let t = Setup::new("NoLoop")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1694,9 +1744,11 @@ fn no_loop_test() {
 
 /// Java: `pcal.NoParamsTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn no_params_test() {
-    let t = Setup::new("NoParams").path("pcal").run();
+    let t = Setup::new("NoParams")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1727,9 +1779,11 @@ fn no_params_test() {
 
 /// Java: `pcal.NotSoSimpleLoopTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn not_so_simple_loop_test() {
-    let t = Setup::new("NotSoSimpleLoop").path("pcal").run();
+    let t = Setup::new("NotSoSimpleLoop")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1760,9 +1814,9 @@ fn not_so_simple_loop_test() {
 
 /// Java: `pcal.PcalPaxosTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
+#[ignore = "ignored in Java: excluded in customBuild.xml (takes too long); its TLC_STATS/TLC_SEARCH_DEPTH assertions are \"\" placeholders that never match"]
 fn pcal_paxos_test() {
-    let t = Setup::new("PcalPaxos").path("pcal").run();
+    let t = Setup::new("PcalPaxos").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1791,9 +1845,8 @@ fn pcal_paxos_test() {
 
 /// Java: `pcal.PetersonTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn peterson_test() {
-    let t = Setup::new("Peterson").path("pcal").run();
+    let t = Setup::new("Peterson").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -1823,9 +1876,11 @@ fn peterson_test() {
 
 /// Java: `pcal.Quicksort2ProcsTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn quicksort2_procs_test() {
-    let t = Setup::new("Quicksort2Procs").path("pcal").run();
+    let t = Setup::new("Quicksort2Procs")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "27"),
@@ -1856,9 +1911,11 @@ fn quicksort2_procs_test() {
 
 /// Java: `pcal.QuicksortMacroTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn quicksort_macro_test() {
-    let t = Setup::new("QuicksortMacro").path("pcal").run();
+    let t = Setup::new("QuicksortMacro")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "27"),
@@ -1889,9 +1946,11 @@ fn quicksort_macro_test() {
 
 /// Java: `pcal.QuicksortTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn quicksort_test() {
-    let t = Setup::new("Quicksort").path("pcal").run();
+    let t = Setup::new("Quicksort")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "27"),
@@ -1922,9 +1981,8 @@ fn quicksort_test() {
 
 /// Java: `pcal.RABTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn rab_test() {
-    let t = Setup::new("RAB").path("pcal").run();
+    let t = Setup::new("RAB").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "4"),
@@ -1971,9 +2029,11 @@ fn rab_test() {
 
 /// Java: `pcal.RealQuicksort2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn real_quicksort2_test() {
-    let t = Setup::new("RealQuicksort2").path("pcal").run();
+    let t = Setup::new("RealQuicksort2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "33"),
@@ -2004,9 +2064,11 @@ fn real_quicksort2_test() {
 
 /// Java: `pcal.RealQuicksortTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn real_quicksort_test() {
-    let t = Setup::new("RealQuicksort").path("pcal").run();
+    let t = Setup::new("RealQuicksort")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "33"),
@@ -2037,9 +2099,11 @@ fn real_quicksort_test() {
 
 /// Java: `pcal.ReallySimpleMultiProcTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn really_simple_multi_proc_test() {
-    let t = Setup::new("ReallySimpleMultiProc").path("pcal").run();
+    let t = Setup::new("ReallySimpleMultiProc")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "4"),
@@ -2070,9 +2134,8 @@ fn really_simple_multi_proc_test() {
 
 /// Java: `pcal.SBBTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn sbb_test() {
-    let t = Setup::new("SBB").path("pcal").run();
+    let t = Setup::new("SBB").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2127,9 +2190,11 @@ fn sbb_test() {
 
 /// Java: `pcal.SemaphoreMutexTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn semaphore_mutex_test() {
-    let t = Setup::new("SemaphoreMutex").path("pcal").run();
+    let t = Setup::new("SemaphoreMutex")
+        .path("pcal")
+        .pcal(&["-sf"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2160,9 +2225,11 @@ fn semaphore_mutex_test() {
 
 /// Java: `pcal.SimpleLoopTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn simple_loop_test() {
-    let t = Setup::new("SimpleLoop").path("pcal").run();
+    let t = Setup::new("SimpleLoop")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2193,9 +2260,11 @@ fn simple_loop_test() {
 
 /// Java: `pcal.SimpleLoopWithProcedureTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn simple_loop_with_procedure_test() {
-    let t = Setup::new("SimpleLoopWithProcedure").path("pcal").run();
+    let t = Setup::new("SimpleLoopWithProcedure")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "2"),
@@ -2226,9 +2295,11 @@ fn simple_loop_with_procedure_test() {
 
 /// Java: `pcal.SimpleMultiProcTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn simple_multi_proc_test() {
-    let t = Setup::new("SimpleMultiProc").path("pcal").run();
+    let t = Setup::new("SimpleMultiProc")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "16"),
@@ -2254,9 +2325,9 @@ fn simple_multi_proc_test() {
 
 /// Java: `pcal.StackTestTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
+#[ignore = "ignored in Java: excluded in customBuild.xml as a known test failure (TLC stops with an Assert failure, exit 14, before TLC_FINISHED)"]
 fn stack_test_test() {
-    let t = Setup::new("StackTest").path("pcal").run();
+    let t = Setup::new("StackTest").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2270,9 +2341,8 @@ fn stack_test_test() {
 
 /// Java: `pcal.StarkMutexTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn stark_mutex_test() {
-    let t = Setup::new("StarkMutex").path("pcal").run();
+    let t = Setup::new("StarkMutex").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2302,9 +2372,8 @@ fn stark_mutex_test() {
 
 /// Java: `pcal.SubSubTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn sub_sub_test() {
-    let t = Setup::new("SubSub").path("pcal").run();
+    let t = Setup::new("SubSub").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2334,9 +2403,8 @@ fn sub_sub_test() {
 
 /// Java: `pcal.SyncConsTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn sync_cons_test() {
-    let t = Setup::new("SyncCons").path("pcal").run();
+    let t = Setup::new("SyncCons").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "2"),
@@ -2366,9 +2434,9 @@ fn sync_cons_test() {
 
 /// Java: `pcal.TestPCandStackTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
+#[ignore = "ignored in Java: excluded in customBuild.xml as a known test failure (test-model/pcal/TestPCandStack.tla does not exist)"]
 fn test_p_cand_stack_test() {
-    let t = Setup::new("TestPCandStack").path("pcal").run();
+    let t = Setup::new("TestPCandStack").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2382,9 +2450,8 @@ fn test_p_cand_stack_test() {
 
 /// Java: `pcal.TestReplaceTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn test_replace_test() {
-    let t = Setup::new("TestReplace").path("pcal").run();
+    let t = Setup::new("TestReplace").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2414,9 +2481,8 @@ fn test_replace_test() {
 
 /// Java: `pcal.TestTabsTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn test_tabs_test() {
-    let t = Setup::new("TestTabs").path("pcal").run();
+    let t = Setup::new("TestTabs").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2446,9 +2512,11 @@ fn test_tabs_test() {
 
 /// Java: `pcal.TestTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn test_test() {
-    let t = Setup::new("Test").path("pcal").run();
+    let t = Setup::new("Test")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2479,9 +2547,11 @@ fn test_test() {
 
 /// Java: `pcal.TreeBarrierTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn tree_barrier_test() {
-    let t = Setup::new("TreeBarrier").path("pcal").run();
+    let t = Setup::new("TreeBarrier")
+        .path("pcal")
+        .pcal(&["-wfNext"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2512,9 +2582,11 @@ fn tree_barrier_test() {
 
 /// Java: `pcal.ULCallReturn1Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn ul_call_return1_test() {
-    let t = Setup::new("ULCallReturn1").path("pcal").run();
+    let t = Setup::new("ULCallReturn1")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2545,9 +2617,11 @@ fn ul_call_return1_test() {
 
 /// Java: `pcal.ULEuclidTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn ul_euclid_test() {
-    let t = Setup::new("ULEuclid").path("pcal").run();
+    let t = Setup::new("ULEuclid")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "400"),
@@ -2578,9 +2652,11 @@ fn ul_euclid_test() {
 
 /// Java: `pcal.ULEvenOddTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn ul_even_odd_test() {
-    let t = Setup::new("ULEvenOdd").path("pcal").run();
+    let t = Setup::new("ULEvenOdd")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2611,9 +2687,11 @@ fn ul_even_odd_test() {
 
 /// Java: `pcal.ULFactorial2Test#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn ul_factorial2_test() {
-    let t = Setup::new("ULFactorial2").path("pcal").run();
+    let t = Setup::new("ULFactorial2")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),
@@ -2644,9 +2722,11 @@ fn ul_factorial2_test() {
 
 /// Java: `pcal.ULQuicksortMacroTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn ul_quicksort_macro_test() {
-    let t = Setup::new("ULQuicksortMacro").path("pcal").run();
+    let t = Setup::new("ULQuicksortMacro")
+        .path("pcal")
+        .pcal(&["-wf", "-termination"])
+        .run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "27"),
@@ -2677,9 +2757,8 @@ fn ul_quicksort_macro_test() {
 
 /// Java: `pcal.UniprocDefineTest#testSpec`
 #[test]
-#[ignore = "port: requires the PlusCal translator (pcal.trans), not ported"]
 fn uniproc_define_test() {
-    let t = Setup::new("UniprocDefine").path("pcal").run();
+    let t = Setup::new("UniprocDefine").path("pcal").pcal(&[]).run();
     t.check(
         t.recorder
             .recorded_with_string_value(ec::TLC_INIT_GENERATED1, "1"),

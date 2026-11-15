@@ -82,6 +82,9 @@ struct Proc<'a> {
     lv: Leveler<'a>,
     props: Vec<String>,
     out: Processed,
+    /// processConfigProps' `subs` is non-empty: the property is inside the
+    /// body of an operator defined in an INSTANCE with substitutions.
+    in_subs: bool,
 }
 
 impl<'a> Proc<'a> {
@@ -363,6 +366,16 @@ impl<'a> Proc<'a> {
 
     // ------------------------------------------------------------ properties
 
+    /// [`Self::props`] on an operator body; `inst` if the operator is defined
+    /// in an INSTANCE with substitutions (its body is a SubstInNode).
+    fn props_in(&mut self, inst: bool, name: &str, cname: &str, ir: &IrRef, env: &Env) -> Result<(), PErr> {
+        let saved = self.in_subs;
+        self.in_subs |= inst;
+        let r = self.props(name, cname, ir, env);
+        self.in_subs = saved;
+        r
+    }
+
     fn props(&mut self, name: &str, cname: &str, ir: &IrRef, env: &Env) -> Result<(), PErr> {
         use IrKind::*;
         match &ir.kind {
@@ -401,11 +414,15 @@ impl<'a> Proc<'a> {
                                 Err(_) => {}
                             }
                         }
-                        return self.props(&opname, cname, &body, &Env::empty());
+                        let inst = op.inst_action.is_some();
+                        return self.props_in(inst, &opname, cname, &body, &Env::empty());
                     }
-                } else if let Some(body) = op.body.clone() {
+                } else if let (Some(body), false) = (op.body.clone(), self.in_subs) {
+                    // Parameterized operators are inlined only outside a
+                    // SubstInNode (`subs.isEmpty()`).
+                    let inst = op.inst_action.is_some();
                     let e2 = bind_lazy(args, env);
-                    return self.props(&opname, cname, &body, &e2);
+                    return self.props_in(inst, &opname, cname, &body, &e2);
                 }
             }
             Forall(bounds, body) => {
@@ -576,6 +593,7 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
         lv: Leveler::new(spec),
         props,
         out: Processed::default(),
+        in_subs: false,
     };
     p.invariants(&names.invariants)?;
 

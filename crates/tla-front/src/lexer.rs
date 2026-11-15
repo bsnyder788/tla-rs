@@ -827,6 +827,8 @@ impl<'a> Lexer<'a> {
             let n = s.iter().take_while(|c| c.is_ascii_digit()).count();
             let digits = String::from_utf8_lossy(&s[..n]).into_owned();
             self.bump_n(n);
+            // SANY interns every token image as it parses.
+            crate::intern::intern(&digits);
             return Tok::Number(strip_zeros(&digits));
         }
         let w = String::from_utf8_lossy(&s[..run]).into_owned();
@@ -933,7 +935,8 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        crate::intern::intern(&s);
+        // The contents of a string literal are interned only when the
+        // semantic phase creates its StringNode (see `intern_string_literals`).
         Ok(Tok::Str(s))
     }
 }

@@ -95,6 +95,27 @@ pub mod code {
     pub const EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY: u32 = 4800;
     pub const INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY: u32 = 4801;
     pub const RECORD_CONSTRUCTOR_FIELD_NAME_CLASH: u32 = 4802;
+    pub const SUSPECTED_UNREACHABLE_CHECK: u32 = 4004;
+    pub const UNSUPPORTED_LANGUAGE_FEATURE: u32 = 4005;
+    pub const INSTANCE_SUBSTITUTION_NON_LEIBNIZ_OPERATOR: u32 = 4244;
+    pub const INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINT_NOT_MET: u32 = 4246;
+    pub const INSTANCE_SUBSTITUTION_COPARAMETER_LEVEL_CONSTRAINTS_EXCEEDED: u32 = 4247;
+    pub const HIGHER_ORDER_OPERATOR_PARAMETER_LEVEL_CONSTRAINT_NOT_MET: u32 = 4272;
+    pub const HIGHER_ORDER_OPERATOR_COPARAMETER_LEVEL_CONSTRAINTS_EXCEEDED: u32 = 4273;
+    pub const RECURSIVE_OPERATOR_DEFINED_IN_WRONG_LET_IN_LEVEL: u32 = 4293;
+    pub const LABEL_PARAMETER_REPETITION: u32 = 4330;
+    pub const LABEL_PARAMETER_MISSING: u32 = 4331;
+    pub const LABEL_PARAMETER_UNNECESSARY: u32 = 4332;
+    pub const LABEL_NOT_ALLOWED_IN_NESTED_ASSUME_PROVE_WITH_NEW: u32 = 4334;
+    pub const LABEL_NOT_ALLOWED_IN_FUNCTION_EXCEPT: u32 = 4335;
+    pub const LABEL_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS: u32 = 4337;
+    pub const PROOF_STEP_WITH_IMPLICIT_LEVEL_CANNOT_HAVE_NAME: u32 = 4350;
+    pub const PROOF_STEP_NON_EXPRESSION_USED_AS_EXPRESSION: u32 = 4351;
+    pub const QUANTIFIED_TEMPORAL_PICK_FORMULA_WITH_NON_CONSTANT_BOUND: u32 = 4354;
+    pub const ASSUME_PROVE_NEW_CONSTANT_HAS_TEMPORAL_LEVEL_BOUND: u32 = 4356;
+    pub const PLUSCAL_ALGORITHM_AND_TRANSLATION_CHANGED_SINCE_LAST_TRANSLATION: u32 = 4803;
+    pub const PLUSCAL_ALGORITHM_CHANGED_SINCE_LAST_TRANSLATION: u32 = 4804;
+    pub const PLUSCAL_TRANSLATION_CHANGED_SINCE_LAST_TRANSLATION: u32 = 4805;
 }
 
 pub fn severity(c: u32) -> ErrorLevel {
@@ -1070,16 +1091,7 @@ impl<'a> Analyzer<'a> {
                 false
             }
             Some(c) if c.kind == (Kind::Recursive { defined: false }) => {
-                if c.arity != s.arity {
-                    self.err(
-                        code::RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH,
-                        &loc,
-                        format!(
-                            "Definition of {} has different arity than its RECURSIVE declaration.",
-                            n
-                        ),
-                    );
-                }
+                // (An arity mismatch was reported by `definition`.)
                 let mut s = s;
                 s.origin = c.origin.clone();
                 sc.syms.insert(n.to_string(), s);
@@ -1108,6 +1120,22 @@ impl<'a> Analyzer<'a> {
                     sc.lookup(&d.name).map(|s| &s.kind),
                     Some(Kind::Recursive { defined: false })
                 );
+                if is_rec {
+                    // Generator.processOperator checks the arity before the body.
+                    let ra = sc.lookup(&d.name).map(|s| s.arity).unwrap_or(0);
+                    let ok =
+                        ra == params.len() && params.last().map(|p| p.arity() == 0).unwrap_or(true);
+                    if !ok {
+                        self.err(
+                            code::RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH,
+                            &loc,
+                            format!(
+                                "Definition of {} has different arity than its RECURSIVE declaration.",
+                                d.name
+                            ),
+                        );
+                    }
+                }
                 for (pi, p) in params.iter().enumerate() {
                     let ps = Sym::simple(
                         Kind::Param,
@@ -2047,6 +2075,11 @@ impl<'a> Analyzer<'a> {
             );
             return ls.into_iter().max().unwrap_or(0);
         }
+        if sc.lookup(name).is_none() && !sc.let_pending.iter().any(|n| n == name) {
+            // Unresolved infix/prefix/postfix operator: reported by the
+            // generator (`generator.rs`); SANY does not analyze the operands.
+            return 0;
+        }
         self.op_app(sc, &[], name, args, span)
     }
 
@@ -2095,7 +2128,7 @@ impl<'a> Analyzer<'a> {
                 let found_sym = if path.is_empty() {
                     sc.lookup(name).cloned()
                 } else {
-                    self.resolve_path(sc, path, name, a.span)
+                    self.resolve_path(sc, path, name, a.span, true)
                 };
                 let higher = found_sym
                     .as_ref()
@@ -2175,6 +2208,7 @@ impl<'a> Analyzer<'a> {
         path: &[(String, Vec<Expr>)],
         name: &str,
         span: Span,
+        oparg: bool,
     ) -> Option<Sym> {
         let full = format!(
             "{}!{}",
@@ -2202,7 +2236,9 @@ impl<'a> Analyzer<'a> {
             // `Op!lab`, `Thm!1`, ...: subexpression references (not checked).
             _ => return None,
         };
-        if s0.arity != path[0].1.len() {
+        // An operator argument `I!Op` takes the instance's parameters too.
+        let mut extra = if oparg { s0.arity } else { 0 };
+        if !oparg && s0.arity != path[0].1.len() {
             let loc = sc.loc(span);
             self.err(
                 code::OPERATOR_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS,
@@ -2212,8 +2248,13 @@ impl<'a> Analyzer<'a> {
         }
         for (n, _) in &path[1..] {
             let info = self.info_for(&module, &sc.loc(span))?;
-            match info.get(n).map(|s| s.kind.clone()) {
-                Some(Kind::ModDef(m)) => module = m,
+            match info.get(n).map(|s| (s.kind.clone(), s.arity)) {
+                Some((Kind::ModDef(m), a)) => {
+                    module = m;
+                    if oparg {
+                        extra += a;
+                    }
+                }
                 Some(_) => return None,
                 None => {
                     let loc = sc.loc(span);
@@ -2231,7 +2272,11 @@ impl<'a> Analyzer<'a> {
         }
         let info = self.info_for(&module, &sc.loc(span))?;
         match info.get(name) {
-            Some(s) if !s.local => Some(s.clone()),
+            Some(s) if !s.local => {
+                let mut s = s.clone();
+                s.arity += extra;
+                Some(s)
+            }
             _ => {
                 let loc = sc.loc(span);
                 self.err(
@@ -2285,15 +2330,19 @@ impl<'a> Analyzer<'a> {
                     return lvl;
                 }
                 None => {
-                    let loc = sc.loc(span);
+                    // SANY reports the location of the name (selectorToNode's
+                    // curNameLoc) and does not analyze the arguments.
+                    let mut nsp = span;
+                    if !args.is_empty() && span.line == span.end_line {
+                        nsp.end_line = span.line;
+                        nsp.end_col = span.col + name.chars().count() as u32;
+                    }
+                    let loc = sc.loc(nsp);
                     self.err(
                         code::SYMBOL_UNDEFINED,
                         &loc,
                         format!("Unknown operator: `{}'.", name),
                     );
-                    for a in args {
-                        self.expr(sc, a);
-                    }
                     return lvl;
                 }
             }
@@ -2308,7 +2357,7 @@ impl<'a> Analyzer<'a> {
             }
             None
         } else {
-            self.resolve_path(sc, path, name, span)
+            self.resolve_path(sc, path, name, span, false)
         };
         let full = if path.is_empty() {
             name.to_string()
@@ -2358,9 +2407,6 @@ impl<'a> Analyzer<'a> {
                 &loc,
                 format!("The operator {} requires {} arguments.", full, sym.arity),
             );
-            for a in args {
-                self.expr(sc, a);
-            }
             return lvl.max(sym.level);
         }
         lvl = lvl.max(sym.level);
@@ -2561,6 +2607,21 @@ fn occ_max_at(e: &Expr, start: u8) -> HashMap<String, u8> {
 /// Linter.isBuiltFromDeclarations: does `e` directly refer to a CONSTANT,
 /// VARIABLE, parameter or bound variable?
 fn built_from_declarations(sc: &Scope, e: &Expr) -> bool {
+    built_from_declarations_with(e, &|n| {
+        sc.lookup(n).map(|s| {
+            matches!(
+                s.kind,
+                Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound
+            ) || s.decl_built
+        })
+    })
+}
+
+/// `lookup(n)` = Some(is the symbol a declaration or built from one).
+pub(crate) fn built_from_declarations_with(
+    e: &Expr,
+    lookup: &dyn Fn(&str) -> Option<bool>,
+) -> bool {
     // A bound identifier or a parameter of a LET definition occurring in `e`
     // is a FormalParamNode in SANY.
     if has_binder(e) {
@@ -2571,14 +2632,8 @@ fn built_from_declarations(sc: &Scope, e: &Expr) -> bool {
         if matches!(n, "BOOLEAN" | "Int" | "Nat" | "Real") {
             found = true;
         }
-        if let Some(s) = sc.lookup(n) {
-            if matches!(
-                s.kind,
-                Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound
-            ) || s.decl_built
-            {
-                found = true;
-            }
+        if lookup(n) == Some(true) {
+            found = true;
         }
     });
     found
@@ -2871,6 +2926,12 @@ fn is_level_code(c: u32) -> bool {
     matches!(c, 4205 | 4206 | 4244..=4247 | 4272 | 4273 | 4290 | 4310..=4315 | 4352..=4354 | 4356)
 }
 
+/// Codes taken from the generator's analysis (`generator.rs`) rather than
+/// this module's.
+fn is_generator_code(c: u32) -> bool {
+    matches!(c, 4004 | 4005 | 4291..=4294 | 4330..=4337 | 4350 | 4351)
+}
+
 /// The result of running SANY's semantic phase as TLC does.
 pub struct SanyReport {
     /// Exactly what SANY prints after the "Semantic processing of module"
@@ -2915,6 +2976,53 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
             )
         })
         .collect();
+    // SANY's generator (`generator.rs`) builds the semantic graph: it
+    // supplies the errors this analysis does not detect (selectors, labels,
+    // proof steps, LET-level RECURSIVE) and the level-checking errors.
+    let gen = crate::generator::run_isolated(ms);
+    let msgs: Vec<(ErrorDetails, String)> = match &gen {
+        None => msgs,
+        Some(g) => {
+            let mut merged: Vec<(ErrorDetails, String)> = msgs
+                .into_iter()
+                .filter(|(d, _)| !is_level_code(d.code) && !is_generator_code(d.code))
+                .collect();
+            // Generation order is source order within a module: insert each
+            // generator message before the first later message of its module.
+            let key = |d: &ErrorDetails| -> (u32, u32) {
+                let mut it = d
+                    .location
+                    .split(|c: char| !c.is_ascii_digit())
+                    .filter(|x| !x.is_empty());
+                let l = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let c = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                (l, c)
+            };
+            let mut last_ins: HashMap<String, usize> = HashMap::new();
+            for (d, m) in &g.msgs {
+                if !is_generator_code(d.code) {
+                    continue;
+                }
+                let from = last_ins.get(m).copied().unwrap_or(0);
+                let k = key(d);
+                let pos = (from..merged.len())
+                    .find(|&i| merged[i].1 == *m && key(&merged[i].0) > k)
+                    .or_else(|| {
+                        (from..merged.len())
+                            .rev()
+                            .find(|&i| merged[i].1 == *m)
+                            .map(|i| i + 1)
+                    })
+                    .unwrap_or(merged.len().max(from));
+                merged.insert(pos, (d.clone(), m.clone()));
+                last_ins.insert(m.clone(), pos + 1);
+            }
+            for (d, m) in &g.level {
+                merged.push((d.clone(), m.clone()));
+            }
+            merged
+        }
+    };
     let mut order = a.file_order.clone();
     for (_, m) in &msgs {
         if !order.contains(m) {

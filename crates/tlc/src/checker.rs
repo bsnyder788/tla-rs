@@ -205,6 +205,8 @@ pub fn state_to_string(spec: &Spec, s: &[Value]) -> String {
             return v;
         }
     }
+    // States are fingerprinted (so their records normalized) before printing.
+    let _norm = crate::value::NormalizedPrint::enter();
     let mut out = String::new();
     if spec.vars.len() == 1 {
         out.push_str(spec.vars[0].as_str());
@@ -420,6 +422,25 @@ pub fn reconstruct_path(
     fp64: &Fp64,
     fps: &[u64],
 ) -> VResult<Vec<(Vec<Value>, String)>> {
+    // `TLCGet("level")` is the level of the state being explored (Java keeps
+    // it in `TLCStateMut`): 0 while evaluating the initial predicate, the
+    // predecessor's level while generating successors, and the state's own
+    // level while fingerprinting it (a VIEW may refer to it).
+    use std::sync::atomic::Ordering::Relaxed;
+    let saved_level = runtime().level.load(Relaxed);
+    let r = reconstruct_path0(spec, init, actions, fp64, fps);
+    runtime().level.store(saved_level, Relaxed);
+    r
+}
+
+fn reconstruct_path0(
+    spec: &Arc<Spec>,
+    init: &IrRef,
+    actions: &[Action],
+    fp64: &Fp64,
+    fps: &[u64],
+) -> VResult<Vec<(Vec<Value>, String)>> {
+    use std::sync::atomic::Ordering::Relaxed;
     let mut out: Vec<(Vec<Value>, String)> = vec![];
     let mut first = None;
     {
@@ -432,7 +453,9 @@ pub fn reconstruct_path(
         };
         crate::modules::reset_random();
         crate::modules::set_current_state_fp(None);
+        runtime().level.store(0, Relaxed);
         init_states(spec, init, &mut sink)?;
+        runtime().level.store(1, Relaxed);
         for s in cands {
             if state_fingerprint(spec, fp64, &s)? == fps[0] {
                 first = Some(s);
@@ -455,8 +478,11 @@ pub fn reconstruct_path(
                 }
                 Ok(true)
             };
+            let level = out.len() as i64;
+            runtime().level.store(level, Relaxed);
             crate::modules::set_current_state_fp(Some(state_fingerprint(spec, fp64, &prev)?));
             next_states(spec, &a.ir, &a.env, &prev, &mut sink)?;
+            runtime().level.store(level + 1, Relaxed);
             for s in cands {
                 if state_fingerprint(spec, fp64, &s)? == target {
                     found = Some((s, a.location(spec)));
@@ -931,7 +957,14 @@ pub fn shown_to_string(spec: &Spec, cur: &Shown, prev: Option<&Shown>) -> String
                             Value::Str(s) => s.to_string(),
                             _ => "/\\ %s = %s\n".into(),
                         };
-                        out.push_str(&f.replacen("%s", n, 1).replacen("%s", &val, 1));
+                        // PrintTLCState: String.format(format, key, value).
+                        match java_format(&f, &[n, &val]) {
+                            Ok(t) => out.push_str(&t),
+                            Err(ex) => {
+                                PRINT_ERR.with(|c| *c.borrow_mut() = Some(ex));
+                                return String::new();
+                            }
+                        }
                     }
                     None if one => out.push_str(&format!("{} = {}\n", n, val)),
                     None => out.push_str(&format!("/\\ {} = {}\n", n, val)),
@@ -945,14 +978,197 @@ pub fn shown_to_string(spec: &Spec, cur: &Shown, prev: Option<&Shown>) -> String
 /// Print a sequence of trace states (`StatePrinter.printInvariantViolationStateTraceState`):
 /// `prev_of[i]` tells whether state `i` is printed as a diff to state `i-1`.
 pub fn print_shown(spec: &Spec, num: usize, info: &str, cur: &Shown, prev: Option<&Shown>) {
+    if num == 1 {
+        TRACE_ABORTED.with(|c| c.set(false));
+    }
+    if TRACE_ABORTED.with(|c| c.get()) {
+        return;
+    }
+    crate::spec_te::record_state(num, &cur.state);
+    let text = shown_to_string(spec, cur, prev);
+    if let Some((class, msg)) = PRINT_ERR.with(|c| c.borrow_mut().take()) {
+        // Printing the state threw: TLCTrace.printTrace is aborted and the
+        // exception reported (MP.printError(EC.GENERAL, e)).
+        mp::print_error(ec::GENERAL, &[mp::ec_general_msg("", &class, Some(&msg))]);
+        TRACE_ABORTED.with(|c| c.set(true));
+        return;
+    }
     mp::print_state(
         ec::TLC_STATE_PRINT2,
-        &[
-            num.to_string(),
-            info.to_string(),
-            shown_to_string(spec, cur, prev),
-        ],
+        &[num.to_string(), info.to_string(), text],
     );
+}
+
+thread_local! {
+    /// A Java exception (class, message) thrown while rendering a state.
+    static PRINT_ERR: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+    /// The current error trace's printing was aborted by such an exception.
+    static TRACE_ABORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `java.lang.String.format(fmt, args)` for string arguments: `%s` (with
+/// flags/width/precision/explicit index), `%n`, `%%`; other conversions throw
+/// like Java (exception class and message).
+pub fn java_format(fmt: &str, args: &[&str]) -> Result<String, (String, String)> {
+    let c: Vec<char> = fmt.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut ordinary = 0usize;
+    let mut last: Option<usize> = None;
+    while i < c.len() {
+        if c[i] != '%' {
+            out.push(c[i]);
+            i += 1;
+            continue;
+        }
+        // %[argument_index$][flags][width][.precision]conversion
+        let start = i;
+        i += 1;
+        let mut j = i;
+        while j < c.len() && c[j].is_ascii_digit() {
+            j += 1;
+        }
+        let mut index: Option<usize> = None;
+        if j < c.len() && c[j] == '$' && j > i {
+            index = c[i..j].iter().collect::<String>().parse().ok();
+            i = j + 1;
+        }
+        let mut flags = String::new();
+        let mut rel = false;
+        while i < c.len() && "-#+ 0,(<".contains(c[i]) {
+            if c[i] == '<' {
+                rel = true;
+            } else {
+                flags.push(c[i]);
+            }
+            i += 1;
+        }
+        let ws = i;
+        while i < c.len() && c[i].is_ascii_digit() {
+            i += 1;
+        }
+        let width: Option<usize> = if i > ws {
+            c[ws..i].iter().collect::<String>().parse().ok()
+        } else {
+            None
+        };
+        let mut prec: Option<usize> = None;
+        if i < c.len() && c[i] == '.' {
+            let ps = i + 1;
+            let mut k = ps;
+            while k < c.len() && c[k].is_ascii_digit() {
+                k += 1;
+            }
+            if k == ps {
+                return Err((
+                    "java.util.IllegalFormatPrecisionException".into(),
+                    String::new(),
+                ));
+            }
+            prec = c[ps..k].iter().collect::<String>().parse().ok();
+            i = k;
+        }
+        if i >= c.len() {
+            let spec: String = c[start..].iter().collect();
+            return Err((
+                "java.util.UnknownFormatConversionException".into(),
+                format!("Conversion = '{}'", spec),
+            ));
+        }
+        let conv = c[i];
+        i += 1;
+        let spec: String = c[start..i].iter().collect();
+        match conv {
+            '%' => {
+                out.push('%');
+                continue;
+            }
+            'n' => {
+                out.push('\n');
+                continue;
+            }
+            's' | 'S' | 'b' | 'B' | 'h' | 'H' | 'd' | 'o' | 'x' | 'X' | 'e' | 'E' | 'f' | 'g'
+            | 'G' | 'a' | 'A' | 'c' | 'C' | 't' | 'T' => {}
+            _ => {
+                return Err((
+                    "java.util.UnknownFormatConversionException".into(),
+                    format!("Conversion = '{}'", conv),
+                ))
+            }
+        }
+        let ai = if rel {
+            last
+        } else if let Some(x) = index {
+            Some(x - 1)
+        } else {
+            ordinary += 1;
+            Some(ordinary - 1)
+        };
+        let arg = match ai.and_then(|k| args.get(k)) {
+            Some(a) => *a,
+            None => {
+                return Err((
+                    "java.util.MissingFormatArgumentException".into(),
+                    format!("Format specifier '{}'", spec),
+                ))
+            }
+        };
+        last = ai;
+        let text: String = match conv {
+            's' | 'S' => {
+                let t: String = match prec {
+                    Some(p) => arg.chars().take(p).collect(),
+                    None => arg.to_string(),
+                };
+                if conv == 'S' {
+                    t.to_uppercase()
+                } else {
+                    t
+                }
+            }
+            'b' | 'B' => "true".into(),
+            'h' | 'H' => {
+                let mut h: i32 = 0;
+                for u in arg.encode_utf16() {
+                    h = h.wrapping_mul(31).wrapping_add(u as i32);
+                }
+                let t = format!("{:x}", h as u32);
+                if conv == 'H' {
+                    t.to_uppercase()
+                } else {
+                    t
+                }
+            }
+            't' | 'T' => {
+                let k = c.get(i).copied().unwrap_or(' ');
+                return Err((
+                    "java.util.IllegalFormatConversionException".into(),
+                    format!("{} != java.lang.String", k),
+                ));
+            }
+            other => {
+                return Err((
+                    "java.util.IllegalFormatConversionException".into(),
+                    format!("{} != java.lang.String", other),
+                ))
+            }
+        };
+        let w = width.unwrap_or(0);
+        let n = text.chars().count();
+        if n < w {
+            let pad: String = " ".repeat(w - n);
+            if flags.contains('-') {
+                out.push_str(&text);
+                out.push_str(&pad);
+            } else {
+                out.push_str(&pad);
+                out.push_str(&text);
+            }
+        } else {
+            out.push_str(&text);
+        }
+    }
+    Ok(out)
 }
 
 /// Label of an initial state in a trace.
@@ -979,6 +1195,7 @@ pub fn diff_trace_on() -> bool {
 /// State as printed in an error trace (`StatePrinter`): with `-difftrace`
 /// only the variables that changed w.r.t. the previous state.
 pub fn trace_state_string(spec: &Spec, s: &[Value], prev: Option<&[Value]>) -> String {
+    let _norm = crate::value::NormalizedPrint::enter();
     match prev {
         Some(p) if DIFF_TRACE.load(std::sync::atomic::Ordering::Relaxed) => {
             let changed = |i: usize| !s[i].equals(&p[i]).unwrap_or(false);
@@ -1083,6 +1300,13 @@ pub struct Checker {
     live_multiplier: usize,
     /// Do not print the final statistics (TLC returns early in some cases).
     skip_summary: bool,
+    /// The last error came from fingerprinting a successor state.
+    fp_failed: bool,
+    /// The successor whose (action) constraint evaluation failed last.
+    err_succ: Option<Vec<Value>>,
+    /// Print the final summary as on success (ModelChecker: an error whose
+    /// call stack was already reported leaves `result == NO_ERROR`).
+    summary_as_success: bool,
 }
 
 fn complete(st: &[Option<Value>]) -> Option<Vec<Value>> {
@@ -1106,6 +1330,9 @@ impl Checker {
             live: None,
             live_multiplier: 1,
             skip_summary: false,
+            fp_failed: false,
+            err_succ: None,
+            summary_as_success: false,
         }
     }
 
@@ -1168,7 +1395,7 @@ impl Checker {
             }
         };
         if !self.skip_summary {
-            self.print_summary(outcome == Outcome::Success);
+            self.print_summary(outcome == Outcome::Success || self.summary_as_success);
             // ModelChecker.cleanup: checkpoint if an error was found and states are left.
             let f = features();
             if f.checkpoint && outcome != Outcome::Success && !self.queue.is_empty() {
@@ -1292,12 +1519,14 @@ impl Checker {
             crate::eval::callstack::start();
             let saved = std::mem::take(&mut self.seen);
             let mut replay_failed = false;
+            let mut replay_err: Option<(EvalError, Option<Vec<Value>>)> = None;
             {
                 let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
                     match self.do_init_state(st, true) {
                         Ok(_) => Ok(true),
-                        Err(_) => {
+                        Err(f) => {
                             replay_failed = true;
+                            replay_err = Some(f);
                             Ok(false)
                         }
                     }
@@ -1314,6 +1543,15 @@ impl Checker {
                 }
             }
             self.seen = saved;
+            if let Some((re, st)) = &replay_err {
+                // A state that could not be fingerprinted (outside evaluation).
+                let fp_state = st
+                    .as_ref()
+                    .filter(|s| state_fingerprint(&spec, &self.m.fp, s).is_err());
+                if let Some(c) = self.report_replay_fingerprint(re, fp_state.map(|v| &v[..])) {
+                    return Ok(Outcome::Error(c));
+                }
+            }
             let stack = crate::eval::callstack::take(&spec);
             if replay_failed {
                 code = mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
@@ -1403,6 +1641,21 @@ impl Checker {
                     )
                 };
                 if let Some(e) = perr {
+                    if std::mem::take(&mut self.fp_failed) {
+                        // Worker: a successor could not be fingerprinted.
+                        return self.next_failed_inner(&cur, cur_idx, e, true, None, live_set);
+                    }
+                    if let Some(succ) = self.err_succ.take() {
+                        // Worker.addElement: a (action) constraint failed on succ.
+                        return self.next_failed_inner(
+                            &cur,
+                            cur_idx,
+                            e,
+                            false,
+                            Some(succ),
+                            live_set,
+                        );
+                    }
                     return Err(e);
                 }
                 if let Some(o) = stop {
@@ -1410,7 +1663,7 @@ impl Checker {
                 }
                 match r {
                     Ok(extra) => self.stats.generated += extra,
-                    Err(e) => return self.next_failed(&cur, cur_idx, e),
+                    Err(e) => return self.next_failed_live(&cur, cur_idx, e, live_set),
                 }
             }
             if self.m.check_deadlock && pre == self.stats.generated {
@@ -1433,8 +1686,32 @@ impl Checker {
                     Ok(false) => {}
                     Ok(true) => return Ok(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR)),
                     Err(e) => {
-                        let code = crate::liveness::report_error(&e);
+                        // Worker.doNextCheckLiveness: re-run with CallStackTool;
+                        // if that records a call stack it is printed and
+                        // ModelChecker skips its own replay.
+                        crate::eval::callstack::start();
+                        let _ = self
+                            .live
+                            .as_mut()
+                            .unwrap()
+                            .add_next_state(&cur, cur_fp, &items);
+                        let had_stack = crate::eval::callstack::has_stack();
+                        let stack = crate::eval::callstack::take(&spec);
+                        if had_stack {
+                            mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
+                            self.summary_as_success = true;
+                        }
+                        // ModelChecker.doNextFailed
+                        let code = if e.eval_exception {
+                            e.code.unwrap_or(ec::GENERAL)
+                        } else {
+                            ec::GENERAL
+                        };
+                        report_failure(&e);
                         self.print_trace(cur_idx, None)?;
+                        // doNextFailed returns normally: Worker.run still
+                        // records this state's outdegree sample.
+                        *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
                         return Ok(Outcome::Error(code));
                     }
                 }
@@ -1663,12 +1940,27 @@ impl Checker {
                 )));
             }
         };
-        let in_model = self.in_model(&s)? && self.in_actions(cur, &s)?;
+        let in_model = match self
+            .in_model(&s)
+            .and_then(|b| Ok(b && self.in_actions(cur, &s)?))
+        {
+            Ok(b) => b,
+            Err(e) => {
+                self.err_succ = Some(s.clone());
+                return Err(e);
+            }
+        };
         let mut unseen = true;
         let mut fp = 0;
         let s = Arc::new(s);
         if in_model {
-            fp = self.fingerprint(&s)?;
+            fp = match self.fingerprint(&s) {
+                Ok(fp) => fp,
+                Err(e) => {
+                    self.fp_failed = true;
+                    return Err(e);
+                }
+            };
             unseen = self.seen.insert(fp);
             if let Some(ls) = live_set.as_mut() {
                 ls.put(fp, s.clone());
@@ -1758,31 +2050,121 @@ impl Checker {
         Ok(None)
     }
 
-    fn next_failed(
+    /// `ModelChecker.doNextFailed` for a failed next-state evaluation; `live_set`
+    /// holds the successors collected so far for liveness checking.
+    fn next_failed_live(
         &mut self,
         cur: &[Value],
         cur_idx: u64,
         e: EvalError,
+        live_set: Option<crate::liveness::SetOfStates>,
     ) -> Result<Outcome, EvalError> {
-        let _ = cur;
+        self.next_failed_inner(cur, cur_idx, e, false, None, live_set)
+    }
+
+    /// `ModelChecker.doNextFailed` plus the `CallStackTool` replay. With
+    /// `fp_succ`, the failure was fingerprinting a successor: Java's attempt
+    /// to print that successor in the trace fails the same way and is
+    /// reported a second time.
+    fn next_failed_inner(
+        &mut self,
+        cur: &[Value],
+        cur_idx: u64,
+        e: EvalError,
+        fp_succ: bool,
+        succ: Option<Vec<Value>>,
+        live_set: Option<crate::liveness::SetOfStates>,
+    ) -> Result<Outcome, EvalError> {
         let code = e.code.unwrap_or(ec::GENERAL);
         report_failure(&e);
-        self.print_trace(cur_idx, None)?;
+        self.print_trace(cur_idx, succ.as_deref())?;
+        if fp_succ {
+            report_failure(&e);
+        }
+        // Worker.run: doNextFailed returns normally, so the worker still adds
+        // the state to the behavior graph (doNextCheckLiveness). If that throws
+        // too, its CallStackTool re-run prints the call stack and tells
+        // ModelChecker not to replay the step (keepCallStack = false).
+        if let (Some(mut ls), true) = (live_set, self.live.is_some()) {
+            let cur_fp = self.trace[cur_idx as usize].fp;
+            let cur_st = std::sync::Arc::new(cur.to_vec());
+            ls.put(cur_fp, cur_st.clone());
+            let items = ls.items();
+            if self
+                .live
+                .as_mut()
+                .unwrap()
+                .add_next_state(&cur_st, cur_fp, &items)
+                .is_err()
+            {
+                let spec = self.m.spec.clone();
+                crate::eval::callstack::start();
+                let _ = self
+                    .live
+                    .as_mut()
+                    .unwrap()
+                    .add_next_state(&cur_st, cur_fp, &items);
+                let had_stack = crate::eval::callstack::has_stack();
+                let stack = crate::eval::callstack::take(&spec);
+                if had_stack {
+                    mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
+                    return Ok(Outcome::Error(code));
+                }
+            }
+        }
         // ModelChecker: re-run the failing step with CallStackTool and report
         // the nested expressions (TLC_NESTED_EXPRESSION).
         let spec = self.m.spec.clone();
+        let fp64 = self.m.fp.clone();
         crate::eval::callstack::start();
         let mut failed: Option<EvalError> = None;
-        for a in &self.m.actions {
-            let mut sink = |_: &[Option<Value>]| -> VResult<bool> { Ok(true) };
+        let mut fp_state: Option<(Vec<Value>, EvalError)> = None;
+        'actions: for a in &self.m.actions {
+            // ModelChecker.doNext: the successors of an action are computed
+            // first; constraints and fingerprints are evaluated afterwards
+            // (with only their own frames on the call stack).
+            let mut succs: Vec<Vec<Value>> = vec![];
+            let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                if let Some(s) = complete(st) {
+                    succs.push(s);
+                }
+                Ok(true)
+            };
             if let Err(re) = next_states(&spec, &a.ir, &a.env, cur, &mut sink) {
                 failed = Some(re);
                 break;
             }
+            for s in succs {
+                let r = self
+                    .in_model(&s)
+                    .and_then(|b| Ok(b && self.in_actions(cur, &s)?));
+                match r {
+                    Err(re) => {
+                        failed = Some(re);
+                        break 'actions;
+                    }
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                }
+                if let Err(fe) = state_fingerprint(&spec, &fp64, &s) {
+                    fp_state = Some((s, fe));
+                    break 'actions;
+                }
+            }
         }
-        let stack = crate::eval::callstack::take(&spec);
+        let fp_state = match fp_state {
+            Some((s, fe)) => {
+                failed.get_or_insert(fe);
+                Some(s)
+            }
+            None => None,
+        };
         let mut code = code;
         if let Some(re) = failed {
+            if let Some(c) = self.report_replay_fingerprint(&re, fp_state.as_deref()) {
+                return Ok(Outcome::Error(c));
+            }
+            let stack = crate::eval::callstack::take(&spec);
             mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
             // ModelChecker: an EvalException keeps its error code; any other
             // exception yields TLC_NESTED_EXPRESSION.
@@ -1791,8 +2173,43 @@ impl Checker {
             } else {
                 ec::TLC_NESTED_EXPRESSION
             };
+        } else {
+            let _ = crate::eval::callstack::take(&spec);
         }
         Ok(Outcome::Error(code))
+    }
+
+    /// After a failed `CallStackTool` replay: if the failure went through a
+    /// value with a source (a `FingerprintException` in Java), report
+    /// `TLC_FINGERPRINT_EXCEPTION` (`cTool.hasCallStack() ? cTool.toString()
+    /// : fe.getTrace()`, root cause) and return its code. `fp_state` is a
+    /// state whose fingerprinting failed during the replay.
+    fn report_replay_fingerprint(
+        &self,
+        err: &EvalError,
+        fp_state: Option<&[Value]>,
+    ) -> Option<i32> {
+        let spec = &self.m.spec;
+        let frames = crate::eval::fpsrc::take_frames();
+        let trace = if crate::eval::callstack::has_stack() {
+            if frames.is_empty() {
+                return None;
+            }
+            crate::eval::callstack::take_with(spec, &frames)
+        } else {
+            let s = fp_state?;
+            let v = s.iter().find(|v| v.fingerprint(&self.m.fp, 0).is_err())?;
+            let t = crate::eval::fpsrc::fingerprint_trace(spec, &self.m.fp, v);
+            let _ = crate::eval::callstack::take(spec);
+            if t.is_empty() {
+                return None;
+            }
+            t
+        };
+        Some(mp::print_error(
+            ec::TLC_FINGERPRINT_EXCEPTION,
+            &[trace, error_text(err)],
+        ))
     }
 
     fn report_success(&self) {
@@ -1933,6 +2350,7 @@ impl Checker {
                 out.push_str(&format!("/\\ {} = {}\n", v.as_str(), val(&st[i])));
             }
         }
+        crate::spec_te::record_partial_state(n + 1, st);
         mp::print_state(
             ec::TLC_STATE_PRINT2,
             &[(n + 1).to_string(), info.to_string(), out],

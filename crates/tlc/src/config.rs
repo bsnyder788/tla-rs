@@ -93,6 +93,9 @@ pub struct ModelConfig {
     pub check_deadlock: Option<bool>,
     /// `getRawConstants()`.
     pub raw_constants: Vec<String>,
+    /// Names of the model values created while parsing (`ModelValue.make`
+    /// for every identifier value), in creation order (`ModelValue.mvs`).
+    pub model_values: Vec<String>,
 }
 
 pub const CONSTANT: &str = "CONSTANT";
@@ -1251,6 +1254,8 @@ struct Parser {
     lexer: Lexer,
     /// `scs.getBeginLine()`: begin line of the most recent token.
     begin_line: u32,
+    /// Model values in creation order (`ModelValue.mvTable`).
+    model_values: Vec<String>,
 }
 
 impl Parser {
@@ -1258,6 +1263,7 @@ impl Parser {
         Parser {
             lexer: Lexer::new(text),
             begin_line: 1,
+            model_values: Vec::new(),
         }
     }
 
@@ -1372,6 +1378,7 @@ impl Parser {
             }
         }
         cfg.raw_constants = raw_constants;
+        cfg.model_values = std::mem::take(&mut self.model_values);
         Ok(())
     }
 
@@ -1529,6 +1536,9 @@ impl Parser {
             }
             Ok(CfgValue::Set(elems))
         } else if tt.kind != TokKind::Eof {
+            if !self.model_values.contains(&tt.image) {
+                self.model_values.push(tt.image.clone());
+            }
             Ok(CfgValue::ModelValue(tt.image))
         } else {
             Err(cfg_err(ec::CFG_EXPECTED_SYMBOL, &[&self.line(), "a value"]))

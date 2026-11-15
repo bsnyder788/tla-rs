@@ -1882,7 +1882,7 @@ fn test57() {
         "assertTrue(recorder.recorded(EC.TLC_COMPUTING_INIT));",
     );
     t.check(t.recorder.recorded_with_string_values(ec::TLC_INVARIANT_VIOLATED_INITIAL, &["Invariant1", "x = 1\n"]), "assertTrue(recorder.recordedWithStringValues(EC.TLC_INVARIANT_VIOLATED_INITIAL, \"Invariant1\", \"x = 1\\n\"));");
-    t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
+    t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
 /// Java: `tlc2.tool.suite.Test58#testSpec`

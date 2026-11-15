@@ -69,13 +69,19 @@ impl Env {
     }
     #[inline]
     pub fn push_slot(&self, slot: Slot) -> Env {
-        let n: Arc<EnvNode> = Arc::new(EnvNodeOf { next: self.clone(), slots: [slot] });
+        let n: Arc<EnvNode> = Arc::new(EnvNodeOf {
+            next: self.clone(),
+            slots: [slot],
+        });
         Env(Some(n))
     }
     /// Push a prepared multi-slot node (its `next` must be `self`).
     #[inline]
     pub fn push_node<const K: usize>(&self, node: EnvNodeOf<[Slot; K]>) -> Env {
-        debug_assert!(matches!((&node.next.0, &self.0), (None, None)) || matches!((&node.next.0, &self.0), (Some(a), Some(b)) if Arc::ptr_eq(a, b)));
+        debug_assert!(
+            matches!((&node.next.0, &self.0), (None, None))
+                || matches!((&node.next.0, &self.0), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+        );
         let n: Arc<EnvNode> = Arc::new(node);
         Env(Some(n))
     }
@@ -88,20 +94,29 @@ impl Env {
             2 => {
                 let b = slots.pop().unwrap();
                 let a = slots.pop().unwrap();
-                Arc::new(EnvNodeOf { next, slots: [a, b] })
+                Arc::new(EnvNodeOf {
+                    next,
+                    slots: [a, b],
+                })
             }
             3 => {
                 let c = slots.pop().unwrap();
                 let b = slots.pop().unwrap();
                 let a = slots.pop().unwrap();
-                Arc::new(EnvNodeOf { next, slots: [a, b, c] })
+                Arc::new(EnvNodeOf {
+                    next,
+                    slots: [a, b, c],
+                })
             }
             4 => {
                 let d = slots.pop().unwrap();
                 let c = slots.pop().unwrap();
                 let b = slots.pop().unwrap();
                 let a = slots.pop().unwrap();
-                Arc::new(EnvNodeOf { next, slots: [a, b, c, d] })
+                Arc::new(EnvNodeOf {
+                    next,
+                    slots: [a, b, c, d],
+                })
             }
             _ => {
                 let rest = slots.split_off(4);
@@ -450,7 +465,7 @@ impl LambdaFcn {
             })
             .sum();
         if total == 1 {
-            if !self.domain.member(arg)? {
+            if !fpsrc::wrap(&self.domain, self.domain.member(arg))? {
                 return fail(format!(
                     "the first argument is:\n{}\nwhich is not in its domain.\n",
                     ppr(arg)
@@ -747,13 +762,21 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
         }
         Value::Set(elems) => map_changed(elems)?.map(Value::set_sorted),
         Value::Tuple(elems) => map_changed(elems)?.map(Value::tuple),
-        Value::Record(r) => map_changed(&r.values)?.map(|values| {
-            Value::Record(Arc::new(crate::value::Record {
-                names: r.names.clone(),
-                values,
-                order: r.order.clone(),
-            }))
-        }),
+        // RecordValue.normalize (done in place when TLC fingerprints a
+        // state): fields in intern order, which is also how it then prints.
+        Value::Record(r) => {
+            let changed = map_changed(&r.values)?;
+            if changed.is_none() && r.is_normalized() {
+                None
+            } else {
+                let base = crate::value::Record {
+                    names: r.names.clone(),
+                    values: changed.unwrap_or_else(|| r.values.clone()),
+                    order: r.order.clone(),
+                };
+                Some(Value::Record(Arc::new(base.sorted().into_owned())))
+            }
+        }
         Value::Fcn(f) => map_changed(&f.values)?.map(|values| {
             let domain = match &f.domain {
                 FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
@@ -1006,7 +1029,13 @@ pub fn bind_args(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
 
 /// Bind call arguments (evaluated in `env`) as one node on top of `base`.
 /// With `nocache`, argument thunks never cache their values.
-pub fn bind_args_onto(ctx: &Ctx, args: &[IrRef], env: &Env, base: &Env, nocache: bool) -> VResult<Env> {
+pub fn bind_args_onto(
+    ctx: &Ctx,
+    args: &[IrRef],
+    env: &Env,
+    base: &Env,
+    nocache: bool,
+) -> VResult<Env> {
     let f = |a: &IrRef| arg_slot(ctx, a, env, nocache);
     // Built directly per arity (left to right), without a temporary buffer.
     Ok(match args {
@@ -1014,15 +1043,24 @@ pub fn bind_args_onto(ctx: &Ctx, args: &[IrRef], env: &Env, base: &Env, nocache:
         [a] => base.push_slot(f(a)?),
         [a, b] => {
             let (x, y) = (f(a)?, f(b)?);
-            base.push_node(EnvNodeOf { next: base.clone(), slots: [x, y] })
+            base.push_node(EnvNodeOf {
+                next: base.clone(),
+                slots: [x, y],
+            })
         }
         [a, b, c] => {
             let (x, y, z) = (f(a)?, f(b)?, f(c)?);
-            base.push_node(EnvNodeOf { next: base.clone(), slots: [x, y, z] })
+            base.push_node(EnvNodeOf {
+                next: base.clone(),
+                slots: [x, y, z],
+            })
         }
         [a, b, c, d] => {
             let (x, y, z, w) = (f(a)?, f(b)?, f(c)?, f(d)?);
-            base.push_node(EnvNodeOf { next: base.clone(), slots: [x, y, z, w] })
+            base.push_node(EnvNodeOf {
+                next: base.clone(),
+                slots: [x, y, z, w],
+            })
         }
         _ => base.push_slots(args.iter().map(f).collect::<VResult<Vec<_>>>()?),
     })
@@ -1040,7 +1078,11 @@ fn arg_slot(ctx: &Ctx, a: &IrRef, env: &Env, nocache: bool) -> VResult<Slot> {
         } else {
             cache
         };
-        Slot::Thunk(Thunk { ir: ir.clone(), env: env.clone(), cache })
+        Slot::Thunk(Thunk {
+            ir: ir.clone(),
+            env: env.clone(),
+            cache,
+        })
     };
     Ok(match &a.kind {
         IrKind::Lit(v) => Slot::Val(v.clone()),
@@ -1107,7 +1149,12 @@ pub mod callstack {
     pub fn start() {
         STACK.with(|s| s.borrow_mut().clear());
         FROZEN.with(|f| f.set(false));
+        super::fpsrc::clear();
         ON.store(true, Ordering::Relaxed);
+    }
+    /// Is anything on the (frozen) call stack? (`CallStackTool.hasCallStack`)
+    pub fn has_stack() -> bool {
+        STACK.with(|s| !s.borrow().is_empty())
     }
     #[inline]
     pub fn push(ir: &IrRef) {
@@ -1130,8 +1177,14 @@ pub mod callstack {
     }
     /// Stop tracking and render the stack like `CallStack.toString()`.
     pub fn take(spec: &crate::compile::Spec) -> String {
+        take_with(spec, &[])
+    }
+    /// Like `take`, with `extra` frames pushed on top
+    /// (`CallStack.freeze(FingerprintException)` pushes the exception's trace).
+    pub fn take_with(spec: &crate::compile::Spec, extra: &[IrRef]) -> String {
         ON.store(false, Ordering::Relaxed);
-        let stack = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        let mut stack = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        stack.extend(extra.iter().cloned());
         if stack.is_empty() {
             return "    The error call stack is empty.\n".into();
         }
@@ -1165,11 +1218,167 @@ pub mod callstack {
     }
 }
 
+/// Value sources (`Value.setSource`), which Java only records in the
+/// `CallStackTool` replay after an error. A runtime error inside a method of
+/// a value that has a source becomes a `FingerprintException` whose trace
+/// lists the sources of the values it propagated through.
+pub mod fpsrc {
+    use super::{IrKind, IrRef, Value};
+    use crate::builtins::Bi;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static SOURCES: RefCell<HashMap<usize, (Value, IrRef)>> = RefCell::new(HashMap::new());
+        static FRAMES: RefCell<Vec<IrRef>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn clear() {
+        SOURCES.with(|s| s.borrow_mut().clear());
+        FRAMES.with(|f| f.borrow_mut().clear());
+    }
+
+    fn key(v: &Value) -> Option<usize> {
+        Some(match v {
+            Value::Set(a) | Value::Tuple(a) => std::sync::Arc::as_ptr(a) as *const u8 as usize,
+            Value::Record(r) => std::sync::Arc::as_ptr(r) as *const u8 as usize,
+            Value::Fcn(f) => std::sync::Arc::as_ptr(f) as *const u8 as usize,
+            Value::Lazy(l) => std::sync::Arc::as_ptr(l) as *const u8 as usize,
+            Value::FcnLambda(f) => std::sync::Arc::as_ptr(f) as *const u8 as usize,
+            _ => return None,
+        })
+    }
+
+    /// The expression kinds for which `Tool.eval` calls `setSource`.
+    fn sourced(ir: &IrRef) -> bool {
+        matches!(
+            &ir.kind,
+            IrKind::Builtin(
+                Bi::Subset | Bi::Union | Bi::Domain | Bi::Cup | Bi::Cap | Bi::SetMinus,
+                _
+            ) | IrKind::Times(_)
+                | IrKind::SetEnum(_)
+                | IrKind::SetMap(..)
+                | IrKind::SetFilter(..)
+                | IrKind::FunDef(..)
+                | IrKind::FunSet(..)
+                | IrKind::Record(..)
+                | IrKind::RecordSet(..)
+                | IrKind::Tuple(_)
+        )
+    }
+
+    /// Record `v`'s source (only called while the call stack is tracked).
+    pub fn record(ir: &IrRef, v: &Value) {
+        if !sourced(ir) {
+            return;
+        }
+        if let Some(k) = key(v) {
+            SOURCES.with(|s| {
+                s.borrow_mut()
+                    .entry(k)
+                    .or_insert_with(|| (v.clone(), ir.clone()));
+            });
+        }
+    }
+
+    pub fn source(v: &Value) -> Option<IrRef> {
+        if !super::callstack::enabled() {
+            return None;
+        }
+        let k = key(v)?;
+        SOURCES.with(|s| s.borrow().get(&k).map(|(_, ir)| ir.clone()))
+    }
+
+    /// A method of `v` failed: like `FingerprintException.getNewHead(v, e)`.
+    pub fn wrap<T>(v: &Value, r: super::VResult<T>) -> super::VResult<T> {
+        if r.is_err() {
+            if let Some(src) = source(v) {
+                FRAMES.with(|f| f.borrow_mut().push(src));
+            }
+        }
+        r
+    }
+
+    /// Frames recorded by `wrap` (outermost value first, as `asTrace`).
+    pub fn take_frames() -> Vec<IrRef> {
+        let mut v = FRAMES.with(|f| std::mem::take(&mut *f.borrow_mut()));
+        v.reverse();
+        v
+    }
+
+    fn components(v: &Value) -> Vec<Value> {
+        use crate::value::{FcnDomain, LazySet};
+        match v {
+            Value::Set(a) | Value::Tuple(a) => a.to_vec(),
+            Value::Record(r) => r.values.clone(),
+            Value::Fcn(f) => {
+                let mut out = match &f.domain {
+                    FcnDomain::Values(d) => d.to_vec(),
+                    _ => vec![],
+                };
+                out.extend(f.values.iter().cloned());
+                out
+            }
+            Value::Lazy(l) => match &**l {
+                LazySet::SetOfFcns(a, b)
+                | LazySet::Cup(a, b)
+                | LazySet::Cap(a, b)
+                | LazySet::Diff(a, b) => {
+                    vec![a.clone(), b.clone()]
+                }
+                LazySet::SetOfRcds(_, vs) | LazySet::SetOfTuples(vs) => vs.clone(),
+                LazySet::Subset(a)
+                | LazySet::KSubset(_, a)
+                | LazySet::Union(a)
+                | LazySet::Seq(a) => vec![a.clone()],
+                LazySet::Pred(a, _) => vec![a.clone()],
+                LazySet::Unnorm(vs) => vs.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        }
+    }
+
+    /// `FingerprintException.getTrace()` for a value whose fingerprint
+    /// failed: the sources of the nested values the failure propagated
+    /// through (each failing component, outermost first), rendered innermost
+    /// first as `N) <location>`.
+    pub fn fingerprint_trace(
+        spec: &crate::compile::Spec,
+        fp64: &crate::fp64::Fp64,
+        v: &Value,
+    ) -> String {
+        let mut frames: Vec<IrRef> = vec![];
+        let mut cur = v.clone();
+        loop {
+            if let Some(src) = source(&cur) {
+                if !matches!(frames.last(), Some(l) if std::sync::Arc::ptr_eq(l, &src)) {
+                    frames.push(src);
+                }
+            }
+            let next = components(&cur)
+                .into_iter()
+                .find(|c| c.fingerprint(fp64, 0).is_err());
+            match next {
+                Some(c) => cur = c,
+                None => break,
+            }
+        }
+        let mut out = String::new();
+        for (i, f) in frames.iter().enumerate().rev() {
+            out.push_str(&format!("{}) {}\n", i, crate::checker::location(spec, f)));
+        }
+        out
+    }
+}
+
 pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     if callstack::enabled() {
         callstack::push(ir);
         let r = eval_inner(ctx, ir, env);
-        if r.is_ok() {
+        if let Ok(v) = &r {
+            fpsrc::record(ir, v);
             callstack::pop();
         } else {
             callstack::freeze();
@@ -1253,6 +1462,8 @@ fn eval_call(ctx: &Ctx, id: OpId, args: &[IrRef], env: &Env) -> VResult<Value> {
             return Ok(v.clone());
         }
         let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
+        // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
+        let v = v.deep_normalize().unwrap_or(v);
         let _ = op.cached.set(v.clone());
         return Ok(v);
     }
@@ -1270,6 +1481,12 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Lit(v) => Ok(v.clone()),
         Var(i) => match ctx.s0.get(*i) {
             Some(v) => Ok(v.clone()),
+            // Tool.evalAppl: an undefined variable under EvalControl.Primed (but
+            // not Enabled) is a WF_v(A)/SF_v(A) whose A leaves part of v unspecified.
+            None if PRIMED_CONTROL.with(|c| c.get()) => Err(EvalError::assert_code(
+                crate::ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_LIVE,
+                vec![ctx.spec.vars[*i].to_string(), crate::checker::location(ctx.spec, ir)],
+            )),
             None => Err(EvalError::assert_code(
                 crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
                 vec![ctx.spec.vars[*i].to_string(), crate::checker::location(ctx.spec, ir)],
@@ -1307,6 +1524,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     return Ok(v.clone());
                 }
                 let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
+                // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
+                let v = v.deep_normalize().unwrap_or(v);
                 let _ = op.cached.set(v.clone());
                 return Ok(v);
             }
@@ -1483,7 +1702,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         )),
         SetEnum(items) => {
             let v = items.iter().map(|i| eval(ctx, i, env)).collect::<VResult<Vec<_>>>()?;
-            Value::set_from(v)
+            // Tool OPCODE_se: new SetEnumValue(vals, false).
+            Ok(Value::set_enum(v, false))
         }
         SetFilter(b, p) => {
             let set = eval(ctx, b.set(), env)?;
@@ -1524,7 +1744,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                         out.push(x);
                     }
                 }
-                return Value::set_from(out);
+                // Tool OPCODE_sso: new SetEnumValue(vals, inVal.isNormalized()).
+                return Ok(Value::set_enum(out, set.is_normalized()));
             }
             let st = p.uses_state() || env_needs_state(env);
             Ok(Value::Lazy(Arc::new(LazySet::Pred(
@@ -1548,7 +1769,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 out.push(eval(ctx, body, e)?);
                 Ok(true)
             })?;
-            Value::set_from(out)
+            // Tool OPCODE_soa: new SetEnumValue(vals, false).
+            Ok(Value::set_enum(out, false))
         }
         Tuple(items) => Ok(Value::tuple(items.iter().map(|i| eval(ctx, i, env)).collect::<VResult<Vec<_>>>()?)),
         // TLC represents [x \in S |-> e] lazily (FcnLambdaValue): entries are
@@ -1621,12 +1843,14 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             Ok(Value::Lazy(Arc::new(LazySet::SetOfTuples(sets))))
         }
         Unchanged(e) => {
+            // Tool OPCODE_unchanged: v0 (current state) first, then v0.equals(v1).
+            let before = eval(ctx, e, env)?;
             let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
             let after = eval(&c2, e, env)?;
-            let before = eval(ctx, e, env)?;
-            Ok(Value::Bool(after.equals(&before)?))
+            Ok(Value::Bool(before.equals(&after)?))
         }
         Enabled(a) => {
+            let _g = PrimedControl::set(false);
             let s0 = match ctx.s0 {
                 StateView::Full(s) => s.to_vec(),
                 StateView::Partial(s) => s.iter().map(|x| x.clone().unwrap_or(FALSE)).collect(),
@@ -1745,6 +1969,28 @@ thread_local! {
     /// Name-keyed next-state bindings of substituted INSTANCE variables while
     /// computing ENABLED (Java's TLCStateFun binds by variable name).
     static ENABLED_NAMES: std::cell::RefCell<Vec<(String, Value)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// Java's `EvalControl.Primed` without `Enabled`: set while Tool.enabled
+    /// evaluates the primed side of `<<A>>_v` / `UNCHANGED v` (Tool.java
+    /// enabled CHANGED and enabledUnchanged).
+    static PRIMED_CONTROL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Scoped setter for [`PRIMED_CONTROL`]; restores the previous value on drop.
+pub struct PrimedControl(bool);
+
+impl PrimedControl {
+    pub fn set(on: bool) -> Self {
+        PrimedControl(PRIMED_CONTROL.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for PrimedControl {
+    fn drop(&mut self) {
+        PRIMED_CONTROL.with(|c| c.set(self.0));
+    }
 }
 
 pub fn enabled_binding(name: &str) -> Option<Value> {

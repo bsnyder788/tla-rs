@@ -11,6 +11,7 @@ mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 criterion = "0.5"
+pcal = { path = "../pcal" }
 
 [[bench]]
 name = "tlc_bench"

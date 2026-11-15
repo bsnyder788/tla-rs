@@ -478,6 +478,8 @@ pub struct Parser {
     deferred: Vec<ParseError>,
     /// SANY's message stack (`bpa`/`epa`): productions being parsed.
     frames: Vec<(&'static str, u32, u32)>,
+    /// LET-level RECURSIVE declarations of the module being parsed.
+    let_recursive: Vec<LetRecursive>,
 }
 
 const MAX_PROOF_DEPTH: i32 = 100;
@@ -498,6 +500,7 @@ impl Parser {
             expecting: String::new(),
             deferred: vec![],
             frames: vec![],
+            let_recursive: vec![],
         }
     }
 
@@ -786,6 +789,7 @@ impl Parser {
             return self.unexpected();
         }
         self.advance();
+        let outer_let_rec = std::mem::take(&mut self.let_recursive);
         self.expecting = "Identifier".into();
         let (name, _) = self.field_identifier()?;
         if self.mn.is_empty() {
@@ -819,12 +823,14 @@ impl Parser {
         }
         self.advance();
         self.expecting.clear();
+        let let_recursive = std::mem::replace(&mut self.let_recursive, outer_let_rec);
         Ok(Module {
             name,
             extends,
             units,
             span: self.span_from(start),
             file: self.file.clone(),
+            let_recursive,
         })
     }
 
@@ -3513,41 +3519,42 @@ impl Parser {
             self.advance();
             let (a, _) = self.expression()?;
             self.expect_sym(")")?;
-            let sub =
-                match (&shape, hook) {
-                    (Shape::GenId(_), Some(h)) => match &sub.kind {
-                        ExprKind::OpApp { path, name, .. } => mk(
-                            ExprKind::OpApp {
-                                path: path.clone(),
-                                name: name.clone(),
-                                args: h,
-                            },
-                            sub.span,
-                        ),
-                        _ => sub,
-                    },
-                    (
-                        Shape::Tuple
-                        | Shape::Paren
-                        | Shape::SetEnum
-                        | Shape::SubsetOf
-                        | Shape::SetOfAll
-                        | Shape::SetOfFcns
-                        | Shape::Rcd
-                        | Shape::SetOfRcds
-                        | Shape::Except
-                        | Shape::FcnConst
-                        | Shape::ActionExpr,
-                        _,
-                    ) => sub,
-                    _ => return self.err_at(
+            let sub = match (&shape, hook) {
+                (Shape::GenId(_), Some(h)) => match &sub.kind {
+                    ExprKind::OpApp { path, name, .. } => mk(
+                        ExprKind::OpApp {
+                            path: path.clone(),
+                            name: name.clone(),
+                            args: h,
+                        },
+                        sub.span,
+                    ),
+                    _ => sub,
+                },
+                (
+                    Shape::Tuple
+                    | Shape::Paren
+                    | Shape::SetEnum
+                    | Shape::SubsetOf
+                    | Shape::SetOfAll
+                    | Shape::SetOfFcns
+                    | Shape::Rcd
+                    | Shape::SetOfRcds
+                    | Shape::Except
+                    | Shape::FcnConst
+                    | Shape::ActionExpr,
+                    _,
+                ) => sub,
+                _ => {
+                    return self.err_at(
                         start,
                         format!(
                             "Error in fairness expression at {}: {}: could not link arguments\n",
                             t.line, t.col
                         ),
-                    ),
-                };
+                    )
+                }
+            };
             (sub, a)
         } else {
             match hook {
@@ -3567,7 +3574,22 @@ impl Parser {
                             format!("Error in fairness expression at {}: {}\n", t.line, t.col),
                         );
                     }
-                    (sub, h.pop().unwrap())
+                    let a = h.pop().unwrap();
+                    // SANY's subscript is the GenID alone (without the
+                    // hooked argument list): end it at the token before
+                    // the `(` that opens the argument.
+                    let mut sub = sub;
+                    let i = self
+                        .toks
+                        .partition_point(|t| (t.line, t.col) < (a.span.line, a.span.col));
+                    if i >= 2 && is_sym(&self.toks[i - 1], "(") {
+                        let last = &self.toks[i - 2];
+                        let mut sp2 = sub.span;
+                        sp2.end_line = last.end_line;
+                        sp2.end_col = last.end_col;
+                        sub = mk(sub.kind.clone(), sp2);
+                    }
+                    (sub, a)
                 }
             }
         };
@@ -3692,8 +3714,14 @@ impl Parser {
                     if matches!(t0.tok, Tok::DefBreak) || is_kw(&t0, "LOCAL") {
                         defs.push(Rc::new(self.operator_or_function_definition()?));
                     } else if is_kw(&t0, "RECURSIVE") {
-                        // Recursive declarations inside LET are not represented in the AST.
-                        self.recursive()?;
+                        // Kept in a side table of the module (see `LetRecursive`).
+                        let decls = self.recursive()?;
+                        self.let_recursive.push(LetRecursive {
+                            line: start.line,
+                            col: start.col,
+                            before: defs.len(),
+                            decls,
+                        });
                     } else {
                         if !any {
                             return self.unexpected();
@@ -3825,24 +3853,12 @@ impl Parser {
 }
 
 /// Build the AST node for an infix application.
-fn build_infix(name: &str, l: Expr, lshape: &Shape, r: Expr, span: Span) -> Expr {
+fn build_infix(name: &str, l: Expr, _lshape: &Shape, r: Expr, span: Span) -> Expr {
     match name {
-        "/\\" => match &l.kind {
-            ExprKind::And(v) if *lshape == Shape::Infix("\\land") => {
-                let mut v = v.clone();
-                v.push(r);
-                mk(ExprKind::And(v), span)
-            }
-            _ => mk(ExprKind::And(vec![l, r]), span),
-        },
-        "\\/" => match &l.kind {
-            ExprKind::Or(v) if *lshape == Shape::Infix("\\lor") => {
-                let mut v = v.clone();
-                v.push(r);
-                mk(ExprKind::Or(v), span)
-            }
-            _ => mk(ExprKind::Or(vec![l, r]), span),
-        },
+        // SANY builds left-nested binary \land / \lor applications for
+        // infix chains; only bulleted lists are n-ary ($ConjList/$DisjList).
+        "/\\" => mk(ExprKind::And(vec![l, r]), span),
+        "\\/" => mk(ExprKind::Or(vec![l, r]), span),
         "=>" => mk(ExprKind::Implies(l, r), span),
         "<=>" => mk(ExprKind::Equiv(l, r), span),
         "~>" => mk(ExprKind::LeadsTo(l, r), span),

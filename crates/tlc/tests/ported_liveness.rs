@@ -1319,6 +1319,7 @@ fn examples_acpnbtlc_test() {
     let t = Setup::new("ACP_NB_TLC")
         .path("examples/acp")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1346,6 +1347,7 @@ fn examples_aba_asyn_byz_test() {
     let t = Setup::new("aba_asyn_byz")
         .path("examples/aba-asyn-byz")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1373,6 +1375,7 @@ fn examples_async_termination_detection_test() {
     let t = Setup::new("AsyncTerminationDetection")
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1400,6 +1403,7 @@ fn examples_bcast_byz_test() {
     let t = Setup::new("bcastByz")
         .path("examples/bcastByz")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1422,6 +1426,7 @@ fn examples_bcast_folklore_test() {
     let t = Setup::new("bcastFolklore")
         .path("examples/bcastFolklore")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1449,6 +1454,7 @@ fn examples_blocking_queue_poison_apple_test() {
     let t = Setup::new("BlockingQueuePoisonApple")
         .path("examples/BlockingQueue")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1476,6 +1482,7 @@ fn examples_buffered_random_access_file_test() {
     let t = Setup::new("BufferedRandomAccessFile")
         .path("examples/braf")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1503,6 +1510,7 @@ fn examples_cf1s_folklore_test() {
     let t = Setup::new("cf1s_folklore")
         .path("examples/cf1s-folklore")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1525,6 +1533,7 @@ fn examples_coffee_can100_beans_test() {
     let t = Setup::new("CoffeeCan100Beans")
         .path("examples/CoffeeCan")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1547,6 +1556,7 @@ fn examples_ewd840_test() {
     let t = Setup::new("EWD840")
         .path("examples/ewd840")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1574,6 +1584,7 @@ fn examples_ewd998_chan_id_test() {
     let t = Setup::new("EWD998ChanID")
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1601,6 +1612,7 @@ fn examples_ewd998_test() {
     let t = Setup::new("EWD998")
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1628,6 +1640,7 @@ fn examples_environment_controller_test() {
     let t = Setup::new("EnvironmentController")
         .path("examples/detector_chan96")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1650,6 +1663,7 @@ fn examples_huang_test() {
     let t = Setup::new("Huang")
         .path("examples/Huang")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1672,6 +1686,7 @@ fn examples_live_hour_clock_test() {
     let t = Setup::new("LiveHourClock")
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1699,6 +1714,7 @@ fn examples_lock_hs_test() {
     let t = Setup::new("LockHS")
         .path("examples/locks_auxiliary_vars")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1721,6 +1737,7 @@ fn examples_mc_alternating_bit_test() {
     let t = Setup::new("MCAlternatingBit")
         .path("examples/SpecifyingSystems/TLC")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1748,6 +1765,7 @@ fn examples_mc_distributed_replicated_log_test() {
     let t = Setup::new("MCDistributedReplicatedLog")
         .path("examples/FiniteMonotonic")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1806,6 +1824,7 @@ fn examples_mcewd687a_test() {
     let t = Setup::new("MCEWD687a")
         .path("examples/ewd687a")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1833,6 +1852,7 @@ fn examples_mc_live_internal_memory_test() {
     let t = Setup::new("MCLiveInternalMemory")
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1860,6 +1880,7 @@ fn examples_mc_live_write_through_cache_test() {
     let t = Setup::new("MCLiveWriteThroughCache")
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1887,6 +1908,7 @@ fn examples_mc_write_through_cache_test() {
     let t = Setup::new("MCWriteThroughCache")
         .path("examples/SpecifyingSystems/CachingMemory")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1914,6 +1936,7 @@ fn examples_mc_yo_yo_no_pruning_test() {
     let t = Setup::new("MCYoYoNoPruning")
         .path("examples/YoYo")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1941,6 +1964,7 @@ fn examples_nbacg_guer01_test() {
     let t = Setup::new("nbacg_guer01")
         .path("examples/nbacg_guer01")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1968,6 +1992,7 @@ fn examples_prisoners_test() {
     let t = Setup::new("Prisoners")
         .path("examples/Prisoners")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1995,6 +2020,7 @@ fn examples_sdp_attack_new_solution_test() {
     let t = Setup::new("MC")
         .path("examples/SDP_Verification/SDP_Attack_New_Solution_Spec")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2023,6 +2049,7 @@ fn examples_sdp_attack_test() {
     let t = Setup::new("MC")
         .path("examples/SDP_Verification/SDP_Attack_Spec")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2071,6 +2098,7 @@ fn examples_scheduling_allocator_test() {
     let t = Setup::new("SchedulingAllocator")
         .path("examples/allocator")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2098,6 +2126,7 @@ fn examples_simple_allocator_test() {
     let t = Setup::new("SimpleAllocator")
         .path("examples/allocator")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2125,6 +2154,7 @@ fn examples_single_lane_bridge_test() {
     let t = Setup::new("MC")
         .path("examples/SingleLaneBridge")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2147,6 +2177,7 @@ fn examples_span_tree_random_test() {
     let t = Setup::new("SpanTreeRandom")
         .path("examples/SpanningTree")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2174,6 +2205,7 @@ fn examples_span_tree_test() {
     let t = Setup::new("SpanTree")
         .path("examples/SpanningTree")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2201,6 +2233,7 @@ fn examples_sync_termination_detection_test() {
     let t = Setup::new("SyncTerminationDetection")
         .path("examples/ewd840")
         .args(&["-lncheck", "final"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2225,7 +2258,7 @@ fn examples_sync_termination_detection_test() {
 /// Java: `tlc2.tool.liveness.Github1037Test#testSpec`
 #[test]
 fn github1037_test() {
-    let t = Setup::new("Github1037").run();
+    let t = Setup::new("Github1037").no_generate_spec().run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2280,7 +2313,7 @@ fn github1497_test() {
 /// Java: `tlc2.tool.liveness.Github317Test#testSpec`
 #[test]
 fn github317_test() {
-    let t = Setup::new("Github317").args(&["-config", "Github317.tla"])/* TODO workers: return Runtime.getRuntime().availableProcessors(); */.run();
+    let t = Setup::new("Github317").args(&["-config", "Github317.tla"])/* TODO workers: return Runtime.getRuntime().availableProcessors(); */.no_generate_spec().run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2740,7 +2773,7 @@ fn github710e_test() {
 /// Java: `tlc2.tool.liveness.Github790Test#testSpec`
 #[test]
 fn github790_test() {
-    let t = Setup::new("Github790").run();
+    let t = Setup::new("Github790").no_generate_spec().run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2787,7 +2820,9 @@ fn incompatible_types_live_test() {
 #[test]
 #[ignore = "port: overrides assertExitStatus() in InitialLivenessEvaluationErrorInvariantOnlyTest; overrides assertExitStatus() in InitialLivenessEvaluationErrorTest; unknown identifier `actualExitStatus`"]
 fn initial_liveness_evaluation_error_invariant_only_test() {
-    let t = Setup::new("InitialLivenessEvaluationError").run();
+    let t = Setup::new("InitialLivenessEvaluationError")
+        .no_generate_spec()
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2804,7 +2839,9 @@ fn initial_liveness_evaluation_error_invariant_only_test() {
 #[test]
 #[ignore = "port: overrides assertExitStatus() in InitialLivenessEvaluationErrorTest; unknown identifier `actualExitStatus`"]
 fn initial_liveness_evaluation_error_test() {
-    let t = Setup::new("InitialLivenessEvaluationError").run();
+    let t = Setup::new("InitialLivenessEvaluationError")
+        .no_generate_spec()
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2819,6 +2856,7 @@ fn initial_liveness_evaluation_error_test() {
 
 /// Java: `tlc2.tool.liveness.LivenessSymmetryWarning#testSpec`
 #[test]
+#[ignore = "ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC exits 13 (liveness violation), not the SUCCESS its tearDown expects"]
 fn liveness_symmetry_warning() {
     let t = Setup::new("April25MC").path("symmetry").run();
     t.check(
@@ -3542,6 +3580,7 @@ fn tableau_symmetry_test() {
 fn temporal_double_negation_always_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationAlwaysDoubleNegation"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3566,6 +3605,7 @@ fn temporal_double_negation_always_double_negation_test_valid_property() {
 fn temporal_double_negation_always_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationAlwaysDual"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3590,6 +3630,7 @@ fn temporal_double_negation_always_dual_test_valid_property() {
 fn temporal_double_negation_eventually_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationEventuallyDoubleNegation"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3617,6 +3658,7 @@ fn temporal_double_negation_fair_eventually_double_negation_test_valid_property(
             "-config",
             "TemporalDoubleNegationFairEventuallyDoubleNegation",
         ])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3641,6 +3683,7 @@ fn temporal_double_negation_fair_eventually_double_negation_test_valid_property(
 fn temporal_double_negation_fair_leads_to_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationFairLeadsToDual"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3665,6 +3708,7 @@ fn temporal_double_negation_fair_leads_to_dual_test_valid_property() {
 fn temporal_double_negation_implication_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationImplicationDoubleNegation"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3689,6 +3733,7 @@ fn temporal_double_negation_implication_double_negation_test_valid_property() {
 fn temporal_double_negation_implication_tautology_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationImplicationTautology"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3713,6 +3758,7 @@ fn temporal_double_negation_implication_tautology_test_valid_property() {
 fn temporal_double_negation_leads_to_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationLeadsToDual"])
+        .no_generate_spec()
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
