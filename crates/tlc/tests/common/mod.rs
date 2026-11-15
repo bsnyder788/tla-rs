@@ -82,6 +82,12 @@ pub struct Setup {
     pub pcal: Option<Vec<String>>,
     /// `ModelCheckerTestCase.doCoverage()` (default true: `-coverage 1`).
     pub coverage: bool,
+    /// `ModelCheckerTestCase.doDumpTrace()` (default true: `-dumpTrace json
+    /// <metaRoot>/<test>.json`).
+    pub dump_trace: bool,
+    /// `ModelCheckerTestCase.doDump()` (default true: `-dump dot
+    /// ${metadir}/<test>.dot`).
+    pub dump_dot: bool,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
@@ -249,7 +255,19 @@ impl Setup {
             spec_dir: None,
             pcal: None,
             coverage: true,
+            dump_trace: true,
+            dump_dot: true,
         }
+    }
+    /// `doDump()` overridden.
+    pub fn dump_dot(mut self, on: bool) -> Self {
+        self.dump_dot = on;
+        self
+    }
+    /// `doDumpTrace()` overridden.
+    pub fn dump_trace(mut self, on: bool) -> Self {
+        self.dump_trace = on;
+        self
     }
     /// `doCoverage()` overridden.
     pub fn coverage(mut self, on: bool) -> Self {
@@ -461,7 +479,35 @@ impl Setup {
             .map(|x| x.1)
             .unwrap_or("0");
         args.extend(["-checkpoint".to_string(), chk.to_string()]);
-        args.extend(self.extra.iter().cloned());
+        // The files the harness has TLC write (removed after the run: no
+        // test reads them, and state graphs can be large).
+        let mut harness_files: Vec<PathBuf> = vec![];
+        if self.dump_dot {
+            // ModelCheckerTestCase: `-dump dot ${metadir}/<class>.dot`.
+            let f = meta_root().join(format!("{}-{}.dot", exe_name(), name));
+            harness_files.push(f.clone());
+            args.extend([
+                "-dump".to_string(),
+                "dot".to_string(),
+                f.to_string_lossy().to_string(),
+            ]);
+        }
+        if self.dump_trace {
+            // ModelCheckerTestCase: `-dumpTrace json <metaRoot>/<class>.json`.
+            let f = meta_root().join(format!("{}-{}.json", exe_name(), name));
+            harness_files.push(f.clone());
+            args.extend([
+                "-dumpTrace".to_string(),
+                "json".to_string(),
+                f.to_string_lossy().to_string(),
+            ]);
+        }
+        // Java resolves "states/..." (TLCGlobals.metaRoot) against its working
+        // directory; keep such files out of the source tree.
+        args.extend(self.extra.iter().map(|a| match a.strip_prefix("states/") {
+            Some(rest) => meta_root().join(rest).to_string_lossy().to_string(),
+            None => a.clone(),
+        }));
         args.push(dir.join(&self.spec).to_string_lossy().to_string());
 
         let lib_paths = self.lib_paths.clone();
@@ -494,6 +540,11 @@ impl Setup {
             })
             .expect("spawn TLC thread");
         let res = rx.recv_timeout(timeout());
+        if res.is_ok() {
+            for f in &harness_files {
+                let _ = std::fs::remove_file(f);
+            }
+        }
         if let Some(d) = &pcal_dir {
             if res.is_ok() {
                 let _ = std::fs::remove_dir_all(d);
@@ -520,6 +571,14 @@ impl Setup {
             Err(_) => panic!("TLC timed out after {:?} (spec {})", timeout(), self.spec),
         }
     }
+}
+
+/// `TLCGlobals.metaRoot` ("states") of the tests: a directory under the
+/// target directory.
+pub fn meta_root() -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("states");
+    let _ = std::fs::create_dir_all(&d);
+    d
 }
 
 /// `TTraceModelCheckerTestCase.GEN_SPEC_PATH`: where generated TE specs go.

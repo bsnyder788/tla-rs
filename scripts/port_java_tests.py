@@ -2076,7 +2076,7 @@ def mctc_setup(args):
 # Per-class conversion
 # ---------------------------------------------------------------------------
 
-HARMLESS_OVERRIDES = {"runWithDebugger", "doDump", "doDumpTrace", "getTESpecOutDir",
+HARMLESS_OVERRIDES = {"runWithDebugger", "getTESpecOutDir",
                       "getLivenessThreshold", "doCheckpoint", "getMetaDir"}
 
 # intermediate bases whose setUp/beforeSetUp is understood by this converter
@@ -2112,6 +2112,16 @@ COVERAGE_GAPS = {
     "Test52": "coverage: costs of lazy set values normalized in states (SetCupValue) not ported",
     "Test56": "coverage: ENABLED of an INSTANCE'd operator in an implied action is not counted",
     "Test63": "coverage: counts of INSTANCE'd operators with parameters differ from TLC",
+}
+
+# Test classes the converter cannot translate (file handling, a custom
+# resolver) whose ports are hand-written; their generated versions stay
+# ignored.
+HAND_PORTED_CLASSES = {
+    "DumpAsDotTest": "hand-ported in tests/dump_states.rs",
+    "Github1147Test": "hand-ported in tests/dump_states.rs",
+    "Github407Test": "hand-ported in tests/dump_states.rs",
+    "Github1476MissingCommunityModulesTest": "hand-ported in tests/counterexample.rs",
 }
 
 IGNORED_BASES = {
@@ -2177,6 +2187,9 @@ def convert_class(classes, cls):
         if base in names:
             class_reasons[:] = [why]
             notes.append("BASE_IGNORED")
+    if cls.name in HAND_PORTED_CLASSES:
+        class_reasons[:] = [HAND_PORTED_CLASSES[cls.name]]
+        notes.append("BASE_IGNORED")
     coverage_purpose = "AbstractCoverageTest" in names or cls.package.endswith(".coverage")
     builder = class_builder(chain, notes, class_reasons)
     for c in chain[:-1]:
@@ -2278,6 +2291,28 @@ def class_builder(chain, notes, class_reasons):
                     builder.append(("doCoverage", ""))
                 else:
                     class_reasons.append("overrides doCoverage() in %s" % c.name)
+                continue
+            if m.name == "doDump":
+                # ModelCheckerTestCase.doDump() (default true: -dump dot ${metadir}/...)
+                if any(x[0] == "doDump" for x in builder):
+                    continue
+                if re.match(r"^return (false|!\s*super\s*\.\s*doDump\s*\(\s*\))\s*;$", body.strip()):
+                    builder.append(("doDump", ".dump_dot(false)"))
+                elif re.match(r"^return true\s*;$", body.strip()):
+                    builder.append(("doDump", ""))
+                else:
+                    class_reasons.append("overrides doDump() in %s" % c.name)
+                continue
+            if m.name == "doDumpTrace":
+                # ModelCheckerTestCase.doDumpTrace() (default true: -dumpTrace json ...)
+                if any(x[0] == "doDumpTrace" for x in builder):
+                    continue
+                if re.match(r"^return false\s*;$", body.strip()):
+                    builder.append(("doDumpTrace", ".dump_trace(false)"))
+                elif re.match(r"^return true\s*;$", body.strip()):
+                    builder.append(("doDumpTrace", ""))
+                else:
+                    class_reasons.append("overrides doDumpTrace() in %s" % c.name)
                 continue
             if m.name in HARMLESS_OVERRIDES:
                 continue

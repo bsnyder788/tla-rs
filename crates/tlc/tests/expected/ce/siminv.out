@@ -1,0 +1,61 @@
+Computed 2 initial states...
+Finished computing initial states: 2 distinct state generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Init line 4, col 9 to line 4, col 33 of module C1>
+/\ x = 0
+/\ y = "a"
+State 2: <Flip line 6, col 9 to line 6, col 58 of module C1>
+/\ x = 0
+/\ y = "b"
+State 3: <Inc(1) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 1
+/\ y = "b"
+State 4: <Inc(1) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 2
+/\ y = "b"
+The number of states generated: 9
+Simulation using seed 1 and aril 0
+"CounterExample written: <DUMP>"
+[ state |->
+      { <<1, [x |-> 0, y |-> "a"]>>,
+        <<2, [x |-> 0, y |-> "b"]>>,
+        <<3, [x |-> 1, y |-> "b"]>>,
+        <<4, [x |-> 2, y |-> "b"]>> },
+  action |->
+      { << <<1, [x |-> 0, y |-> "a"]>>,
+           [ name |-> "Flip",
+             location |->
+                 [ beginLine |-> 6,
+                   beginColumn |-> 9,
+                   endLine |-> 6,
+                   endColumn |-> 58,
+                   module |-> "C1" ] ],
+           <<2, [x |-> 0, y |-> "b"]>> >>,
+        << <<2, [x |-> 0, y |-> "b"]>>,
+           [ name |-> "Inc",
+             location |->
+                 [ beginLine |-> 5,
+                   beginColumn |-> 11,
+                   endLine |-> 5,
+                   endColumn |-> 44,
+                   module |-> "C1" ],
+             context |-> [n |-> 1],
+             parameters |-> <<"n">> ],
+           <<3, [x |-> 1, y |-> "b"]>> >>,
+        << <<3, [x |-> 1, y |-> "b"]>>,
+           [ name |-> "Inc",
+             location |->
+                 [ beginLine |-> 5,
+                   beginColumn |-> 11,
+                   endLine |-> 5,
+                   endColumn |-> 44,
+                   module |-> "C1" ],
+             context |-> [n |-> 1],
+             parameters |-> <<"n">> ],
+           <<4, [x |-> 2, y |-> "b"]>> >> } ]
+<< [x |-> 0, y |-> "a"],
+   [x |-> 0, y |-> "b"],
+   [x |-> 1, y |-> "b"],
+   [x |-> 2, y |-> "b"] >>
+Progress: 9 states checked, 3 traces generated (trace length: mean=0, var(x)=0, sd=0)

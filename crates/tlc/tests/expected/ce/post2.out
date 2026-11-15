@@ -1,0 +1,14 @@
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = "a"
+State 2: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 2
+/\ y = "a"
+"CounterExample written: <DUMP>"
+Error: Postcondition Post2 at line 14, col 10 to line 14, col 34 of module C1 is false.
+4 states generated, 4 distinct states found, 2 states left on queue.
+The depth of the complete state graph search is 2.

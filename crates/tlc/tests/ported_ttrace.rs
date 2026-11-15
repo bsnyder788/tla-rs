@@ -346,12 +346,14 @@ fn bugzilla_bug279_test_t_trace_test() {
         Setup::new("InitStateBug")
             .path("Bug279")
             .check_deadlock()
+            .dump_dot(false)
             .name("bugzilla_bug279_test"),
         "BugzillaBug279Test",
         "Bug279",
         &[],
     )
     .check_deadlock()
+    .dump_dot(false)
     .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -635,6 +637,7 @@ fn github597_test_t_trace_test() {
             .args(&["-config", "dekker.tla"])
             .random_fp_and_seed()
             .coverage(false)
+            .dump_dot(false)
             .name("github597_test"),
         "Github597Test",
         "",
@@ -642,6 +645,7 @@ fn github597_test_t_trace_test() {
     )
     .random_fp_and_seed()
     .coverage(false)
+    .dump_dot(false)
     .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),

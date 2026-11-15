@@ -1,0 +1,63 @@
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at <TIME>.
+Progress(3) at <TIME>: 24 states generated, 10 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 10 total distinct states at (<TIME>)
+Error: Temporal property Live was violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+/\ xx = 0
+/\ yy = "a"
+/\ nxt = 1
+State 2: <Inc(1) line 5, col 11 to line 5, col 44 of module C1>
+/\ xx = 1
+/\ yy = "a"
+/\ nxt = 3
+State 3: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ xx = 3
+/\ yy = "a"
+/\ nxt = 3
+State 4: Stuttering
+"CounterExample written: <DUMP>"
+[ state |->
+      { <<1, [x |-> 0, y |-> "a"]>>,
+        <<2, [x |-> 1, y |-> "a"]>>,
+        <<3, [x |-> 3, y |-> "a"]>> },
+  action |->
+      { << <<1, [x |-> 0, y |-> "a"]>>,
+           [ name |-> "Inc",
+             location |->
+                 [ beginLine |-> 5,
+                   beginColumn |-> 11,
+                   endLine |-> 5,
+                   endColumn |-> 44,
+                   module |-> "C1" ],
+             context |-> [n |-> 1],
+             parameters |-> <<"n">> ],
+           <<2, [x |-> 1, y |-> "a"]>> >>,
+        << <<2, [x |-> 1, y |-> "a"]>>,
+           [ name |-> "Inc",
+             location |->
+                 [ beginLine |-> 5,
+                   beginColumn |-> 11,
+                   endLine |-> 5,
+                   endColumn |-> 44,
+                   module |-> "C1" ],
+             context |-> [n |-> 2],
+             parameters |-> <<"n">> ],
+           <<3, [x |-> 3, y |-> "a"]>> >>,
+        << <<3, [x |-> 3, y |-> "a"]>>,
+           [ name |-> "Inc",
+             location |->
+                 [ beginLine |-> 5,
+                   beginColumn |-> 11,
+                   endLine |-> 5,
+                   endColumn |-> 44,
+                   module |-> "C1" ],
+             context |-> [n |-> 2],
+             parameters |-> <<"n">> ],
+           <<3, [x |-> 3, y |-> "a"]>> >> } ]
+<<[x |-> 0, y |-> "a"], [x |-> 1, y |-> "a"], [x |-> 3, y |-> "a"]>>
+Finished checking temporal properties in 00s at <TIME>
+24 states generated, 10 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

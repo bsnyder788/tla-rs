@@ -45,8 +45,17 @@ pub struct Options {
     pub use_view: bool,
     /// `-inv expr` / `-invlevel n`: additional invariants.
     pub invs: Vec<String>,
-    /// `-postCondition Module!Op`.
-    pub post_conditions: Vec<(String, String)>,
+    /// `-postCondition Module!Op` and `-dumpTrace` (in command-line order).
+    pub post_conditions: Vec<ParamOp>,
+    /// `-dumpTrace` formats (flags), for the CommunityModules check.
+    pub dump_trace_formats: Vec<&'static DumpTraceFormat>,
+    /// `-loadTrace`: state constraints (`ParameterizedSpecObj.CONSTRAINTS`).
+    pub cli_constraints: Vec<ParamOp>,
+    /// `-loadTrace`: the VIEW (`ParameterizedSpecObj.VIEW`), used if the
+    /// configuration has none.
+    pub cli_view: Option<ParamOp>,
+    /// `-dump [dot[,options]] file` (`StateWriter` / `DotStateWriter`).
+    pub dump: Option<crate::dump::DumpArgs>,
     /// `-checkpoint n` (minutes).
     pub checkpoint: Option<i64>,
     /// `-metadir dir`.
@@ -56,6 +65,86 @@ pub struct Options {
     /// `-coverage n`: coverage report interval in minutes (-1: disabled).
     pub coverage: i64,
 }
+
+/// An operator of a module that TLC adds to the spec for a command-line
+/// option (`ParameterizedSpecObj.PostCondition`/`Constraint`/`View`), with
+/// the value of one of the module's constants.
+#[derive(Clone, Debug)]
+pub struct ParamOp {
+    pub module: String,
+    pub op: String,
+    pub constant: Option<(String, String)>,
+}
+
+/// `TLC.DumpTraceFormat`: flag, module, operator, file constant, and the
+/// first CommunityModules module the format's module needs.
+#[derive(Debug)]
+pub struct DumpTraceFormat {
+    pub flag: &'static str,
+    pub module: &'static str,
+    pub operator: &'static str,
+    pub constant: &'static str,
+    pub community_module: Option<&'static str>,
+}
+
+pub const DUMP_TRACE_FORMATS: &[DumpTraceFormat] = &[
+    DumpTraceFormat {
+        flag: "json",
+        module: "_JsonTrace",
+        operator: "_JsonTrace",
+        constant: "_JsonTraceFile",
+        community_module: None,
+    },
+    DumpTraceFormat {
+        flag: "tla",
+        module: "_TLAPlusCounterExample",
+        operator: "_TLAPlusCounterExample",
+        constant: "_TLAPlusCounterExampleFile",
+        community_module: Some("IOUtils"),
+    },
+    DumpTraceFormat {
+        flag: "tlc",
+        module: "_TLCTrace",
+        operator: "_TLCTrace",
+        constant: "_TLCTraceFile",
+        community_module: None,
+    },
+    DumpTraceFormat {
+        flag: "tlcplain",
+        module: "_TLCTracePlain",
+        operator: "_TLCTrace",
+        constant: "_TLCTraceFile",
+        community_module: Some("IOUtils"),
+    },
+    DumpTraceFormat {
+        flag: "tlcTESpec",
+        module: "_TLCTESpec",
+        operator: "_TLCTrace",
+        constant: "_TLCTraceFile",
+        community_module: Some("IOUtils"),
+    },
+    DumpTraceFormat {
+        flag: "tlcaction",
+        module: "_TLCActionTrace",
+        operator: "_TLCTrace",
+        constant: "_TLCTraceFile",
+        community_module: Some("IOUtils"),
+    },
+    DumpTraceFormat {
+        flag: "dot",
+        module: "_DotTrace",
+        operator: "_DotTrace",
+        constant: "_DotTraceFile",
+        community_module: Some("GraphViz"),
+    },
+    DumpTraceFormat {
+        flag: "cbor",
+        module: "_CBORTrace",
+        operator: "_CBORTrace",
+        constant: "_CBORTraceFile",
+        community_module: Some("CBOR"),
+    },
+];
 
 /// Simulation / DFID command-line parameters (see `TLC.handleParameters`).
 #[derive(Clone, Debug)]
@@ -109,6 +198,10 @@ impl Options {
             use_view: false,
             invs: vec![],
             post_conditions: vec![],
+            dump_trace_formats: vec![],
+            cli_constraints: vec![],
+            cli_view: None,
+            dump: None,
             checkpoint: None,
             metadir: None,
             te: crate::spec_te::TeArgs::default(),
@@ -265,8 +358,11 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                         mb
                     ));
                 }
-                opts.post_conditions
-                    .push((parts[0].to_string(), parts[1].to_string()));
+                opts.post_conditions.push(ParamOp {
+                    module: parts[0].to_string(),
+                    op: parts[1].to_string(),
+                    constant: None,
+                });
             }
             "-checkpoint" => {
                 let v = next(&mut i)?;
@@ -284,14 +380,91 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 opts.checkpoint = Some(n);
             }
             "-dump" => {
-                let n = next(&mut i)?;
-                if n.starts_with("dot") {
-                    next(&mut i)?;
+                let n = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or_else(|| "Error: A file name for dumping states required.".to_string())?;
+                i += 1;
+                if n.starts_with("class,") {
+                    return Err(format!(
+                        "Trying to instantiate a custom IStateWriter implementation {}.",
+                        n.trim_start_matches("class,")
+                    ));
+                }
+                if i + 1 < args.len() && n.starts_with("dot") {
+                    let file = next(&mut i)?;
+                    opts.dump = Some(crate::dump::DumpArgs::dot(&n, &file));
+                } else {
+                    opts.dump = Some(crate::dump::DumpArgs::plain(&n));
                 }
             }
-            "-dumpTrace" | "-dumptrace" | "-loadTrace" | "-loadtrace" => {
-                next(&mut i)?;
-                next(&mut i)?;
+            a if a.eq_ignore_ascii_case("-loadTrace") => {
+                if i + 2 >= args.len() {
+                    return Err(
+                        "Error: A format and a file name for loading traces required.".into(),
+                    );
+                }
+                let fmt = args[i + 1].clone();
+                let file = args[i + 2].clone();
+                i += 2;
+                let (m, c, inp, v) = if fmt.eq_ignore_ascii_case("tlc") {
+                    (
+                        "_TLCTrace",
+                        "_TLCTraceConstraint",
+                        "_TLCTraceInputFile",
+                        "_TLCTraceView",
+                    )
+                } else if fmt.eq_ignore_ascii_case("json") {
+                    (
+                        "_JsonTrace",
+                        "_JsonTraceConstraint",
+                        "_JsonTraceInputFile",
+                        "_JsonTraceView",
+                    )
+                } else {
+                    return Err(format!(
+                        "Error: Unknown format {} given to -loadTrace.",
+                        fmt
+                    ));
+                };
+                opts.cli_constraints.push(ParamOp {
+                    module: m.into(),
+                    op: c.into(),
+                    constant: Some((inp.into(), file)),
+                });
+                // params.putIfAbsent(VIEW, ...)
+                if opts.cli_view.is_none() {
+                    opts.cli_view = Some(ParamOp {
+                        module: m.into(),
+                        op: v.into(),
+                        constant: None,
+                    });
+                }
+            }
+            a if a.eq_ignore_ascii_case("-dumpTrace") => {
+                if i + 2 >= args.len() {
+                    return Err(
+                        "Error: A format and a file name for dumping traces required.".into(),
+                    );
+                }
+                let fmt = args[i + 1].clone();
+                let file = args[i + 2].clone();
+                i += 2;
+                let Some(f) = DUMP_TRACE_FORMATS
+                    .iter()
+                    .find(|f| f.flag.eq_ignore_ascii_case(&fmt))
+                else {
+                    return Err(format!(
+                        "Error: Unknown format {} given to -dumpTrace.",
+                        fmt
+                    ));
+                };
+                opts.dump_trace_formats.push(f);
+                opts.post_conditions.push(ParamOp {
+                    module: f.module.into(),
+                    op: f.operator.into(),
+                    constant: Some((f.constant.into(), file)),
+                });
             }
             "-seed" => {
                 let v = next(&mut i)?;
@@ -483,6 +656,8 @@ pub struct ExtraNames {
     pub view: Option<IrRef>,
     pub symmetry: Option<(String, IrRef)>,
     pub post_conditions: Vec<(String, IrRef)>,
+    /// `-postCondition` / `-dumpTrace` operators.
+    pub cli_post_conditions: Vec<(String, IrRef)>,
     pub possible: Vec<(String, IrRef)>,
     /// A `-inv` expression that failed to parse.
     pub inv_error: Option<String>,
@@ -553,11 +728,35 @@ fn pre_intern_model_values(opts: &Options) {
     }
 }
 
+/// The modules `ParameterizedSpecObj` adds to the spec for `-postCondition`,
+/// `-dumpTrace` and `-loadTrace` (in Java's order: postconditions,
+/// constraints, view).
+fn injected_modules(opts: &Options) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let all = opts
+        .post_conditions
+        .iter()
+        .chain(opts.cli_constraints.iter())
+        .chain(opts.cli_view.iter());
+    for p in all {
+        if !out.contains(&p.module) {
+            out.push(p.module.clone());
+        }
+    }
+    out
+}
+
+/// Parse the spec and the modules it needs (SANY's `SpecObj`).
+pub fn load_spec(opts: &Options) -> Result<tla_front::ModuleSet, tla_front::FrontError> {
+    tla_front::load_with_extra(&opts.spec, &opts.extra_paths, &injected_modules(opts))
+}
+
 pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     let general = |m: String| (ec::GENERAL, vec![m]);
     let spec_path = &opts.spec;
     let cfg_path = cfg_path(opts);
-    let ms = tla_front::load(spec_path, &opts.extra_paths).map_err(|e| general(e.to_string()))?;
+    let _ = spec_path;
+    let ms = load_spec(opts).map_err(|e| general(e.to_string()))?;
     let cfg =
         config::parse_file(&cfg_path.to_string_lossy()).map_err(|e| (e.code, e.params.clone()))?;
 
@@ -604,6 +803,37 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     for (m, list) in &cfg.mod_overrides {
         for (l, r) in list {
             ov.mod_subst.insert((m.clone(), l.clone()), r.clone());
+        }
+    }
+    // ParameterizedSpecObj.processConstantsForModule: the file constants of
+    // the -dumpTrace/-loadTrace modules. Their other constants have no value
+    // (Java fails only if one is evaluated): a placeholder model value.
+    let params: Vec<&ParamOp> = opts
+        .post_conditions
+        .iter()
+        .chain(opts.cli_constraints.iter())
+        .chain(opts.cli_view.iter())
+        .collect();
+    for p in &params {
+        if let Some((c, v)) = &p.constant {
+            ov.mod_values
+                .insert((p.module.clone(), c.clone()), Value::str(v));
+        }
+    }
+    for m in &ms.injected {
+        if *m == ms.root || !m.starts_with('_') {
+            continue;
+        }
+        if let Some(md) = ms.get(m) {
+            for u in &md.units {
+                if let tla_front::ast::Unit::Constants(cs) = u {
+                    for c in cs {
+                        ov.mod_values
+                            .entry((m.clone(), c.name.clone()))
+                            .or_insert_with(|| Value::model(&c.name));
+                    }
+                }
+            }
         }
     }
     // SANY semantic errors in any definition (referenced or not).
@@ -697,10 +927,20 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
                 .post_conditions
                 .push((n.clone(), def(&mut comp, "post condition", n)?));
         }
-        for (_m, op) in &opts.post_conditions {
-            extra
-                .post_conditions
-                .push((op.clone(), def(&mut comp, "post condition", op)?));
+        // ParameterizedSpecObj.getPostConditionSpecs: the operator of its module.
+        for p in &opts.post_conditions {
+            let ir = comp
+                .module_op(&p.module, &p.op)
+                .map_err(|e| general(e.msg.to_string()))?;
+            extra.cli_post_conditions.push((p.op.clone(), ir));
+        }
+        if cfg.get_view().is_empty() {
+            if let Some(p) = &opts.cli_view {
+                let ir = comp
+                    .module_op(&p.module, &p.op)
+                    .map_err(|e| general(e.msg.to_string()))?;
+                extra.view = Some(ir);
+            }
         }
         for n in cfg.get_possible() {
             extra
@@ -765,11 +1005,28 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     for c in cfg.get_constraints() {
         constraints.push(name_expr(&mut comp, c)?);
     }
+    // SpecProcessor.processModelConstraints: then the command line's.
+    for p in &opts.cli_constraints {
+        constraints.push(
+            comp.module_op(&p.module, &p.op)
+                .map_err(|e| general(e.msg.to_string()))?,
+        );
+    }
     let mut action_constraints = vec![];
     for c in cfg.get_action_constraints() {
         action_constraints.push(name_expr(&mut comp, c)?);
     }
     let spec = comp.finish().map_err(sany_error)?;
+    // A command-line constraint is its definition's body (SpecProcessor
+    // evaluates `def.getBody()`), so call stacks start there.
+    let n_cfg = cfg.get_constraints().len();
+    for c in constraints.iter_mut().skip(n_cfg) {
+        if let IrKind::Call(id, a) = &c.kind {
+            if let (true, Some(b)) = (a.is_empty(), &spec.ops[*id].body) {
+                *c = b.clone();
+            }
+        }
+    }
     let mut var_locs = std::collections::HashMap::new();
     for mname in &ms.order {
         if let Some(m) = ms.modules.get(mname) {
@@ -881,6 +1138,12 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
     let mut actions = vec![];
     if let Some((n, env)) = &p.next {
         split_actions(&spec, n, env, None, &mut actions);
+        if p.next_in_subst {
+            // Tool.getActions on the SubstInNode: an unnamed action.
+            for a in actions.iter_mut().filter(|a| a.loc.is_some()) {
+                a.name = None;
+            }
+        }
     }
     let triple = |v: &[TemporalPred]| -> Vec<(String, IrRef, Env)> {
         v.iter()
@@ -1214,7 +1477,7 @@ fn var_decls(
     opts: &Options,
 ) -> std::collections::HashMap<String, (tla_front::ast::Span, u32)> {
     let mut out = Default::default();
-    if let Ok(ms) = tla_front::load(&opts.spec, &opts.extra_paths) {
+    if let Ok(ms) = load_spec(opts) {
         for (i, n) in spec.module_names.iter().enumerate() {
             if let Some(md) = ms.get(n) {
                 collect_var_decls(md, i as u32, &mut out);
@@ -1234,7 +1497,7 @@ fn create_cost_model(built: &Built, opts: &Options) {
     let mut display_names = spec.module_names.clone();
     let mut var_decls: std::collections::HashMap<String, (tla_front::ast::Span, u32)> =
         Default::default();
-    if let Ok(ms) = tla_front::load(&opts.spec, &opts.extra_paths) {
+    if let Ok(ms) = load_spec(opts) {
         for (i, n) in spec.module_names.iter().enumerate() {
             if let Some(md) = ms.get(n) {
                 sources[i] = std::fs::read_to_string(&*md.file).ok();
@@ -1323,8 +1586,13 @@ fn create_cost_model(built: &Built, opts: &Options) {
 }
 
 /// The `TLCGet("spec")` record (TLCGetSet.TLCGetStringValue).
-fn spec_info_value(built: &Built, opts: &Options) -> Value {
-    let m = &built.model;
+fn spec_info_value(
+    model: &crate::checker::Model,
+    temporals: &[TemporalPred],
+    implied_temporals: &[TemporalPred],
+    opts: &Options,
+) -> Value {
+    let m = model;
     let spec = &m.spec;
     let decls = var_decls(spec, opts);
     let set = |v: Vec<Value>| Value::set_from(v).unwrap_or_else(|_| Value::empty_set());
@@ -1340,6 +1608,11 @@ fn spec_info_value(built: &Built, opts: &Options) -> Value {
     // definition (`RecordValue(OpDefNode)`), others an unnamed action.
     let constraint = |c: &IrRef| -> Value {
         match &c.kind {
+            // With coverage, CostModelCreator replaced the OpDefNode by an
+            // Action (RecordValue(Action): the body's location).
+            IrKind::Call(id, a) if a.is_empty() && crate::coverage::on() => {
+                action_record(spec, Some(&spec.ops[*id].name), &body(c))
+            }
             IrKind::Call(id, a) if a.is_empty() => {
                 let op = &spec.ops[*id];
                 Value::record(vec![
@@ -1429,7 +1702,7 @@ fn spec_info_value(built: &Built, opts: &Options) -> Value {
                 })
                 .collect()),
         ),
-        (k("temporals"), temporal(&built.temporals, false)),
+        (k("temporals"), temporal(temporals, false)),
         (
             k("invariants"),
             named(&m.invariants, covm(&|m| m.invariants.clone())),
@@ -1438,10 +1711,7 @@ fn spec_info_value(built: &Built, opts: &Options) -> Value {
             k("impliedinits"),
             named(&m.implied_inits, covm(&|m| m.implied_inits.clone())),
         ),
-        (
-            k("impliedtemporals"),
-            temporal(&built.implied_temporals, true),
-        ),
+        (k("impliedtemporals"), temporal(implied_temporals, true)),
         (
             k("variables"),
             set(spec
@@ -1501,6 +1771,14 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
             location: def_body_location(spec, ir),
         });
     }
+    for (n, ir) in &ex.cli_post_conditions {
+        f.cli_post_conditions.push(crate::checker::PostCond {
+            name: n.clone(),
+            ir: ir.clone(),
+            location: def_body_location(spec, ir),
+        });
+    }
+    f.init_action = Some(init_action_record(&built.model));
     let mut lv = liveness::level::Leveler::new(spec);
     for (n, ir) in &ex.possible {
         let level = lv.level(ir, &Env::empty());
@@ -1525,7 +1803,28 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
     *crate::eval::runtime()
         .spec_info
         .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(built, opts));
+        .unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(
+        &built.model,
+        &built.temporals,
+        &built.implied_temporals,
+        opts,
+    ));
+    // With coverage, the counts of TLCGet("spec") are those at the time of
+    // the call (TLCGetSet builds the record on each call).
+    *crate::eval::runtime()
+        .spec_info_fn
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = if crate::coverage::on() {
+        let (m, t, it, o) = (
+            built.model.clone(),
+            built.temporals.clone(),
+            built.implied_temporals.clone(),
+            opts.clone(),
+        );
+        Some(Arc::new(move || spec_info_value(&m, &t, &it, &o)))
+    } else {
+        None
+    };
     *crate::checker::CURRENT_SPEC
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Some(spec.clone());
@@ -1625,6 +1924,7 @@ pub fn run(opts: &Options) -> i32 {
         start_secs,
     );
     let code = run_tlc(opts);
+    crate::dump::close();
     crate::spec_te::finish();
     code
 }
@@ -1673,6 +1973,39 @@ fn run_tlc(opts: &Options) -> i32 {
     crate::modules::EXIT_REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
     let start = std::time::Instant::now();
     mp::print_message(ec::TLC_VERSION, &[VERSION.to_string()]);
+    // TLC.handleParameters: the state writer of -dump.
+    if let Some(d) = &opts.dump {
+        let mut d = d.clone();
+        if let Some(rest) = d.file.strip_prefix("${metadir}") {
+            let md = opts.metadir.clone().unwrap_or_else(|| "states".into());
+            d.file = format!("{}{}", md, rest);
+        }
+        if let Err(m) = crate::dump::open(&d) {
+            mp::println(&m);
+            return ec::exit_status::ERROR;
+        }
+    }
+    // TLC.checkDumpTraceModules: before the startup banner.
+    for f in &opts.dump_trace_formats {
+        let Some(cm) = f.community_module else {
+            continue;
+        };
+        let file = format!("{}.tla", cm);
+        let mut dirs = vec![spec_dir(&opts.spec)];
+        dirs.extend(opts.extra_paths.iter().cloned());
+        dirs.extend(tla_front::library_paths());
+        if !dirs.iter().any(|d| d.join(&file).is_file()) {
+            mp::print_error(
+                ec::TLC_PARSING_FAILED2,
+                &[format!(
+                    "\n-dumpTrace {} requires the CommunityModules (https://github.com/tlaplus/CommunityModules) on the classpath, but TLC cannot find its module {}.",
+                    f.flag, cm
+                )],
+            );
+            finish(start);
+            return ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED2);
+        }
+    }
     match opts.mode {
         RunMode::Simulate => crate::simulate::print_banner(seed, opts.workers),
         RunMode::Dfid => crate::dfid::print_banner(seed, opts.workers, opts.fp_index),
@@ -1695,7 +2028,7 @@ fn run_tlc(opts: &Options) -> i32 {
             finish(start);
             ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED)
         };
-        match tla_front::load(&opts.spec, &opts.extra_paths) {
+        match load_spec(opts) {
             Err(e) => {
                 let spec = opts.spec.display().to_string();
                 let root = spec.strip_suffix(".tla").unwrap_or(&spec).to_string();
@@ -1739,7 +2072,7 @@ fn run_tlc(opts: &Options) -> i32 {
             // SANY/TLC do ("Semantic errors: ... Parsing or semantic analysis
             // failed."). The semantic pass is only consulted on failure since it
             // is not yet complete enough to gate every run.
-            if let Ok(ms) = tla_front::load(&opts.spec, &opts.extra_paths) {
+            if let Ok(ms) = load_spec(opts) {
                 let errs = tla_front::semantic::analyze(&ms);
                 if errs.is_failure() {
                     mp::println(&format!("Semantic errors:\n\n{}", errs));
@@ -1852,4 +2185,10 @@ pub fn format_duration(ms: i64) -> String {
 
 pub fn spec_dir(p: &Path) -> PathBuf {
     p.parent().map(|x| x.to_path_buf()).unwrap_or_default()
+}
+
+/// `RecordValue(Action)` of the initial predicate.
+fn init_action_record(m: &crate::checker::Model) -> Value {
+    let (name, _, ir) = crate::simulate::init_action_info(&m.spec, &m.init);
+    crate::simulate::action_record(&m.spec, name.as_deref(), Some(&ir))
 }

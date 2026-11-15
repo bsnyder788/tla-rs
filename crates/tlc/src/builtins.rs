@@ -110,6 +110,27 @@ pub enum Bi {
     // Graphs (CommunityModules: tlc2.overrides.Graphs)
     AreConnectedIn,
     IsStronglyConnected,
+    // Added for -dumpTrace/-loadTrace and TLCExt!CounterExample (kept at the
+    // end: the discriminants of the operators above stay unchanged).
+    /// TLCExt!CounterExample (@Evaluation, minLevel = 1): the counterexample
+    /// bound while a POSTCONDITION is checked (`ce.rs`).
+    CounterExample,
+    /// TLCExt!ToTrace (`TLCExt.lassoOrdinal`).
+    ToTrace,
+    /// `_TLCTrace!_TLCTraceSerialize` / `_TLCTraceDeserialize`
+    /// (`tlc2.module._TLCTrace#ioSerialize`, `#ioDeserialize`).
+    TLCTraceSerialize,
+    TLCTraceDeserialize,
+    /// `_TLCTrace!_TLCState` / `_JsonTrace!_TLCState` (@Evaluation, minLevel
+    /// = 1): the current state as a record.
+    TLCTraceState,
+    /// IOUtils!Serialize (CommunityModules `tlc2.overrides.IOUtils#textSerialize`;
+    /// only the "TXT" format).
+    IOSerialize,
+    /// SequencesExt!ReplaceFirstSubSeq (CommunityModules override).
+    ReplaceFirstSubSeq,
+    /// FiniteSetsExt!FoldSet (`foldSet`: the set's elements in TLC order).
+    FoldSet,
 }
 
 impl Bi {
@@ -118,16 +139,36 @@ impl Bi {
         use Bi::*;
         match self {
             Boolean | StringSet | Nat | Int | Real | Infinity | JavaTime | Any | EmptyBag
-            | Trace => 0,
+            | Trace | CounterExample => 0,
             Subset | Union | Domain | Neg | Seq | Len | Head | Tail | IsFiniteSet | Cardinality
             | PrintT | TLCGet | Permutations | RandomElement | ToString | TLCEval | TLCEvalCtx
             | TLCModelValue | TLCNoOp | TLCFP | BagToSet | SetToBag | SubBag | BagCardinality
             | IsABag | BagUnion | RandomSubsetSet | TLCDefer | PickSuccessor
             | TLCEvalDefinition | ToJson | ToJsonArray | ToJsonObject | JsonDeserialize
-            | NdJsonDeserialize | Warshall | IsStronglyConnected => 1,
-            SubSeq | RandomSetOfSubsets | AreConnectedIn => 3,
+            | NdJsonDeserialize | Warshall | IsStronglyConnected | ToTrace
+            | TLCTraceDeserialize | TLCTraceState | IOSerialize | ReplaceFirstSubSeq => 1,
+            SubSeq | RandomSetOfSubsets | AreConnectedIn | FoldSet => 3,
             _ => 2,
         }
+    }
+
+    /// Builtins whose arguments are evaluated lazily (or not at all) by
+    /// `eval::eval_builtin_ir` (one bit test for all other operators).
+    #[inline]
+    pub fn lazy_args(self) -> bool {
+        use Bi::*;
+        matches!(
+            self,
+            Assert
+                | AssertError
+                | TLCDefer
+                | PickSuccessor
+                | TLCEvalDefinition
+                | TLCCache
+                | TLCEval
+                | IOSerialize
+                | ReplaceFirstSubSeq
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -193,6 +234,13 @@ impl Bi {
             TLCDefer => "TLCDefer",
             PickSuccessor => "PickSuccessor",
             TLCEvalDefinition => "TLCEvalDefinition",
+            CounterExample => "CounterExample",
+            ToTrace => "ToTrace",
+            TLCTraceSerialize => "_TLCTraceSerialize",
+            TLCTraceDeserialize => "_TLCTraceDeserialize",
+            TLCTraceState => "_TLCState",
+            IOSerialize => "Serialize",
+            ReplaceFirstSubSeq => "ReplaceFirstSubSeq",
             ToJson => "ToJson",
             ToJsonArray => "ToJsonArray",
             ToJsonObject => "ToJsonObject",
@@ -219,6 +267,7 @@ impl Bi {
             RandomSetOfSubsets => "RandomSetOfSubsets",
             RandomSubsetSet => "RandomSubsetSet",
             KSubset => "kSubset",
+            FoldSet => "FoldSet",
             AreConnectedIn => "areConnectedIn",
             IsStronglyConnected => "isStronglyConnected",
         }
@@ -231,6 +280,18 @@ impl Bi {
 /// called `TransitiveClosure`).
 pub fn has_community_overrides(module: &str) -> bool {
     module == "FiniteSetsExt" || module == "TransitiveClosure" || module == "Graphs"
+}
+
+/// CommunityModules overrides that return `null` when they do not apply
+/// (TLC then evaluates the TLA+ definition): `IOUtils!Serialize` (format
+/// "TXT" only, `textSerialize`) and `SequencesExt!ReplaceFirstSubSeq`
+/// (strings only). They take the call of the definition as their argument.
+pub fn fallback_override_for(module: &str, name: &str) -> Option<Bi> {
+    match (module, name) {
+        ("IOUtils", "Serialize") => Some(Bi::IOSerialize),
+        ("SequencesExt", "ReplaceFirstSubSeq") => Some(Bi::ReplaceFirstSubSeq),
+        _ => None,
+    }
 }
 
 /// TLC overrides for definitions in standard modules (`tlc2.module.*`,
@@ -290,6 +351,11 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         ("TLCExt", "TLCDefer") => TLCDefer,
         ("TLCExt", "PickSuccessor") => PickSuccessor,
         ("TLCExt", "TLCEvalDefinition") => TLCEvalDefinition,
+        ("TLCExt", "CounterExample") => CounterExample,
+        ("TLCExt", "ToTrace") => ToTrace,
+        ("_TLCTrace", "_TLCTraceSerialize") => TLCTraceSerialize,
+        ("_TLCTrace", "_TLCTraceDeserialize") => TLCTraceDeserialize,
+        ("_TLCTrace", "_TLCState") | ("_JsonTrace", "_TLCState") => TLCTraceState,
         ("Json", "ToJson") => ToJson,
         ("Json", "ToJsonArray") => ToJsonArray,
         ("Json", "ToJsonObject") => ToJsonObject,
@@ -316,6 +382,7 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         ("Randomization", "RandomSetOfSubsets") => RandomSetOfSubsets,
         ("Randomization", "RandomSubsetSet") => RandomSubsetSet,
         ("FiniteSetsExt", "kSubset") => KSubset,
+        ("FiniteSetsExt", "FoldSet") => FoldSet,
         // Graphs!SimplePath is overridden too; its TLA+ definition gives the
         // same set.
         ("Graphs", "AreConnectedIn") => AreConnectedIn,

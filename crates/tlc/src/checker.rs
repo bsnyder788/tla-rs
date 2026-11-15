@@ -312,6 +312,10 @@ pub struct Features {
     /// Symmetry permutations: each maps model values to values.
     pub perms: Vec<Vec<(Value, Value)>>,
     pub post_conditions: Vec<PostCond>,
+    /// Postconditions given on the command line (`-postCondition`,
+    /// `-dumpTrace`; Java: `ParameterizedSpecObj.getPostConditionSpecs`),
+    /// checked before `_POSSIBLE` and the configuration's POSTCONDITIONs.
+    pub cli_post_conditions: Vec<PostCond>,
     pub possible: Vec<Possible>,
     /// `-continue` (`TLCGlobals.continuation`).
     pub cont: bool,
@@ -320,6 +324,9 @@ pub struct Features {
     pub debugger: bool,
     /// Label of initial states under `-debugger`.
     pub init_label: Option<String>,
+    /// `RecordValue(Action)` of the initial predicate (the action of initial
+    /// states under `-debugger`).
+    pub init_action: Option<Value>,
     /// `-view`: states are printed through the VIEW.
     pub use_view: bool,
     /// `-checkpoint n` with n > 0 (`TLCGlobals.chkptExplicitlyEnabled`).
@@ -464,7 +471,11 @@ fn possible_counts_value() -> Value {
 /// Returns the error code if one fails.
 pub fn check_post_conditions(spec: &Arc<Spec>) -> Option<i32> {
     let f = features();
-    // Java checks the _POSSIBLE predicates before the user's POSTCONDITIONs.
+    // SpecProcessor.getPostConditionSpecs: the command line's postconditions,
+    // then the _POSSIBLE predicates, then the configuration's POSTCONDITIONs.
+    if let Some(code) = check_post_condition_list(spec, &f.cli_post_conditions) {
+        return Some(code);
+    }
     for p in &f.possible {
         // _CheckName(name): (name \notin DOMAIN counts \/ counts[name] = 0) => (PrintT(counts) /\ FALSE)
         let counts = possible_counts();
@@ -486,7 +497,11 @@ pub fn check_post_conditions(spec: &Arc<Spec>) -> Option<i32> {
             ));
         }
     }
-    for pc in &f.post_conditions {
+    check_post_condition_list(spec, &f.post_conditions)
+}
+
+fn check_post_condition_list(spec: &Arc<Spec>, pcs: &[PostCond]) -> Option<i32> {
+    for pc in pcs {
         let ctx = Ctx::new(spec, StateView::None, StateView::None);
         match eval_bool(&ctx, &pc.ir, &Env::empty()) {
             Ok(true) => {}
@@ -548,7 +563,7 @@ fn reconstruct_path0(
         crate::modules::reset_random();
         crate::modules::set_current_state_fp(None);
         runtime().level.store(0, Relaxed);
-        init_states(spec, init, &mut sink)?;
+        recon_init_states(spec, init, &mut sink)?;
         runtime().level.store(1, Relaxed);
         for s in cands {
             if state_fingerprint(spec, fp64, &s)? == fps[0] {
@@ -564,7 +579,7 @@ fn reconstruct_path0(
     for &target in &fps[1..] {
         let prev = out.last().unwrap().0.clone();
         let mut found = None;
-        for a in actions {
+        for (ai, a) in actions.iter().enumerate() {
             let mut cands = vec![];
             let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
                 if let Some(s) = complete(st) {
@@ -575,7 +590,7 @@ fn reconstruct_path0(
             let level = out.len() as i64;
             runtime().level.store(level, Relaxed);
             crate::modules::set_current_state_fp(Some(state_fingerprint(spec, fp64, &prev)?));
-            next_states(spec, &a.ir, &a.env, &prev, &mut sink)?;
+            recon_next_states(spec, actions, ai, &prev, &mut sink)?;
             runtime().level.store(level + 1, Relaxed);
             for s in cands {
                 if state_fingerprint(spec, fp64, &s)? == target {
@@ -594,6 +609,52 @@ fn reconstruct_path0(
         );
     }
     Ok(out)
+}
+
+/// `Tool.getInitStates` while a trace is reconstructed (`Tool.getState(fp)`):
+/// with coverage, counted like during the search.
+pub(crate) fn recon_init_states(
+    spec: &Arc<Spec>,
+    init: &IrRef,
+    sink: &mut dyn FnMut(&[Option<Value>]) -> VResult<bool>,
+) -> VResult<()> {
+    if crate::coverage::on() {
+        let preds = cov_init_preds(init);
+        return crate::enumerate::init_states_cov(spec, &preds, sink);
+    }
+    init_states(spec, init, sink)
+}
+
+/// `Tool.getNextStates(action, s)` while a trace is reconstructed: with
+/// coverage, the action's cost model counts the generated states
+/// (`action.cm.incInvocations(nss.size())`). `ai` indexes the model's actions.
+pub(crate) fn recon_next_states(
+    spec: &Arc<Spec>,
+    actions: &[Action],
+    ai: usize,
+    prev: &[Value],
+    sink: &mut dyn FnMut(&[Option<Value>]) -> VResult<bool>,
+) -> VResult<()> {
+    let a = &actions[ai];
+    if !crate::coverage::on() {
+        return next_states(spec, &a.ir, &a.env, prev, sink);
+    }
+    let root = crate::coverage::with_model(|m| m.actions.get(ai).copied())
+        .flatten()
+        .unwrap_or(crate::coverage::NONE);
+    let mut n = 0u64;
+    let mut counting = |st: &[Option<Value>]| -> VResult<bool> {
+        if st.iter().all(|v| v.is_some()) {
+            n += 1;
+        }
+        sink(st)
+    };
+    crate::coverage::clear_values();
+    let r = crate::coverage::with_cur(root, || {
+        next_states(spec, &a.ir, &a.env, prev, &mut counting)
+    });
+    crate::coverage::inc_by(root, n);
+    r
 }
 
 /// What `TLCExt!Trace` needs to rebuild the behavior up to the current state.
@@ -942,17 +1003,44 @@ pub fn eval_pred(
     }
 }
 
-/// True if the spec uses `TLCExt!CounterExample`, which the port cannot
-/// evaluate; postconditions are then not checked on violation paths.
-fn uses_counter_example(spec: &Spec) -> bool {
-    spec.ops.iter().any(|o| o.name == "CounterExample")
+/// `Tool.checkPostConditionWithCounterExample`: the postconditions with
+/// `TLCExt!CounterExample` bound to `ce`.
+pub fn check_post_conditions_ce(spec: &Arc<Spec>, ce: Value) -> Option<i32> {
+    crate::ce::with_counter_example(ce, || check_post_conditions(spec))
 }
 
-/// `checkPostConditionWithCounterExample` on a violation path (result ignored).
-pub fn post_conditions_on_error(spec: &Arc<Spec>) {
-    if !features().post_conditions.is_empty() && !uses_counter_example(spec) {
-        let _ = check_post_conditions(spec);
-    }
+/// Are there postconditions (`Tool.getPostConditionSpecs()` non-empty)? If
+/// not, the counterexample of a violation is not built.
+pub fn has_post_conditions() -> bool {
+    let f = features();
+    !f.post_conditions.is_empty() || !f.cli_post_conditions.is_empty() || !f.possible.is_empty()
+}
+
+/// The states of a counterexample with their ALIAS (`Tool.evalAlias` on each
+/// step, the last state on itself) as `CounterExample` trace steps.
+pub fn ce_steps(
+    spec: &Arc<Spec>,
+    actions: &[Action],
+    states: &[(Arc<Vec<Value>>, String)],
+) -> Vec<crate::ce::Step> {
+    let n = states.len();
+    (0..n)
+        .map(|k| {
+            let cur = &states[k].0;
+            let succ = if k + 1 < n { &states[k + 1].0 } else { cur };
+            let prefix: Vec<Arc<Vec<Value>>> = states[..=k].iter().map(|x| x.0.clone()).collect();
+            let shown = eval_alias_trace(spec, cur, succ, k + 1, &prefix);
+            crate::ce::Step {
+                num: k + 1,
+                state: crate::ce::shown_record(spec, &shown),
+                action: if k == 0 {
+                    crate::ce::unknown_action()
+                } else {
+                    crate::ce::label_action(spec, actions, &states[k].1)
+                },
+            }
+        })
+        .collect()
 }
 
 /// `Value.permute(IMVPerm)`.
@@ -1102,7 +1190,18 @@ const ALIAS_EVAL_ERROR: &str = "_ALIASEvalError";
 
 /// `Tool.evalAlias(current, successor)`. `level` is `TLCGet("level")` of `cur`.
 pub fn eval_alias(spec: &Arc<Spec>, cur: &Arc<Vec<Value>>, succ: &[Value], level: usize) -> Shown {
-    eval_alias_inner(spec, cur, succ, level, None)
+    eval_alias_inner(spec, cur, Some(succ), level, None)
+}
+
+/// `TLCState.toString()` of `TLCState.evalStateLevelAlias()`: the state
+/// through the ALIAS evaluated without a successor (`TLCState.Empty`).
+pub fn state_level_alias_string(spec: &Arc<Spec>, s: &[Value], level: usize) -> String {
+    if features().alias.is_none() {
+        return state_to_string(spec, s);
+    }
+    let cur = Arc::new(s.to_vec());
+    let shown = eval_alias_inner(spec, &cur, None, level, None);
+    shown_to_string(spec, &shown, None)
 }
 
 /// `evalAlias` with `TLCExt!Trace` bound to the given behavior prefix.
@@ -1113,13 +1212,13 @@ pub fn eval_alias_trace(
     level: usize,
     trace: &[Arc<Vec<Value>>],
 ) -> Shown {
-    eval_alias_inner(spec, cur, succ, level, Some(trace))
+    eval_alias_inner(spec, cur, Some(succ), level, Some(trace))
 }
 
 fn eval_alias_inner(
     spec: &Arc<Spec>,
     cur: &Arc<Vec<Value>>,
-    succ: &[Value],
+    succ: Option<&[Value]>,
     level: usize,
     trace: Option<&[Arc<Vec<Value>>]>,
 ) -> Shown {
@@ -1131,7 +1230,11 @@ fn eval_alias_inner(
     use std::sync::atomic::Ordering::Relaxed;
     let saved = runtime().level.load(Relaxed);
     runtime().level.store(level as i64, Relaxed);
-    let ctx = Ctx::new(spec, StateView::Full(cur), StateView::Full(succ));
+    let ctx = Ctx::new(
+        spec,
+        StateView::Full(cur),
+        succ.map(StateView::Full).unwrap_or(StateView::None),
+    );
     TRACE_OVERRIDE.with(|t| *t.borrow_mut() = trace.map(|t| t.to_vec()));
     let r = eval(&ctx, &alias, &Env::empty()).and_then(|v| match v {
         // Force lazily evaluated fields while TLCGet("level") is set.
@@ -1691,6 +1794,11 @@ pub struct Checker {
     pick: Arc<PickSet>,
     /// `m.actions`, shared with the states being explored.
     bfs_actions: Arc<Vec<Action>>,
+    /// The initial state that violated an invariant or property
+    /// (`DoInitFunctor.errState`).
+    init_err: Option<Arc<Vec<Value>>>,
+    /// `-dump`: the states are written (`allStateWriter`).
+    dump: bool,
 }
 
 /// `TLCGlobals.progressInterval` (ms).
@@ -1755,6 +1863,8 @@ impl Checker {
             par: None,
             pick: Arc::default(),
             bfs_actions: Arc::default(),
+            init_err: None,
+            dump: crate::dump::on(),
         }
     }
 
@@ -2250,7 +2360,25 @@ impl Checker {
         if let Some(o) = violation {
             // "exiting, because init failed": no statistics.
             self.skip_summary = true;
-            post_conditions_on_error(&spec);
+            // ModelChecker.modelCheckImpl: checkPostConditionWithCounterExample(
+            // new CounterExample(errState)) or checkPostCondition().
+            match self.init_err.take() {
+                Some(s) => {
+                    let ce = crate::ce::build(
+                        &[crate::ce::Step {
+                            num: 1,
+                            state: crate::ce::state_record(&spec, &s),
+                            action: crate::ce::unknown_action(),
+                        }],
+                        None,
+                        true,
+                    );
+                    let _ = check_post_conditions_ce(&spec, ce);
+                }
+                None => {
+                    let _ = check_post_conditions(&spec);
+                }
+            }
             return Ok(o);
         }
         if let Some((e, err_state)) = failure {
@@ -2754,13 +2882,16 @@ impl Checker {
             }
             mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
             self.print_trace(cur_idx, None)?;
-            post_conditions_on_error(spec);
+            self.do_post_condition(cur_idx, None, true);
             return Ok(Some(Outcome::Error(ec::TLC_DEADLOCK_REACHED)));
         }
         // Finally, add the state to the behavior graph (Worker.doNextCheckLiveness).
         if let Some(mut ls) = live_set {
             let cur_fp = self.trace_rec(cur_idx).fp;
             ls.put(cur_fp, cur.clone());
+            if self.dump {
+                crate::dump::write_stuttering(spec, &cur, cur_fp, level);
+            }
             let items = ls.items();
             let r = self
                 .with_live(|l| l.add_next_state(&cur, cur_fp, &items))
@@ -2897,6 +3028,9 @@ impl Checker {
                     fp,
                 });
                 trace_push(u64::MAX, fp);
+                if self.dump {
+                    crate::dump::write_init(&spec, &s, fp, 1);
+                }
                 self.stats.depth = self.stats.depth.max(1);
                 self.queue.push_back((s.clone(), idx, 1));
                 if let Some(live) = self.live.as_mut() {
@@ -2922,6 +3056,7 @@ impl Checker {
                     &[name.clone(), shown_to_string(&spec, &shown, None)],
                 );
                 if !cont {
+                    self.init_err = Some(s.clone());
                     return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_INITIAL)));
                 }
             }
@@ -2937,6 +3072,7 @@ impl Checker {
                     ec::TLC_PROPERTY_VIOLATED_INITIAL,
                     &[name.clone(), shown_to_string(&spec, &shown, None)],
                 );
+                self.init_err = Some(s.clone());
                 return Ok(Some(Outcome::Error(ec::TLC_PROPERTY_VIOLATED_INITIAL)));
             }
         }
@@ -3056,6 +3192,9 @@ impl Checker {
             // A state marked explored by TLCExt!PickSuccessor is already in
             // Java's fingerprint set.
             unseen = self.seen_insert(fp) && !self.pick.contains(fp);
+            if self.dump {
+                self.dump_edge(cur_idx, level, &s, fp, !unseen, ai);
+            }
             if unseen {
                 if let Some(r) = action_root {
                     crate::coverage::inc_secondary(r, 1);
@@ -3111,11 +3250,12 @@ impl Checker {
                         r?;
                         break;
                     }
-                    post_conditions_on_error(&self.m.spec);
                     if in_model {
                         self.print_trace(succ_idx, None)?;
+                        self.do_post_condition(succ_idx, None, true);
                     } else {
                         self.print_trace(cur_idx, Some(&s))?;
+                        self.do_post_condition(cur_idx, Some(&s), true);
                     }
                     return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR)));
                 }
@@ -3158,11 +3298,12 @@ impl Checker {
                     r?;
                     break;
                 }
-                post_conditions_on_error(&self.m.spec);
                 if unseen && in_model {
                     self.print_trace(succ_idx, None)?;
+                    self.do_post_condition(succ_idx, None, true);
                 } else {
                     self.print_trace(cur_idx, Some(&s))?;
+                    self.do_post_condition(cur_idx, Some(&s), true);
                 }
                 return Ok(Some(Outcome::Error(
                     ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
@@ -3563,28 +3704,7 @@ impl Checker {
             states.into_iter().map(|(s, i)| (Arc::new(s), i)).collect();
         if let Some(s) = extra {
             let prev = all.last().unwrap().0.clone();
-            let mut info = "<Action>".to_string();
-            for a in &self.m.actions {
-                let mut hit = false;
-                let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
-                    if let Some(x) = complete(st) {
-                        if x.len() == s.len()
-                            && x.iter()
-                                .zip(s.iter())
-                                .all(|(a, b)| a.equals(b).unwrap_or(false))
-                        {
-                            hit = true;
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
-                };
-                next_states(&spec, &a.ir, &a.env, &prev, &mut sink)?;
-                if hit {
-                    info = a.location(&spec);
-                    break;
-                }
-            }
+            let info = self.step_label(&prev, s)?;
             all.push((Arc::new(s.to_vec()), info));
         }
         let n = all.len();
@@ -3608,6 +3728,77 @@ impl Checker {
             last = Some(shown);
         }
         Ok(())
+    }
+}
+
+impl Checker {
+    /// `-dump`: the transition from trace record `cur_idx` to `s`
+    /// (`Worker.isSeenState`).
+    #[cold]
+    #[inline(never)]
+    fn dump_edge(&self, cur_idx: u64, level: u32, s: &[Value], fp: u64, seen: bool, ai: usize) {
+        let cur_fp = self.trace_rec(cur_idx).fp;
+        crate::dump::write_edge(
+            &self.m.spec,
+            cur_fp,
+            level,
+            s,
+            fp,
+            seen,
+            self.m.actions.get(ai),
+        );
+    }
+
+    /// `Tool.getState(s, s0)`: the label of the first action that generates
+    /// `s` from `prev`.
+    fn step_label(&self, prev: &[Value], s: &[Value]) -> VResult<String> {
+        let spec = self.m.spec.clone();
+        for (ai, a) in self.m.actions.iter().enumerate() {
+            let mut hit = false;
+            let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                if let Some(x) = complete(st) {
+                    if x.len() == s.len()
+                        && x.iter()
+                            .zip(s.iter())
+                            .all(|(a, b)| a.equals(b).unwrap_or(false))
+                    {
+                        // Tool.getState(s1, s): all successors are generated.
+                        hit = true;
+                    }
+                }
+                Ok(true)
+            };
+            recon_next_states(&spec, &self.m.actions, ai, prev, &mut sink)?;
+            if hit {
+                return Ok(a.location(&spec));
+            }
+        }
+        Ok("<Action>".to_string())
+    }
+
+    /// `Worker.doPostCondition`: check the postconditions with the
+    /// counterexample to trace record `idx` (followed by the successor
+    /// `extra` if it is not in the trace). `console`: this worker reported
+    /// the violation (`!tlc.done` before `setErrState`).
+    fn do_post_condition(&self, idx: u64, extra: Option<&[Value]>, console: bool) {
+        if !has_post_conditions() {
+            return;
+        }
+        let spec = self.m.spec.clone();
+        let Ok(states) = self.reconstruct(idx) else {
+            return;
+        };
+        let mut all: Vec<(Arc<Vec<Value>>, String)> =
+            states.into_iter().map(|(s, i)| (Arc::new(s), i)).collect();
+        if let Some(s) = extra {
+            let prev = all.last().unwrap().0.clone();
+            let Ok(info) = self.step_label(&prev, s) else {
+                return;
+            };
+            all.push((Arc::new(s.to_vec()), info));
+        }
+        let steps = ce_steps(&spec, &self.m.actions, &all);
+        let _ = check_post_conditions_ce(&spec, crate::ce::build(&steps, None, console));
     }
 }
 

@@ -26,10 +26,14 @@ pub struct TraceState {
 /// action info of each trace state).
 pub trait TracePrinter {
     /// Print the states `trace[idxs[0]], trace[idxs[1]], ...` as states 1..n
-    /// (the lasso: prefix followed by the cycle).
-    fn print_states(&self, idxs: &[usize]);
+    /// (the lasso: prefix followed by the cycle); returns them as records
+    /// (`TLCStateInfo.toRecordValue()` after `evalAlias`).
+    fn print_states(&self, idxs: &[usize]) -> Vec<Value>;
     /// Info (`<Action loc>`) of the trace state at `idx`.
     fn info(&self, idx: usize) -> String;
+    /// `RecordValue(Action)` of the action that generated the trace state at
+    /// `idx`.
+    fn action(&self, idx: usize) -> Value;
 }
 
 struct BNode {
@@ -110,13 +114,15 @@ pub struct LiveCheck1<'a> {
     num_second_com: u64,
     init_node: usize,
     printer: &'a dyn TracePrinter,
+    /// The counterexample of the violation (`printErrorTrace`'s result).
+    ce: Option<Value>,
 }
 
 /// Outcome of checking one behavior.
 pub enum Live1Result {
     Ok,
-    /// A counterexample has been printed.
-    Violated,
+    /// A counterexample has been printed (`TLCExt!CounterExample`).
+    Violated(Value),
 }
 
 /// `LiveCheck1.checkTrace`.
@@ -148,12 +154,14 @@ pub fn check_trace(
             num_second_com: MAX_SECOND + 1,
             init_node: 0,
             printer,
+            ce: None,
         };
         let inits = c.construct()?;
         for n in inits {
             c.init_node = n;
             if c.g.nodes[n].get_number() == 0 && c.check_sccs(n)?.is_none() {
-                return Ok(Live1Result::Violated);
+                let ce = c.ce.take().unwrap_or_else(crate::ce::current);
+                return Ok(Live1Result::Violated(ce));
             }
         }
     }
@@ -673,13 +681,31 @@ impl<'a> LiveCheck1<'a> {
         let violated = self.lc.violated_properties(&states, cycle_pos - 1);
         mp::print_error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &violated);
         mp::print_error(ec::TLC_COUNTER_EXAMPLE, &[]);
-        self.printer.print_states(&idxs);
+        let recs = self.printer.print_states(&idxs);
+        let steps: Vec<crate::ce::Step> = recs
+            .into_iter()
+            .enumerate()
+            .map(|(i, state)| crate::ce::Step {
+                num: i + 1,
+                state,
+                action: if i == 0 {
+                    crate::ce::unknown_action()
+                } else {
+                    self.printer.action(idxs[i])
+                },
+            })
+            .collect();
         let last_fp = self.trace[*idxs.last().unwrap()].fp;
         if self.g.nodes[node].fp == last_fp {
             mp::print_state(ec::TLC_STATE_PRINT3, &[(state_num + 1).to_string()]);
+            // new CounterExample(trace, stateNum): closed by Action.UNKNOWN.
+            let a = crate::ce::unknown_action();
+            self.ce = Some(crate::ce::build(&steps, Some((&a, state_num)), true));
         } else {
             let info = self.printer.info(state_num.min(n - 1));
             mp::print_message(ec::TLC_BACK_TO_STATE, &[cycle_pos.to_string(), info]);
+            let a = self.printer.action(state_num.min(n - 1));
+            self.ce = Some(crate::ce::build(&steps, Some((&a, cycle_pos)), true));
         }
         Ok(())
     }

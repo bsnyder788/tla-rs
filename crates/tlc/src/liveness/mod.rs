@@ -118,7 +118,7 @@ impl LiveTool {
         };
         crate::modules::reset_random();
         crate::modules::set_current_state_fp(None);
-        crate::enumerate::init_states(&self.spec, &self.init, &mut sink)?;
+        crate::checker::recon_init_states(&self.spec, &self.init, &mut sink)?;
         set_level(1);
         for s in cands {
             if self.fingerprint(&s)? == fp {
@@ -141,9 +141,17 @@ impl LiveTool {
         let prev_level = prev_level as i64;
         with_level(prev_level, || {
             crate::modules::set_current_state_fp(Some(self.fingerprint(prev)?));
-            for a in &self.actions {
+            for (ai, a) in self.actions.iter().enumerate() {
                 set_level(prev_level);
-                for s in self.next_states(a, prev)? {
+                let mut succs = vec![];
+                let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                    if let Some(x) = complete(st) {
+                        succs.push(x);
+                    }
+                    Ok(true)
+                };
+                crate::checker::recon_next_states(&self.spec, &self.actions, ai, prev, &mut sink)?;
+                for s in succs {
                     set_level(prev_level + 1);
                     if self.fingerprint(&s)? == fp {
                         return Ok(Some((s, a.location(&self.spec))));
@@ -690,6 +698,16 @@ impl LiveCheck {
         mp::print_error(ec::TLC_COUNTER_EXAMPLE, &[]);
         let last = states.last().unwrap().0.clone();
         self.print_states(&states, &last);
+        // LiveCheck: checkPostConditionWithCounterExample(new CounterExample(states))
+        // with the states after evalAlias.
+        if crate::checker::has_post_conditions() {
+            let spec = &self.tool.spec;
+            let steps = crate::checker::ce_steps(spec, &self.tool.actions, &states);
+            let _ = crate::checker::check_post_conditions_ce(
+                spec,
+                crate::ce::build(&steps, None, true),
+            );
+        }
         Ok(())
     }
 
@@ -727,18 +745,46 @@ impl LiveCheck {
         let state_number = cycle_pos + 1;
         let last = states.last().unwrap().0.clone();
         let last_fp = self.tool.fingerprint_at(&last, states.len())?;
-        if last_fp == cycle_fp {
+        let back_info = if last_fp == cycle_fp {
             mp::print_state(ec::TLC_STATE_PRINT3, &[(state_number + 1).to_string()]);
             if !oos.has_empty_pem_and_box_free_promises() {
                 self.print_stuttering_warning();
             }
+            states.last().unwrap().1.clone()
         } else {
             let (_, info) = self
                 .tool
                 .get_succ_state(cycle_fp, &last, states.len())?
                 .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
             let _ = cycle_state;
-            mp::print_message(ec::TLC_BACK_TO_STATE, &[state_number.to_string(), info]);
+            mp::print_message(
+                ec::TLC_BACK_TO_STATE,
+                &[state_number.to_string(), info.clone()],
+            );
+            info
+        };
+        // LiveWorker.printTrace: checkPostConditionWithCounterExample(new
+        // CounterExample(states, sinfo.getAction(), stateNumber)), with the
+        // states as reconstructed (no ALIAS).
+        if crate::checker::has_post_conditions() {
+            let spec = &self.tool.spec;
+            let acts = &self.tool.actions;
+            let steps: Vec<crate::ce::Step> = states
+                .iter()
+                .enumerate()
+                .map(|(i, (s, info))| crate::ce::Step {
+                    num: i + 1,
+                    state: crate::ce::state_record(spec, s),
+                    action: if i == 0 {
+                        crate::ce::unknown_action()
+                    } else {
+                        crate::ce::label_action(spec, acts, info)
+                    },
+                })
+                .collect();
+            let back = crate::ce::label_action(spec, acts, &back_info);
+            let ce = crate::ce::build(&steps, Some((&back, state_number)), true);
+            let _ = crate::checker::check_post_conditions_ce(spec, ce);
         }
         Ok(())
     }

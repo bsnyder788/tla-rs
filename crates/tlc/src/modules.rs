@@ -180,6 +180,10 @@ fn java_sig(b: Bi, integers: bool) -> Option<String> {
         RandomSubset => m(V, "Randomization", "RandomSubset", &[V, V]),
         RandomSetOfSubsets => m(V, "Randomization", "RandomSetOfSubsets", &[V, V, V]),
         RandomSubsetSet => m(V, "Randomization", "RandomSubsetSet", &[V, V, V]),
+        FoldSet => Some(format!(
+            "public static {} tlc2.overrides.FiniteSetsExt.foldSet(tlc2.value.impl.OpValue,{},tlc2.value.impl.Enumerable)",
+            V, V
+        )),
         KSubset => Some(format!(
             "public static {} tlc2.overrides.FiniteSetsExt.kSubset({},{})",
             V, V, V
@@ -848,6 +852,107 @@ pub fn eval_builtin(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
     })
 }
 
+/// CommunityModules overrides with a fallback (`builtins::fallback_override_for`):
+/// `call` is the call of the TLA+ definition, evaluated if the override
+/// does not apply.
+pub fn fallback_override(
+    ctx: &Ctx,
+    b: Bi,
+    call: &crate::ir::IrRef,
+    env: &crate::eval::Env,
+) -> VResult<Value> {
+    use crate::eval::eval;
+    let crate::ir::IrKind::Call(id, a) = &call.kind else {
+        return eval(ctx, call, env);
+    };
+    let own = ctx.spec.ops[*id].own_params;
+    let args = &a[a.len().saturating_sub(own)..];
+    match b {
+        // SequencesExt.replaceFirstSubSeq: strings only.
+        Bi::ReplaceFirstSubSeq if args.len() == 3 => {
+            let r = eval(ctx, &args[0], env)?;
+            let s = eval(ctx, &args[1], env)?;
+            let t = eval(ctx, &args[2], env)?;
+            if let (Value::Str(r), Value::Str(s), Value::Str(t)) = (&r, &s, &t) {
+                let (r, s, t) = (r.as_str(), s.as_str(), t.as_str());
+                if s.is_empty() {
+                    return Ok(Value::str(&format!("{}{}", r, t)));
+                }
+                // StringUtils.replaceOnce(t, s, r)
+                return Ok(Value::str(&t.replacen(s, r, 1)));
+            }
+            eval(ctx, call, env)
+        }
+        // IOUtils.textSerialize: the "TXT" format only.
+        Bi::IOSerialize if args.len() == 3 => {
+            let k = intern;
+            let result = |code: i32, out: &str, err: &str| {
+                Value::record(vec![
+                    (k("exitValue"), Value::Int(code)),
+                    (k("stdout"), Value::str(out)),
+                    (k("stderr"), Value::str(err)),
+                ])
+            };
+            let options = match eval(ctx, &args[2], env) {
+                Ok(v @ Value::Record(_)) => v,
+                Ok(v) => {
+                    return Ok(result(
+                        1,
+                        "",
+                        &format!(
+                            "java.lang.ClassCastException: class {} cannot be cast to class tlc2.value.impl.RecordValue",
+                            v.java_class_name()
+                        ),
+                    ))
+                }
+                Err(e) => return Ok(result(1, "", &crate::checker::error_text(&e))),
+            };
+            let format = options.apply(&Value::str("format"))?;
+            if !matches!(&format, Value::Str(f) if f.as_str() == "TXT") {
+                return eval(ctx, call, env);
+            }
+            let value = eval(ctx, &args[0], env)?;
+            let dest = eval(ctx, &args[1], env)?;
+            let (Value::Str(text), Value::Str(dest)) = (&value, &dest) else {
+                return Ok(result(1, "", "java.lang.ClassCastException"));
+            };
+            let open = options.apply(&Value::str("openOptions"))?;
+            let mut oo = std::fs::OpenOptions::new();
+            for o in open.as_seq()?.map(|v| (*v).clone()).unwrap_or_default() {
+                // StandardOpenOption.valueOf
+                if let Value::Str(s) = &o {
+                    match s.as_str() {
+                        "WRITE" => {
+                            oo.write(true);
+                        }
+                        "APPEND" => {
+                            oo.append(true);
+                        }
+                        "CREATE" => {
+                            oo.create(true);
+                        }
+                        "CREATE_NEW" => {
+                            oo.create_new(true);
+                        }
+                        "TRUNCATE_EXISTING" => {
+                            oo.truncate(true);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            match oo
+                .open(dest.as_str())
+                .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_str().as_bytes()))
+            {
+                Ok(()) => Ok(result(0, "Finish writing to the file with success!", "")),
+                Err(e) => Ok(result(1, "", &format!("java.io.IOException: {}", e))),
+            }
+        }
+        _ => eval(ctx, call, env),
+    }
+}
+
 /// `TLCEval.tlcEvalConst`: a constant-level argument with an empty context is
 /// fully normalized (errors for incomparable elements), unlike `convert`.
 pub fn tlc_eval_const(v: Value) -> VResult<Value> {
@@ -1274,6 +1379,18 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 None => Value::tuple(s.unwrap()[(m - 1) as usize..n as usize].to_vec()),
             }
         }
+        // FiniteSetsExt.foldSet: op(e, acc) over the set's elements in order.
+        FoldSet => {
+            let f = match &a[0] {
+                Value::Op(o) => o.clone(),
+                v => return Err(arg_err("first", "FoldSet", "operator", v)),
+            };
+            let mut acc = a[1].clone();
+            for e in a[2].elements()? {
+                acc = f.call(&[e, acc])?;
+            }
+            acc
+        }
         SelectSeq => {
             let s =
                 to_tuple(&a[0])?.ok_or_else(|| arg_err("first", "SelectSeq", "sequence", &a[0]))?;
@@ -1313,15 +1430,18 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             Value::Int(a[0].set_size()? as i32)
         }
         // ----------------------------------------------------------------- TLC
+        // TLC.Print/PrintT print a deep-normalized copy (records in intern order).
         Print => {
             a[0].check_to_string()?;
             a[1].check_to_string()?;
-            crate::mp::println(&format!("{}  {}", ppr(&a[0]), ppr(&a[1])));
+            let n = |v: &Value| v.deep_normalize().unwrap_or_else(|_| v.clone());
+            crate::mp::println(&format!("{}  {}", ppr(&n(&a[0])), ppr(&n(&a[1]))));
             a[1].clone()
         }
         PrintT => {
             a[0].check_to_string()?;
-            crate::mp::println(&ppr(&a[0]));
+            let v = a[0].deep_normalize().unwrap_or_else(|_| a[0].clone());
+            crate::mp::println(&ppr(&v));
             TRUE
         }
         Assert | AssertError => unreachable!(),
@@ -1480,6 +1600,65 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         JsonDeserialize => crate::json::deserialize(&a[0])?,
         NdJsonDeserialize => crate::json::nd_deserialize(&a[0])?,
         Warshall => crate::json::warshall(&a[0])?,
+        CounterExample => crate::ce::current(),
+        ToTrace => crate::ce::to_trace(&a[0])?,
+        TLCTraceState => match &ctx.s0 {
+            crate::eval::StateView::Full(st) => crate::ce::state_record(ctx.spec, st),
+            crate::eval::StateView::Partial(st) => Value::record(
+                ctx.spec
+                    .vars
+                    .iter()
+                    .zip(st.iter())
+                    .filter_map(|(n, v)| v.as_ref().map(|v| (*n, v.clone())))
+                    .collect(),
+            ),
+            crate::eval::StateView::None => Value::record(vec![]),
+        },
+        TLCTraceSerialize => {
+            // _TLCTrace.ioSerialize: fingerPrint (normalizes), then write gzipped.
+            let path = match &a[1] {
+                Value::Str(s) => s.as_str().to_string(),
+                v => {
+                    return Err(gen_err(format!(
+                        "Cannot cast {} to tlc2.value.impl.StringValue",
+                        v.java_class_name()
+                    )))
+                }
+            };
+            let fp = crate::fp64::Fp64::new(FP_INDEX.load(AtOrd::Relaxed));
+            a[0].fingerprint(&fp, fp.new_fp())?;
+            let v = a[0].deep_normalize()?;
+            let io = |e: std::io::Error| gen_err(format!("java.io.IOException: {}", e));
+            let mut out = crate::vos::ValueOutputStream::with_compress(&path, true).map_err(io)?;
+            out.write_value(&v).map_err(io)?;
+            out.close().map_err(io)?;
+            TRUE
+        }
+        TLCTraceDeserialize => {
+            let path = match &a[0] {
+                Value::Str(s) => s.as_str().to_string(),
+                v => {
+                    return Err(gen_err(format!(
+                        "Cannot cast {} to tlc2.value.impl.StringValue",
+                        v.java_class_name()
+                    )))
+                }
+            };
+            if !std::path::Path::new(&path).exists() {
+                // RecordValue.EmptyRcd: the file does not exist (-dumpTrace without -loadTrace).
+                Value::record(vec![])
+            } else {
+                let io = |e: std::io::Error| gen_err(format!("java.io.IOException: {}", e));
+                let mut vis =
+                    crate::vos::ValueInputStream::with_compress(&path, true).map_err(io)?;
+                // vis.read(UniqueString.internTbl.toMap()) is readExternal().
+                vis.read_external().map_err(io)?
+            }
+        }
+        // Reached only through an operator argument (no fallback call).
+        IOSerialize | ReplaceFirstSubSeq => {
+            return Err(gen_err(format!("{} is not supported", b.name())));
+        }
         Trace => match crate::simulate::sim_trace(ctx) {
             Some(r) => r?,
             None => crate::checker::trace_value(ctx)?,
@@ -2048,12 +2227,18 @@ fn tlc_get(k: &Value) -> VResult<Value> {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| undefined("config".into())),
-            "spec" => r
-                .spec_info
-                .lock()
-                .unwrap()
-                .clone()
-                .ok_or_else(|| undefined("spec".into())),
+            "spec" => {
+                let f = r.spec_info_fn.lock().unwrap().clone();
+                match f {
+                    Some(f) => Ok(f()),
+                    None => r
+                        .spec_info
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .ok_or_else(|| undefined("spec".into())),
+                }
+            }
             "revision" => Ok(revision_value()),
             "all:named" => all_named_registers(),
             "all" => all_registers(),

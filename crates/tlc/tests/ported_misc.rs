@@ -26,6 +26,8 @@ fn trace_expression_spec_deadlock_test() {
         ])
         .check_deadlock()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -92,6 +94,8 @@ fn trace_expression_spec_lasso_test() {
             "-modelcheck",
         ])
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -162,6 +166,8 @@ fn trace_expression_spec_runtime_test() {
             "-modelcheck",
         ])
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -228,6 +234,8 @@ fn trace_expression_spec_safety_bfs_test() {
             "-modelcheck",
         ])
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -291,6 +299,8 @@ fn trace_expression_spec_safety_sim_test() {
             "-simulate",
         ])
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -5949,7 +5959,11 @@ fn init_eval_order_basic_test() {
 #[test]
 #[ignore = "port: overrides beforeSetUp() in LazySetPredDiskStateQueueTest"]
 fn lazy_set_pred_disk_state_queue_test() {
-    let t = Setup::new("LazySetPredDiskStateQueue").workers(4).run();
+    let t = Setup::new("LazySetPredDiskStateQueue")
+        .workers(4)
+        .dump_dot(false)
+        .dump_trace(false)
+        .run();
     t.check(
         !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
         "assertFalse(recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));",
@@ -5981,6 +5995,8 @@ fn lazy_set_pred_disk_state_queueb_test() {
     let t = Setup::new("LazySetPredDiskStateQueue")
         .args(&["-config", "LazySetPredDiskStateQueueb.cfg"])
         .workers(4)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     t.check(t.recorder.recorded_with_string_value(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, "Violated"), "assertTrue(recorder.recordedWithStringValue(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR, \"Violated\"));");
     t.check(
@@ -5998,7 +6014,11 @@ fn lazy_set_pred_disk_state_queueb_test() {
 #[test]
 #[ignore = "port: overrides beforeSetUp() in LazyValueDiskStateQueueTest"]
 fn lazy_value_disk_state_queue_test() {
-    let t = Setup::new("LazyValueDiskStateQueue").workers(4).run();
+    let t = Setup::new("LazyValueDiskStateQueue")
+        .workers(4)
+        .dump_dot(false)
+        .dump_trace(false)
+        .run();
     t.check(
         !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
         "assertFalse(recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));",

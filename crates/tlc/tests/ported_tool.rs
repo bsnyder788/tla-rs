@@ -675,6 +675,7 @@ fn bugzilla_bug279_test() {
     let t = Setup::new("InitStateBug")
         .path("Bug279")
         .check_deadlock()
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -930,6 +931,7 @@ fn constant_rank1_tlc_eval_test() {
     let t = Setup::new("ConstantRank1TLCEval")
         .args(&["-config", "ConstantRank1TLCEval.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -953,6 +955,7 @@ fn constant_rank2_assert_error_test() {
     let t = Setup::new("ConstantRank2AssertError")
         .args(&["-config", "ConstantRank2AssertError.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1012,6 +1015,7 @@ fn cyclic_redefine_init_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineInit.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1065,6 +1069,7 @@ fn cyclic_redefine_instance_test() {
     let t = Setup::new("CyclicRedefineInstance")
         .args(&["-config", "CyclicRedefineInstance.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1111,6 +1116,7 @@ fn cyclic_redefine_next_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineNext.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1140,6 +1146,7 @@ fn cyclic_redefine_op_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineOp.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1169,6 +1176,7 @@ fn cyclic_redefine_sub_action_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineSubAction.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1197,6 +1205,7 @@ fn cyclic_redefine_sub_action_test() {
 fn cyclic_redefine_vars_test() {
     let t = Setup::new("CyclicRedefineVars")
         .no_generate_spec()
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1627,7 +1636,7 @@ fn dot_constrained_test() {
 
 /// Java: `tlc2.tool.DumpAsDotTest#testSpec`
 #[test]
-#[ignore = "port: setup: unknown identifier `System`; local of type File; unknown identifier `dumpFile`; local of type InputStream; unknown identifier `Arrays`"]
+#[ignore = "port: hand-ported in tests/dump_states.rs"]
 fn dump_as_dot_test() {
     let t = Setup::new("?").run();
     t.check(
@@ -2149,6 +2158,7 @@ fn github1134a_test() {
         .path("gh1134")
         .args(&["-config", "MCa.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2166,6 +2176,7 @@ fn github1134b_test() {
         .path("gh1134")
         .args(&["-config", "MCb.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2191,6 +2202,7 @@ fn github1134c_test() {
         .path("gh1134")
         .args(&["-config", "MCc.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2216,6 +2228,7 @@ fn github1134d_test() {
         .path("gh1134")
         .args(&["-config", "MCd.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2232,6 +2245,7 @@ fn github1134e_test() {
         .path("gh1134")
         .args(&["-config", "MCe.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2257,6 +2271,7 @@ fn github1134f_test() {
         .path("gh1134")
         .args(&["-config", "MCf.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2283,6 +2298,8 @@ fn github1145b_test() {
     let t = Setup::new("Github1145b")
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2294,7 +2311,7 @@ fn github1145b_test() {
 
 /// Java: `tlc2.tool.Github1147Test#testSpec`
 #[test]
-#[ignore = "port: setup: field access ('field', ('name', 'Github1147Test'), 'dumpFilePath'); unknown identifier `Files`; unsupported `try` statement"]
+#[ignore = "port: hand-ported in tests/dump_states.rs"]
 fn github1147_test() {
     let t = Setup::new("?").run();
     t.check(
@@ -2330,6 +2347,8 @@ fn github1147_test() {
 fn github1161_test() {
     let t = Setup::new("Github1161")
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .coverage(false)
         .run();
     t.check(
@@ -2353,6 +2372,8 @@ fn github1161_violated_test() {
     let t = Setup::new("Github1161")
         .args(&["-config", "Github1161Violated.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .coverage(false)
         .run();
     t.check(
@@ -2639,6 +2660,7 @@ fn github1244_test() {
     let t = Setup::new("Github1244")
         .args(&["-config", "Github1244.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2662,6 +2684,7 @@ fn github1244b_test() {
     let t = Setup::new("Github1244")
         .args(&["-config", "Github1244b.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2685,6 +2708,7 @@ fn github1244c_test() {
     let t = Setup::new("Github1244")
         .args(&["-config", "Github1244c.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2736,6 +2760,8 @@ fn github1302b_test() {
     let t = Setup::new("Github1302b")
         .args(&["-config", "Github1302b.tla"])
         .coverage(false)
+        .dump_trace(false)
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2759,6 +2785,8 @@ fn github1302c_test() {
     let t = Setup::new("Github1302c")
         .args(&["-config", "Github1302c.tla"])
         .coverage(false)
+        .dump_trace(false)
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2779,7 +2807,11 @@ fn github1302c_test() {
 /// Java: `tlc2.tool.Github1389CountingTest#testSpec`
 #[test]
 fn github1389_counting_test() {
-    let t = Setup::new("Github1389Counting").no_generate_spec().run();
+    let t = Setup::new("Github1389Counting")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2811,7 +2843,11 @@ fn github1389_counting_test() {
 /// Java: `tlc2.tool.Github1389LoopsTest#testSpec`
 #[test]
 fn github1389_loops_test() {
-    let t = Setup::new("Github1389Loops").no_generate_spec().run();
+    let t = Setup::new("Github1389Loops")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::SYSTEM_STACK_OVERFLOW),
         "assertTrue(recorder.recorded(EC.SYSTEM_STACK_OVERFLOW));",
@@ -2826,7 +2862,11 @@ fn github1389_loops_test() {
 /// Java: `tlc2.tool.Github1389StateGuardTest#testSpec`
 #[test]
 fn github1389_state_guard_test() {
-    let t = Setup::new("Github1389StateGuard").no_generate_spec().run();
+    let t = Setup::new("Github1389StateGuard")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::SYSTEM_STACK_OVERFLOW),
         "assertTrue(recorder.recorded(EC.SYSTEM_STACK_OVERFLOW));",
@@ -2841,7 +2881,11 @@ fn github1389_state_guard_test() {
 /// Java: `tlc2.tool.Github1389Test#testSpec`
 #[test]
 fn github1389_test() {
-    let t = Setup::new("Github1389").no_generate_spec().run();
+    let t = Setup::new("Github1389")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2860,7 +2904,11 @@ fn github1389_test() {
 /// Java: `tlc2.tool.Github1389ViolatedBTest#testSpec`
 #[test]
 fn github1389_violated_b_test() {
-    let t = Setup::new("Github1389ViolatedB").no_generate_spec().run();
+    let t = Setup::new("Github1389ViolatedB")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2897,7 +2945,11 @@ fn github1389_violated_b_test() {
 /// Java: `tlc2.tool.Github1389ViolatedCTest#testSpec`
 #[test]
 fn github1389_violated_c_test() {
-    let t = Setup::new("Github1389ViolatedC").no_generate_spec().run();
+    let t = Setup::new("Github1389ViolatedC")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2929,7 +2981,11 @@ fn github1389_violated_c_test() {
 /// Java: `tlc2.tool.Github1389ViolatedTest#testSpec`
 #[test]
 fn github1389_violated_test() {
-    let t = Setup::new("Github1389Violated").no_generate_spec().run();
+    let t = Setup::new("Github1389Violated")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2966,7 +3022,12 @@ fn github1389_violated_test() {
 /// Java: `tlc2.tool.Github1445Test#testSpec`
 #[test]
 fn github1445_test() {
-    let t = Setup::new("Github1445").no_generate_spec().workers(8).run();
+    let t = Setup::new("Github1445")
+        .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
+        .workers(8)
+        .run();
     // inlined: assertSuccess("98339", "49163", "0");
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2999,6 +3060,8 @@ fn github1445b_sim_test() {
             "2",
         ])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3031,6 +3094,8 @@ fn github1445b_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445b.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3063,6 +3128,8 @@ fn github1445c_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445c.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3094,6 +3161,8 @@ fn github1445d_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445d.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3125,6 +3194,8 @@ fn github1445e_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445e.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3156,6 +3227,8 @@ fn github1445f_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445f.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3187,6 +3260,8 @@ fn github1445g_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445g.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3218,6 +3293,8 @@ fn github1445h_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445h.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3256,6 +3333,8 @@ fn github1445i_sim_test() {
             "2",
         ])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3287,6 +3366,8 @@ fn github1445i_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445i.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3318,6 +3399,8 @@ fn github1445j_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445j.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3349,6 +3432,8 @@ fn github1445k_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445k.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3380,6 +3465,8 @@ fn github1445l_test() {
     let t = Setup::new("Github1445")
         .args(&["-config", "Github1445l.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
+        .dump_dot(false)
         .workers(8)
         .run();
     t.check(
@@ -3412,6 +3499,8 @@ fn github1455_test() {
     let t = Setup::new("Github1455")
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::CFG_LEXICAL_ERROR),
@@ -3431,7 +3520,7 @@ fn github1455_test() {
 
 /// Java: `tlc2.tool.Github1476MissingCommunityModulesTest#testSpec`
 #[test]
-#[ignore = "port: overrides getResolver() in Github1476MissingCommunityModulesTest"]
+#[ignore = "port: hand-ported in tests/counterexample.rs"]
 fn github1476_missing_community_modules_test() {
     let t = Setup::new("Github1476")
         .args(&[
@@ -3442,6 +3531,7 @@ fn github1476_missing_community_modules_test() {
             "states/Github1476MissingCommunityModules.cbor",
         ])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(t.recorder.recorded_with_sub_string_value(ec::TLC_PARSING_FAILED2, "-dumpTrace cbor requires the CommunityModules (https://github.com/tlaplus/CommunityModules) on the classpath, but TLC cannot find its module CBOR."), "assertTrue(recorder.recordedWithSubStringValue(EC.TLC_PARSING_FAILED2, \"-dumpTrace cbor requires the CommunityModules (https://github.com/tlaplus/CommunityModules)\" + \" on the classpath, but TLC cannot find its module CBOR.\"));");
     t.check(
@@ -3483,6 +3573,8 @@ fn github1487_infinite_test() {
     let t = Setup::new("Github1487Infinite")
         .workers(4)
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     t.check(
         !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
@@ -3512,7 +3604,11 @@ fn github1487_infinite_test() {
 #[test]
 #[ignore = "port: overrides beforeSetUp() in Github1487Test"]
 fn github1487_test() {
-    let t = Setup::new("Github1487").workers(4).run();
+    let t = Setup::new("Github1487")
+        .workers(4)
+        .dump_dot(false)
+        .dump_trace(false)
+        .run();
     t.check(
         !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
         "assertFalse(recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));",
@@ -3667,7 +3763,7 @@ fn github391_test() {
 
 /// Java: `tlc2.tool.Github407Test#testSpec`
 #[test]
-#[ignore = "port: setup: field access ('field', ('name', 'Github407Test'), 'dumpFilePath'); unknown identifier `Files`; unsupported `try` statement"]
+#[ignore = "port: hand-ported in tests/dump_states.rs"]
 fn github407_test() {
     let t = Setup::new("?").run();
     t.check(
@@ -3789,6 +3885,7 @@ fn github597_test() {
         .args(&["-config", "dekker.tla"])
         .random_fp_and_seed()
         .coverage(false)
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3824,7 +3921,7 @@ fn github597_test() {
 #[test]
 #[ignore = "port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported"]
 fn github648_test() {
-    let t = Setup::new("Github648").run();
+    let t = Setup::new("Github648").dump_dot(false).run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -3847,7 +3944,7 @@ fn github648_test() {
 #[test]
 #[ignore = "port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported"]
 fn github648w_n_test() {
-    let t = Setup::new("Github648").workers(10).run();
+    let t = Setup::new("Github648").workers(10).dump_dot(false).run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -3983,6 +4080,7 @@ fn github687_test() {
     let t = Setup::new("Github687")
         .args(&["-config", "Github687.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4007,6 +4105,7 @@ fn github687fifo_test() {
     let t = Setup::new("Github687fifo")
         .args(&["-config", "Github687fifo.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4031,6 +4130,7 @@ fn github687spec_a_test() {
     let t = Setup::new("Github687spec")
         .args(&["-config", "Github687specA.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4055,6 +4155,7 @@ fn github687spec_b_test() {
     let t = Setup::new("Github687spec")
         .args(&["-config", "Github687specB.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4073,6 +4174,7 @@ fn github687spec_c_test() {
     let t = Setup::new("Github687spec")
         .args(&["-config", "Github687specC.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4091,6 +4193,7 @@ fn github687spec_d_test() {
     let t = Setup::new("Github687spec")
         .args(&["-config", "Github687specD.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4109,6 +4212,7 @@ fn github687spec_init_next_test() {
     let t = Setup::new("Github687spec")
         .args(&["-config", "Github687specInitNext.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4127,6 +4231,7 @@ fn github687spec_prime_test() {
     let t = Setup::new("Github687spec")
         .args(&["-config", "Github687specPrime.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4396,6 +4501,7 @@ fn github725f_test() {
 #[test]
 fn github725g_test() {
     let t = Setup::new("Github725g")
+        .dump_trace(false)
         .no_generate_spec()
         .coverage(false)
         .run();
@@ -4446,6 +4552,7 @@ fn github725g_test() {
 fn github725h_test() {
     let t = Setup::new("Github725g")
         .args(&["-config", "Github725h.cfg"])
+        .dump_trace(false)
         .no_generate_spec()
         .coverage(false)
         .run();
@@ -4565,6 +4672,7 @@ fn github757_test() {
             "states/Github757.json",
         ])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4598,6 +4706,7 @@ fn github766_simulate_test() {
             "-simulate",
         ])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4630,6 +4739,7 @@ fn github766_test() {
             "states/Github766.json",
         ])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4656,6 +4766,7 @@ fn github798_i_test() {
     let t = Setup::new("Github798I")
         .args(&["-config", "Github798I.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4684,6 +4795,7 @@ fn github798_n_test() {
     let t = Setup::new("Github798N")
         .args(&["-config", "Github798N.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4712,6 +4824,7 @@ fn github807_test() {
     let t = Setup::new("Github807")
         .args(&["-config", "Github807.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4771,6 +4884,7 @@ fn github817_test() {
     let t = Setup::new("Github817")
         .args(&["-config", "Github817.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4795,6 +4909,7 @@ fn github817b_test() {
     let t = Setup::new("Github817")
         .args(&["-config", "Github817b.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4831,6 +4946,7 @@ fn github817c_test() {
     let t = Setup::new("Github817")
         .args(&["-config", "Github817c.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4854,6 +4970,7 @@ fn github817d_test() {
     let t = Setup::new("Github817")
         .args(&["-config", "Github817d.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4877,6 +4994,7 @@ fn github817e_test() {
     let t = Setup::new("Github817")
         .args(&["-config", "Github817e.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4900,6 +5018,7 @@ fn github819_test() {
     let t = Setup::new("Github819")
         .args(&["-config", "Github819.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_LIVE_FORMULA_TAUTOLOGY),
@@ -4946,6 +5065,8 @@ fn github866_test() {
         .args(&["-config", "Github866.tla"])
         .workers(2)
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .no_generate_spec()
         .run();
     t.check(
@@ -4975,6 +5096,8 @@ fn github971a_test() {
         .args(&["-lncheck", "off", "-config", "Github971a.cfg"])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .workers(2)
         .run();
     t.check(
@@ -5025,6 +5148,8 @@ fn github971b_test() {
         .args(&["-lncheck", "off", "-config", "Github971b.cfg"])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .workers(2)
         .run();
     t.check(
@@ -5075,6 +5200,8 @@ fn github971c_test() {
         .args(&["-lncheck", "off", "-config", "Github971c.cfg"])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .workers(2)
         .run();
     t.check(
@@ -5124,6 +5251,8 @@ fn github971d_test() {
         .args(&["-lncheck", "final", "-config", "Github971d.cfg"])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .workers(2)
         .run();
     t.check(
@@ -5178,6 +5307,8 @@ fn github971e_test() {
         .args(&["-config", "Github971d.cfg"])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .workers(2)
         .run();
     t.check(
@@ -5348,6 +5479,7 @@ fn inlining_test() {
     let t = Setup::new("InlineMC")
         .path("CodePlexBug08")
         .coverage(false)
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5379,6 +5511,8 @@ fn inv_parameterized_a_test() {
         .args(&["-config", "InvParameterizedTest.tla", "-invlevel", "4"])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5410,6 +5544,8 @@ fn inv_parameterized_b_test() {
         ])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5441,6 +5577,8 @@ fn inv_parameterized_c_test() {
         ])
         .no_generate_spec()
         .coverage(false)
+        .dump_dot(false)
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5483,6 +5621,7 @@ fn let_def1_boxed_test() {
     let t = Setup::new("LetDef1Boxed")
         .args(&["-config", "LetDef1Boxed.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5519,6 +5658,7 @@ fn let_def1_boxedb_test() {
     let t = Setup::new("LetDef1Boxed")
         .args(&["-config", "LetDef1Boxedb.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5555,6 +5695,7 @@ fn let_def1_boxedc_test() {
     let t = Setup::new("LetDef1Boxed")
         .args(&["-config", "LetDef1Boxedc.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5578,6 +5719,7 @@ fn let_def1_boxedd_test() {
     let t = Setup::new("LetDef1Boxed")
         .args(&["-config", "LetDef1Boxedd.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5601,6 +5743,7 @@ fn let_def2_boxed_test() {
     let t = Setup::new("LetDef2Boxed")
         .args(&["-config", "LetDef2Boxed.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5637,6 +5780,7 @@ fn let_def2_boxedb_test() {
     let t = Setup::new("LetDef2Boxed")
         .args(&["-config", "LetDef2Boxedb.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5673,6 +5817,7 @@ fn let_def2_boxedc_test() {
     let t = Setup::new("LetDef2Boxed")
         .args(&["-config", "LetDef2Boxedc.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5696,6 +5841,7 @@ fn let_def2_boxedd_test() {
     let t = Setup::new("LetDef2Boxed")
         .args(&["-config", "LetDef2Boxedd.cfg"])
         .no_generate_spec()
+        .dump_trace(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5774,7 +5920,7 @@ fn minimal_set_of_next_states_test() {
 /// Java: `tlc2.tool.MinimumDiameterTest#testSpec`
 #[test]
 fn minimum_diameter_test() {
-    let t = Setup::new("MinimumDiameter").run();
+    let t = Setup::new("MinimumDiameter").dump_dot(false).run();
     t.check(
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
@@ -6455,7 +6601,7 @@ fn post_conditions_test() {
 /// Java: `tlc2.tool.PrintTraceExceptionTest#testSpec`
 #[test]
 fn print_trace_exception_test() {
-    let t = Setup::new("PrintTraceException").run();
+    let t = Setup::new("PrintTraceException").dump_dot(false).run();
     t.check(t.recorder.recorded_with_string_value(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, "Inv"), "assertTrue(recorder.recordedWithStringValue(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR, \"Inv\"));");
     t.check(t.recorder.recorded_with_sub_string_value(ec::GENERAL, "IllegalFormatConversionException"), "assertTrue(recorder.recordedWithSubStringValue(EC.GENERAL, \"IllegalFormatConversionException\"));");
     t.check(
@@ -7263,6 +7409,7 @@ fn tlc_set_init_test() {
 fn tlc_set_multi_sim_test() {
     let t = Setup::new("TLCSetSim")
         .args(&["-config", "TLCSet.cfg", "-simulate", "-depth", "4224"])
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -7281,6 +7428,7 @@ fn tlc_set_multi_sim_test() {
 fn tlc_set_sim_test() {
     let t = Setup::new("TLCSetSim")
         .args(&["-config", "TLCSet.cfg", "-simulate", "-depth", "4224"])
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -7299,6 +7447,7 @@ fn tlc_set_sim_test() {
 fn tlc_set_test() {
     let t = Setup::new("TLCSet")
         .args(&["-config", "TLCSetPost.cfg"])
+        .dump_dot(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -7389,6 +7538,7 @@ fn undeclared_recursion_test() {
     let t = Setup::new("UndeclaredRecursion")
         .args(&["-config", "UndeclaredRecursion.tla"])
         .no_generate_spec()
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(

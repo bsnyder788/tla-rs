@@ -1,0 +1,1 @@
+{"counterexample":{"action":[[[1,{"xx":0,"yy":"a","nxt":2}],{"name":"Inc","location":{"beginLine":5,"beginColumn":11,"endLine":5,"endColumn":44,"module":"C1"},"context":{"n":2},"parameters":["n"]},[2,{"xx":2,"yy":"a","nxt":2}]]],"state":[[1,{"xx":0,"yy":"a","nxt":2}],[2,{"xx":2,"yy":"a","nxt":2}]]},"vars":["xx","yy","nxt"]}

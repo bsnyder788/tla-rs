@@ -1,0 +1,7 @@
+Computing initial states...
+Error: Invariant InvInit is violated by the initial state:
+/\ x = 0
+/\ y = "b"
+"CounterExample written: <DUMP>"
+[state |-> {<<1, [x |-> 0, y |-> "b"]>>}, action |-> {}]
+<<[x |-> 0, y |-> "b"]>>

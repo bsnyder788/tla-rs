@@ -313,6 +313,9 @@ pub struct Runtime {
     pub config: Mutex<Option<Value>>,
     /// `TLCGet("spec")` record (TLCGetSet, set by the driver).
     pub spec_info: Mutex<Option<Value>>,
+    /// Recomputes `TLCGet("spec")` (with coverage: the current counts).
+    #[allow(clippy::type_complexity)]
+    pub spec_info_fn: Mutex<Option<Arc<dyn Fn() -> Value + Send + Sync>>>,
     /// `TLCGlobals.mainChecker != null`: false while the spec is processed
     /// (constant definitions), where checker statistics are undefined.
     pub checker: std::sync::atomic::AtomicBool,
@@ -332,6 +335,7 @@ pub fn runtime() -> &'static Runtime {
         rng: Mutex::new(0x2545F4914F6CDD1D),
         config: Mutex::new(None),
         spec_info: Mutex::new(None),
+        spec_info_fn: Mutex::new(None),
         checker: std::sync::atomic::AtomicBool::new(false),
     })
 }
@@ -2966,25 +2970,37 @@ pub fn reset_tlceval_cache() {
 #[inline(never)]
 fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
     // Lazy/short-circuit builtins.
-    match b {
-        Bi::Assert => {
+    if b.lazy_args() {
+        if let Some(r) = eval_lazy_builtin(ctx, b, args, env) {
+            return r;
+        }
+    }
+    eval_builtin_strict(ctx, ir, b, args, env)
+}
+
+/// The builtins of `Bi::lazy_args`: None if the arguments are to be
+/// evaluated after all (`TLCEval` of a state-level expression).
+#[inline(never)]
+fn eval_lazy_builtin(ctx: &Ctx, b: Bi, args: &[IrRef], env: &Env) -> Option<VResult<Value>> {
+    Some(match b {
+        Bi::Assert => (|| {
             let c = eval(ctx, &args[0], env)?;
             match c {
-                Value::Bool(true) => return Ok(TRUE),
+                Value::Bool(true) => Ok(TRUE),
                 Value::Bool(false) => {
                     let out = eval(ctx, &args[1], env)?;
                     let s = match &out {
                         Value::Str(s) => format!("\"{}\"", s),
                         v => ppr(v),
                     };
-                    return Err(EvalError::code(ec::TLC_VALUE_ASSERT_FAILED, vec![s]));
+                    Err(EvalError::code(ec::TLC_VALUE_ASSERT_FAILED, vec![s]))
                 }
-                v => return Err(crate::modules::arg_err("first", "Assert", "boolean", &v)),
+                v => Err(crate::modules::arg_err("first", "Assert", "boolean", &v)),
             }
-        }
-        Bi::AssertError => {
+        })(),
+        Bi::AssertError => (|| {
             let expected = eval(ctx, &args[0], env)?;
-            return match eval(ctx, &args[1], env) {
+            match eval(ctx, &args[1], env) {
                 Ok(_) => Ok(FALSE),
                 Err(e) => {
                     let msg = crate::checker::error_text(&e);
@@ -2992,61 +3008,59 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
                         Value::str(&msg).equals(&expected).unwrap_or(false),
                     ))
                 }
-            };
-        }
-        _ => {}
-    }
-    match b {
+            }
+        })(),
         Bi::TLCDefer => {
             defer(ctx, &args[0], env);
-            return Ok(TRUE);
+            Ok(TRUE)
         }
-        Bi::PickSuccessor => {
-            return pick_successor(ctx, &args[0], env).map_err(|e| {
-                crate::modules::wrap_evaluation(
+        Bi::PickSuccessor => pick_successor(ctx, &args[0], env).map_err(|e| {
+            crate::modules::wrap_evaluation(
                 "public static synchronized tlc2.value.impl.Value tlc2.module.TLCExt.pickSuccessor",
                 e,
             )
-            })
+        }),
+        Bi::TLCEvalDefinition => tlc_eval_definition(ctx, &args[0], env).map_err(|e| {
+            crate::modules::wrap_evaluation(
+                "public static tlc2.value.impl.Value tlc2.module.TLCExt.tlcDefByName",
+                e,
+            )
+        }),
+        Bi::TLCCache => match tlc_cache(ctx, args, env) {
+            Some(v) => v,
+            // Action- or temporal-level expression: nothing is cached
+            // (tlcEval2 returns null and Tool evaluates the TLA+ definition).
+            None => eval(ctx, &args[0], env),
+        },
+        Bi::TLCEval if !args[0].uses_state() && env.0.is_none() => (|| {
+            // TLCEval.tlcEvalConst: the value of a constant-level expression is
+            // stored in the semantic graph (computed once).
+            let k = Arc::as_ptr(&args[0]) as *const u8 as usize;
+            if let Some(v) = TLCEVAL_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|m| m.get(&k).cloned())
+            {
+                return Ok(v);
+            }
+            let v = crate::modules::tlc_eval_const(eval(ctx, &args[0], env)?)?;
+            TLCEVAL_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(Default::default)
+                .insert(k, v.clone());
+            Ok(v)
+        })(),
+        Bi::IOSerialize | Bi::ReplaceFirstSubSeq => {
+            crate::modules::fallback_override(ctx, b, &args[0], env)
         }
-        Bi::TLCEvalDefinition => {
-            return tlc_eval_definition(ctx, &args[0], env).map_err(|e| {
-                crate::modules::wrap_evaluation(
-                    "public static tlc2.value.impl.Value tlc2.module.TLCExt.tlcDefByName",
-                    e,
-                )
-            })
-        }
-        _ => {}
-    }
-    if b == Bi::TLCCache {
-        if let Some(v) = tlc_cache(ctx, args, env) {
-            return v;
-        }
-        // Action- or temporal-level expression: nothing is cached
-        // (tlcEval2 returns null and Tool evaluates the TLA+ definition).
-        return eval(ctx, &args[0], env);
-    }
-    if b == Bi::TLCEval && !args[0].uses_state() && env.0.is_none() {
-        // TLCEval.tlcEvalConst: the value of a constant-level expression is
-        // stored in the semantic graph (computed once).
-        let k = Arc::as_ptr(&args[0]) as *const u8 as usize;
-        if let Some(v) = TLCEVAL_CACHE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|m| m.get(&k).cloned())
-        {
-            return Ok(v);
-        }
-        let v = crate::modules::tlc_eval_const(eval(ctx, &args[0], env)?)?;
-        TLCEVAL_CACHE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(Default::default)
-            .insert(k, v.clone());
-        return Ok(v);
-    }
+        _ => return None,
+    })
+}
+
+#[inline(always)]
+fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
     // Fast path: integer arithmetic/comparison on two ints, without
     // allocating an argument vector. Anything else (non-ints, overflow,
     // a non-positive modulus) falls back to the general path with the same,

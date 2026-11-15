@@ -1,0 +1,1 @@
+{"counterexample":{"action":[[[1,{"x":0,"y":"a"}],{"name":"Inc","location":{"beginLine":5,"beginColumn":11,"endLine":5,"endColumn":44,"module":"C1"},"context":{"n":2},"parameters":["n"]},[2,{"x":2,"y":"a"}]]],"state":[[1,{"x":0,"y":"a"}],[2,{"x":2,"y":"a"}]]},"vars":["x","y"]}

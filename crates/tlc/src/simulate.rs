@@ -295,7 +295,7 @@ pub(crate) struct Sim<'m> {
 
 /// Name and location of the action attached to initial states
 /// (`Tool.getInitStates`: the last init conjunct).
-fn init_action_info(spec: &Spec, init: &IrRef) -> (Option<String>, String, IrRef) {
+pub(crate) fn init_action_info(spec: &Spec, init: &IrRef) -> (Option<String>, String, IrRef) {
     let mut ir = init.clone();
     if let IrKind::And(items) = &init.kind {
         if let Some(l) = items.last() {
@@ -315,7 +315,7 @@ fn init_action_info(spec: &Spec, init: &IrRef) -> (Option<String>, String, IrRef
 }
 
 /// `RecordValue(Action)`: [name |-> .., location |-> [beginLine |-> .., ...]].
-fn action_record(spec: &Spec, name: Option<&str>, ir: Option<&IrRef>) -> Value {
+pub(crate) fn action_record(spec: &Spec, name: Option<&str>, ir: Option<&IrRef>) -> Value {
     let loc = match ir {
         Some(ir) => {
             let sp = ir.span;
@@ -426,7 +426,8 @@ impl<'m> Sim<'m> {
 
     /// Print `nodes` as an error trace (TLC_STATE_PRINT2 per state); the
     /// successor handed to ALIAS is `succ(i)`.
-    fn print_nodes(&self, nodes: &[&Node], succ: &dyn Fn(usize) -> Option<usize>) {
+    fn print_nodes(&self, nodes: &[&Node], succ: &dyn Fn(usize) -> Option<usize>) -> Vec<Shown> {
+        let mut out = Vec::with_capacity(nodes.len());
         let mut last: Option<Shown> = None;
         for (i, n) in nodes.iter().enumerate() {
             let su = succ(i).map(|k| nodes[k].state.clone());
@@ -439,8 +440,40 @@ impl<'m> Sim<'m> {
             with_shared(|s| s.trace = prefix);
             let sh = self.shown(&n.state, n.level, su.as_deref().map(|v| &v[..]));
             print_shown(&self.spec, i + 1, &self.info(n), &sh, last.as_ref());
+            out.push(sh.clone());
             last = Some(sh);
         }
+        out
+    }
+
+    /// `RecordValue(TLCState.getAction())` of a trace node.
+    fn action_record_of(&self, n: &Node) -> Value {
+        match n.action {
+            Some(a) => crate::ce::action_record(&self.spec, &self.m.actions[a]),
+            None => self.action_recs[0].clone(),
+        }
+    }
+
+    /// `SimulationWorkerError.getTrace()`: the behavior with its ALIAS (the
+    /// ALIAS of a state is evaluated on the step to its successor).
+    fn ce_of(&self, nodes: &[Node]) -> Value {
+        let steps: Vec<crate::ce::Step> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let succ = nodes.get(i + 1).map(|x| &x.state[..]);
+                self.set_action(n);
+                crate::ce::Step {
+                    num: n.level.max(0) as usize,
+                    state: crate::ce::shown_record(
+                        &self.spec,
+                        &self.shown(&n.state, n.level, succ),
+                    ),
+                    action: self.action_record_of(n),
+                }
+            })
+            .collect();
+        crate::ce::build(&steps, None, true)
     }
 }
 
@@ -465,8 +498,9 @@ fn states_equal(a: &[Value], b: &[Value]) -> bool {
 enum ErrKind {
     /// MP.printError(code, params) followed by the behavior.
     Normal(i32, Vec<String>),
-    /// Liveness counterexample (already printed).
-    Live,
+    /// Liveness counterexample (already printed), with its
+    /// `TLCExt!CounterExample`.
+    Live(Value),
     /// Evaluation error (TLCRuntimeException).
     Runtime(EvalError),
 }
@@ -480,7 +514,7 @@ impl SimErr {
     fn code(&self) -> i32 {
         match &self.kind {
             ErrKind::Normal(c, _) => *c,
-            ErrKind::Live => ec::TLC_TEMPORAL_PROPERTY_VIOLATED,
+            ErrKind::Live(_) => ec::TLC_TEMPORAL_PROPERTY_VIOLATED,
             ErrKind::Runtime(e) if e.eval_exception => ec::GENERAL,
             ErrKind::Runtime(e) => e.code.unwrap_or(ec::GENERAL),
         }
@@ -499,14 +533,20 @@ struct LivePrinter<'a, 'm> {
 }
 
 impl<'a, 'm> TracePrinter for LivePrinter<'a, 'm> {
-    fn print_states(&self, idxs: &[usize]) {
+    fn print_states(&self, idxs: &[usize]) -> Vec<Value> {
         let nodes: Vec<&Node> = idxs.iter().map(|&i| &self.trace[i]).collect();
         // LiveCheck1 hands the *previous* printed state to evalAlias.
         self.sim
-            .print_nodes(&nodes, &|i| if i == 0 { None } else { Some(i - 1) });
+            .print_nodes(&nodes, &|i| if i == 0 { None } else { Some(i - 1) })
+            .iter()
+            .map(|s| crate::ce::shown_record(&self.sim.spec, s))
+            .collect()
     }
     fn info(&self, idx: usize) -> String {
         self.sim.info(&self.trace[idx])
+    }
+    fn action(&self, idx: usize) -> Value {
+        self.sim.action_record_of(&self.trace[idx])
     }
 }
 
@@ -867,9 +907,9 @@ impl<'a, 'm> Worker<'a, 'm> {
             let printer = LivePrinter { sim, trace: &trace };
             match livecheck1::check_trace(lc, &ts, &printer) {
                 Ok(Live1Result::Ok) => {}
-                Ok(Live1Result::Violated) => {
+                Ok(Live1Result::Violated(ce)) => {
                     return TraceOutcome::Error(SimErr {
-                        kind: ErrKind::Live,
+                        kind: ErrKind::Live(ce),
                         trace,
                     })
                 }
@@ -1146,7 +1186,17 @@ pub fn simulate(
                         crate::checker::shown_to_string(&spec, &sim.shown(&s, 1, None), None);
                     let err =
                         mp::print_error(ec::TLC_INVARIANT_VIOLATED_INITIAL, &[name.clone(), text]);
-                    crate::checker::post_conditions_on_error(&spec);
+                    // checkPostConditionWithCounterExample(new CounterExample(curState))
+                    let ce = crate::ce::build(
+                        &[crate::ce::Step {
+                            num: 1,
+                            state: crate::ce::state_record(&spec, &s),
+                            action: crate::ce::unknown_action(),
+                        }],
+                        None,
+                        true,
+                    );
+                    let _ = crate::checker::check_post_conditions_ce(&spec, ce);
                     return err;
                 }
                 Err(e) => {
@@ -1238,7 +1288,7 @@ pub fn simulate(
     if let Some(err) = &result {
         error_code = err.code();
         match &err.kind {
-            ErrKind::Live => summary(aril),
+            ErrKind::Live(_) => summary(aril),
             ErrKind::Runtime(e) if e.eval_exception => {
                 // Not a TLCRuntimeException: MP.ECGeneralMsg("", e).
                 mp::print_error(
@@ -1264,11 +1314,14 @@ pub fn simulate(
         }
     }
     let pc = match &result {
-        // checkPostConditionWithCounterExample (TLCExt!CounterExample unsupported).
+        // checkPostConditionWithCounterExample(result.error().getCounterExample())
         Some(e) if !e.trace.is_empty() => {
+            let ce = match &e.kind {
+                ErrKind::Live(ce) => ce.clone(),
+                _ => sim.ce_of(&e.trace),
+            };
             runtime().level.store(0, Relaxed);
-            crate::checker::post_conditions_on_error(&spec);
-            0
+            crate::checker::check_post_conditions_ce(&spec, ce).unwrap_or(0)
         }
         _ => check_post_conditions(&spec),
     };

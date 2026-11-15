@@ -30,6 +30,8 @@ pub struct OpInfo {
     /// Total number of argument slots (instance params + own params).
     pub nargs: usize,
     pub own_params: usize,
+    /// Names of the operator's own parameters (`OpDefNode.getParams()`).
+    pub params: Vec<String>,
     pub body: Option<IrRef>,
     /// For function definitions `f[x \in S] == e`.
     pub fcn: Option<(Vec<BoundIr>, IrRef)>,
@@ -127,6 +129,10 @@ pub struct Overrides {
     pub subst: HashMap<String, String>,
     /// `[Mod] lhs <- rhs` substitutions.
     pub mod_subst: HashMap<(String, String), String>,
+    /// Values of constants declared in a given module (TLC's
+    /// `ParameterizedSpecObj.processConstantsForModule`: `-dumpTrace` and
+    /// `-loadTrace` set the file constants of their modules).
+    pub mod_values: HashMap<(String, String), Value>,
 }
 
 impl std::fmt::Debug for Spec {
@@ -178,6 +184,10 @@ pub struct Compiler<'a> {
     /// AST node: Java sets the override on the OpDefNode itself, so it also
     /// applies to references from INSTANCE'd modules.
     overridden_defs: HashMap<*const ast::OpDef, crate::value::Value>,
+    /// Modules loaded for -dumpTrace & co. that the root does not extend.
+    injected: std::collections::HashSet<String>,
+    /// Operators with an override that falls back to their definition.
+    fallback_overrides: HashMap<OpId, Bi>,
 }
 
 fn err<T>(msg: impl Into<String>, module: &str, span: Span) -> CResult<T> {
@@ -214,6 +224,26 @@ impl<'a> Compiler<'a> {
             nested_outer: HashMap::new(),
             current_op: None,
             overridden_defs: HashMap::new(),
+            fallback_overrides: HashMap::new(),
+            injected: {
+                fn ext(ms: &ModuleSet, m: &str, out: &mut std::collections::HashSet<String>) {
+                    if !out.insert(m.to_string()) {
+                        return;
+                    }
+                    if let Some(md) = ms.get(m) {
+                        for e in &md.extends {
+                            ext(ms, e, out);
+                        }
+                    }
+                }
+                let mut visible = std::collections::HashSet::new();
+                ext(ms, &ms.root, &mut visible);
+                ms.injected
+                    .iter()
+                    .filter(|m| !visible.contains(*m))
+                    .cloned()
+                    .collect()
+            },
         }
     }
 
@@ -341,6 +371,11 @@ impl<'a> Compiler<'a> {
                                     id,
                                     inst.as_ref().map(|i| i.total).unwrap_or(0),
                                 );
+                                if let Some(b) =
+                                    crate::builtins::fallback_override_for(module, &d.name)
+                                {
+                                    self.fallback_overrides.insert(op, b);
+                                }
                                 Entry::Op(op)
                             }
                         }
@@ -413,10 +448,15 @@ impl<'a> Compiler<'a> {
     fn new_op(&mut self, d: Rc<ast::OpDef>, ctx: usize, prefix: usize) -> OpId {
         let own = d.arity();
         let module = self.ctxs[ctx].mod_idx;
+        let params = match &d.kind {
+            DefKind::Op { params, .. } => params.iter().map(|p| p.name().to_string()).collect(),
+            _ => vec![],
+        };
         self.ops.push(OpInfo {
             name: d.name.clone(),
             nargs: prefix + own,
             own_params: own,
+            params,
             body: None,
             fcn: None,
             module,
@@ -1267,8 +1307,12 @@ impl<'a> Compiler<'a> {
                 return Ok(self.mk(ctx, kd, sp));
             }
         }
-        // Configuration substitution in the root namespace.
-        if !via_path && self.ctxs[ctx].inst_key == 0 {
+        // Configuration substitution in the root namespace (not in the
+        // modules of -dumpTrace & co., whose names the root cannot resolve).
+        if !via_path
+            && self.ctxs[ctx].inst_key == 0
+            && !self.injected.contains(&self.ctxs[ctx].module.name)
+        {
             if let Some(rhs) = self.ov.subst.get(name).cloned() {
                 // Inside the replacing operator itself, the name refers to the
                 // original definition (SpecProcessor.allowCyclicRedefinitions).
@@ -1317,7 +1361,11 @@ impl<'a> Compiler<'a> {
             Entry::Var(i) => IrKind::Var(i),
             Entry::Const(i) => {
                 let cname = &self.consts_name(i);
-                match self.ov.values.get(cname.as_str()) {
+                let mv = self
+                    .ov
+                    .mod_values
+                    .get(&(self.ctxs[ctx].module.name.clone(), cname.clone()));
+                match mv.or_else(|| self.ov.values.get(cname.as_str())) {
                     // An operator constant defined pointwise (OpRcdValue).
                     Some(v @ Value::Op(_)) if !args.is_empty() => {
                         let f = self.mk(ctx, IrKind::Lit(v.clone()), sp);
@@ -1418,6 +1466,17 @@ impl<'a> Compiler<'a> {
                 return Ok(r);
             }
         };
+        // A CommunityModules override that may decline (returns null in
+        // Java, so that TLC evaluates the TLA+ definition): the call is
+        // wrapped, and evaluated if the override does not apply.
+        if let IrKind::Call(id, a) = &kind {
+            if !a.is_empty() {
+                if let Some(b) = self.fallback_overrides.get(id).copied() {
+                    let call = self.mk(ctx, kind, sp);
+                    return Ok(self.mk(ctx, IrKind::Builtin(b, vec![call]), sp));
+                }
+            }
+        }
         Ok(self.mk(ctx, kind, sp))
     }
 
@@ -1616,6 +1675,30 @@ impl<'a> Compiler<'a> {
         Ok(c)
     }
 
+    /// A reference to the zero-arity definition `name` of `module`, which
+    /// need not be extended by the root module (TLC looks up the operators
+    /// of `-postCondition`, `-dumpTrace` and `-loadTrace` in their module).
+    pub fn module_op(&mut self, module: &str, name: &str) -> CResult<IrRef> {
+        self.ensure_root()?;
+        self.current_op = None;
+        let c = self.ctx_for(module, None, 0)?;
+        let r = match self.ctxs[c].ns.get(name).map(|x| x.0.clone()) {
+            // No location of its own (like a configuration name): error
+            // call stacks start at the definition's body.
+            Some(Entry::Op(id)) => self.mk(c, IrKind::Call(id, vec![]), Span::default()),
+            Some(Entry::Lit(v)) => self.mk(c, IrKind::Lit(v), Span::default()),
+            _ => {
+                return err(
+                    format!("Could not find operator: {} in module: {}", name, module),
+                    module,
+                    Span::default(),
+                )
+            }
+        };
+        self.drain()?;
+        Ok(r)
+    }
+
     /// Compile a standalone expression in the root module's context.
     pub fn root_expr(&mut self, e: &ast::Expr) -> CResult<IrRef> {
         self.ensure_root()?;
@@ -1749,6 +1832,8 @@ fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
         // is never part of a precomputed constant definition.
         Builtin(Bi::TLCGet, _) => true,
         Builtin(Bi::Trace, _) => true,
+        // CounterExample and _TLCState are annotated minLevel = 1 as well.
+        Builtin(Bi::CounterExample, _) | Builtin(Bi::TLCTraceState, _) => true,
         // PickSuccessor has minLevel = ActionLevel; TLCEvalDefinition cannot be
         // evaluated while Java processes the constant definitions (no spec
         // processor yet).

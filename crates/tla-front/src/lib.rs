@@ -93,6 +93,9 @@ pub struct ModuleSet {
     /// The modules as parsed, before subexpression names were rewritten
     /// (`selectors::rewrite`); used by the semantic analysis.
     pub parsed: HashMap<String, Rc<Module>>,
+    /// Modules loaded with the spec without being extended by the root
+    /// module ([`load_with_extra`]).
+    pub injected: Vec<String>,
 }
 
 impl ModuleSet {
@@ -165,6 +168,18 @@ pub fn library_paths() -> Vec<PathBuf> {
 /// bundled standard modules, and finally (monolith specs) a module of that
 /// name defined later in the root file itself.
 pub fn load(root_file: &Path, extra_paths: &[PathBuf]) -> Result<ModuleSet, FrontError> {
+    load_with_extra(root_file, extra_paths, &[])
+}
+
+/// [`load`], additionally loading the modules `extra` as if the root module
+/// listed them as extendees (TLC's `ParameterizedSpecObj`: the modules of
+/// `-dumpTrace`, `-loadTrace` and `-postCondition` are parsed with the spec
+/// but not merged into the root module's namespace).
+pub fn load_with_extra(
+    root_file: &Path,
+    extra_paths: &[PathBuf],
+    extra: &[String],
+) -> Result<ModuleSet, FrontError> {
     let root = parse_file(root_file)?;
     check_file_name(&root, root_file)?;
     let dir = root_file
@@ -174,7 +189,7 @@ pub fn load(root_file: &Path, extra_paths: &[PathBuf]) -> Result<ModuleSet, Fron
     let mut sp = vec![dir];
     sp.extend(extra_paths.iter().cloned());
     sp.extend(library_paths());
-    let mut set = load_with(root, sp, Some(root_file.to_path_buf()))?;
+    let mut set = load_with(root, sp, Some(root_file.to_path_buf()), extra)?;
     set.root_file = Some(root_file.to_path_buf());
     intern_string_literals(&set);
     selectors::rewrite(&mut set);
@@ -182,7 +197,7 @@ pub fn load(root_file: &Path, extra_paths: &[PathBuf]) -> Result<ModuleSet, Fron
 }
 
 pub fn load_from(root: Module, search_path: Vec<PathBuf>) -> Result<ModuleSet, FrontError> {
-    let set = load_with(root, search_path, None)?;
+    let set = load_with(root, search_path, None, &[])?;
     intern_string_literals(&set);
     Ok(set)
 }
@@ -277,6 +292,10 @@ pub fn intern_string_literals(set: &ModuleSet) {
         visiting.push(name.to_string());
         let (mut ext, mut inst) = (vec![], vec![]);
         file_deps(m, &mut ext, &mut inst);
+        if name == set.root {
+            // TLC's ParameterizedSpecObj adds its modules as extendees of the root.
+            ext.extend(set.injected.iter().cloned());
+        }
         for d in ext.iter().chain(inst.iter()) {
             if !nested.contains(d) {
                 calc(set, d, nested, visiting, out);
@@ -531,6 +550,7 @@ fn load_with(
     root: Module,
     search_path: Vec<PathBuf>,
     root_file: Option<PathBuf>,
+    extra: &[String],
 ) -> Result<ModuleSet, FrontError> {
     let mut set = ModuleSet {
         root: root.name.clone(),
@@ -539,35 +559,136 @@ fn load_with(
         search_path,
         root_file,
         parsed: HashMap::new(),
+        injected: extra.to_vec(),
     };
     let root = Rc::new(root);
     register(&mut set, root.clone());
-    let mut work = vec![root];
-    while let Some(m) = work.pop() {
-        for dep in deps(&m) {
-            if set.modules.contains_key(&dep) {
-                continue;
-            }
+    // SpecObj.loadSpec: repeatedly resolve the first unresolved EXTENDS name
+    // found by a depth-first traversal from the root
+    // (findNextUnresolvedExtention), and only then INSTANCE names
+    // (findNextUnresolvedInstantiation). Parse order determines the order in
+    // which identifiers are interned.
+    let mut resolved: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    loop {
+        let next = {
+            let mut seen = std::collections::HashSet::new();
+            next_unresolved(&set, &root.name, extra, &resolved, true, &mut seen)
+        }
+        .or_else(|| {
+            let mut seen = std::collections::HashSet::new();
+            next_unresolved(&set, &root.name, extra, &resolved, false, &mut seen)
+        });
+        let Some((dep, from)) = next else { break };
+        if !set.modules.contains_key(&dep) {
+            let from_file = set
+                .modules
+                .get(&from)
+                .map(|m| m.file.clone())
+                .unwrap_or_default();
             let md = Rc::new(
-                find_module(&set.search_path, set.root_file.as_deref(), &dep, &m.file).map_err(
+                find_module(&set.search_path, set.root_file.as_deref(), &dep, &from_file).map_err(
                     |mut e| {
                         if e.msg.starts_with("Cannot find source file") {
                             // SpecObj: "Cannot find source file for module X imported in module M."
                             let msg = format!(
                                 "Cannot find source file for module {} imported in module {}.",
-                                dep, m.name
+                                dep, from
                             );
-                            e.sany_fatal = Some(format!("In module {}\n\n{}", m.name, msg));
+                            e.sany_fatal = Some(format!("In module {}\n\n{}", from, msg));
                         }
                         e
                     },
                 )?,
             );
-            register(&mut set, md.clone());
-            work.push(md);
+            register(&mut set, md);
         }
+        resolved.entry(from).or_default().insert(dep);
     }
     Ok(set)
+}
+
+/// Extendees, instancees and inner modules of a module (`ModulePointer`).
+fn relatives(m: &Module) -> (Vec<String>, Vec<String>, Vec<Rc<Module>>) {
+    let mut inst = vec![];
+    let mut inner = vec![];
+    for u in &m.units {
+        match u {
+            Unit::Instance(i) => inst.push(i.module.clone()),
+            Unit::Def(d) => {
+                if let ast::DefKind::Inst { inst: i, .. } = &d.kind {
+                    inst.push(i.module.clone());
+                }
+                collect_expr_instances(d, &mut inst);
+            }
+            Unit::Module(md) => inner.push(md.clone()),
+            _ => {}
+        }
+    }
+    (m.extends.clone(), inst, inner)
+}
+
+/// `SpecObj.findNextUnresolvedExtentionBody` (`ext`) /
+/// `findNextUnresolvedInstantiationBody` (`!ext`): the next module name to
+/// resolve and the module that refers to it. Names of inner (nested)
+/// modules resolve without loading a file.
+fn next_unresolved(
+    set: &ModuleSet,
+    name: &str,
+    extra: &[String],
+    resolved: &HashMap<String, std::collections::HashSet<String>>,
+    ext: bool,
+    seen: &mut std::collections::HashSet<String>,
+) -> Option<(String, String)> {
+    if !seen.insert(name.to_string()) {
+        return None;
+    }
+    let m = set.modules.get(name)?.clone();
+    let (mut exts, insts, inner) = relatives(&m);
+    if name == set.root {
+        // ParameterizedSpecObj: rootModule.getRelatives().addExtendee(..)
+        exts.extend(extra.iter().cloned());
+    }
+    let is_resolved = |d: &String| {
+        resolved.get(name).is_some_and(|r| r.contains(d))
+            || (set.modules.contains_key(d) && is_inner_module(set, d))
+    };
+    let firsts = if ext { &exts } else { &insts };
+    for d in firsts {
+        if !is_resolved(d) {
+            return Some((d.clone(), name.to_string()));
+        }
+    }
+    for d in &exts {
+        if is_resolved(d) {
+            if let Some(r) = next_unresolved(set, d, extra, resolved, ext, seen) {
+                return Some(r);
+            }
+        }
+    }
+    for d in &insts {
+        if is_resolved(d) {
+            if let Some(r) = next_unresolved(set, d, extra, resolved, ext, seen) {
+                return Some(r);
+            }
+        }
+    }
+    for md in &inner {
+        if let Some(r) = next_unresolved(set, &md.name, extra, resolved, ext, seen) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// Is `name` a module nested in another module (not a file of its own)?
+fn is_inner_module(set: &ModuleSet, name: &str) -> bool {
+    fn has(m: &Module, name: &str) -> bool {
+        m.units.iter().any(|u| match u {
+            Unit::Module(inner) => inner.name == name || has(inner, name),
+            _ => false,
+        })
+    }
+    set.modules.values().any(|m| m.name != name && has(m, name))
 }
 
 fn register(set: &mut ModuleSet, m: Rc<Module>) {
@@ -581,30 +702,6 @@ fn register(set: &mut ModuleSet, m: Rc<Module>) {
         set.order.push(m.name.clone());
         set.modules.insert(m.name.clone(), m);
     }
-}
-
-fn deps(m: &Module) -> Vec<String> {
-    let mut out = m.extends.clone();
-    fn walk(units: &[Unit], out: &mut Vec<String>) {
-        for u in units {
-            match u {
-                Unit::Instance(i) => out.push(i.module.clone()),
-                Unit::Def(d) => {
-                    if let ast::DefKind::Inst { inst, .. } = &d.kind {
-                        out.push(inst.module.clone());
-                    }
-                    collect_expr_instances(d, out);
-                }
-                Unit::Module(inner) => {
-                    out.extend(inner.extends.iter().cloned());
-                    walk(&inner.units, out);
-                }
-                _ => {}
-            }
-        }
-    }
-    walk(&m.units, &mut out);
-    out
 }
 
 fn collect_expr_instances(d: &ast::OpDef, out: &mut Vec<String>) {

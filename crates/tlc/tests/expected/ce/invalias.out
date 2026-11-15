@@ -1,0 +1,31 @@
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ xx = 0
+/\ yy = "a"
+/\ nxt = 2
+State 2: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ xx = 2
+/\ yy = "a"
+/\ nxt = 2
+"CounterExample written: <DUMP>"
+[ state |->
+      { <<1, [xx |-> 0, yy |-> "a", nxt |-> 2]>>,
+        <<2, [xx |-> 2, yy |-> "a", nxt |-> 2]>> },
+  action |->
+      { << <<1, [xx |-> 0, yy |-> "a", nxt |-> 2]>>,
+           [ name |-> "Inc",
+             location |->
+                 [ beginLine |-> 5,
+                   beginColumn |-> 11,
+                   endLine |-> 5,
+                   endColumn |-> 44,
+                   module |-> "C1" ],
+             context |-> [n |-> 2],
+             parameters |-> <<"n">> ],
+           <<2, [xx |-> 2, yy |-> "a", nxt |-> 2]>> >> } ]
+<<[xx |-> 0, yy |-> "a", nxt |-> 2], [xx |-> 2, yy |-> "a", nxt |-> 2]>>
+4 states generated, 4 distinct states found, 2 states left on queue.
+The depth of the complete state graph search is 2.

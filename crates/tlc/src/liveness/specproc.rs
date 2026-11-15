@@ -35,6 +35,10 @@ pub struct ConfigNames {
 pub struct Processed {
     pub init_preds: Vec<(IrRef, Env)>,
     pub next: Option<(IrRef, Env)>,
+    /// The next-state relation was found inside the body of an operator of an
+    /// INSTANCE with substitutions: Java's action is the `SubstInNode`
+    /// itself, without a name (`new Action(.., subst, con, null)`).
+    pub next_in_subst: bool,
     /// Fairness conditions of the behavior spec (`tool.getTemporals`).
     pub temporals: Vec<TemporalPred>,
     temporal_is_prop: Vec<bool>,
@@ -85,6 +89,9 @@ struct Proc<'a> {
     /// processConfigProps' `subs` is non-empty: the property is inside the
     /// body of an operator defined in an INSTANCE with substitutions.
     in_subs: bool,
+    /// Depth of instance operators (with substitutions) entered while the
+    /// behavior spec is processed.
+    spec_subs: usize,
 }
 
 impl<'a> Proc<'a> {
@@ -224,16 +231,22 @@ impl<'a> Proc<'a> {
                                 Err(_) => {}
                             }
                         }
+                        let inst = op.inst_action.is_some() as usize;
                         stack.push(name);
+                        self.spec_subs += inst;
                         let r = self.spec_formula(&body, &Env::empty(), stack);
+                        self.spec_subs -= inst;
                         stack.pop();
                         return r;
                     }
                 } else if let Some(body) = op.body.clone() {
+                    let inst = op.inst_action.is_some() as usize;
                     let e2 = bind_lazy(args, env);
                     let name = op.name.clone();
                     stack.push(name);
+                    self.spec_subs += inst;
                     let r = self.spec_formula(&body, &e2, stack);
+                    self.spec_subs -= inst;
                     stack.pop();
                     return r;
                 }
@@ -268,6 +281,7 @@ impl<'a> Proc<'a> {
                         return Err(perr(ec::TLC_CANT_HANDLE_TOO_MANY_NEXT_STATE_RELS, &[]));
                     }
                     self.out.next = Some((a.clone(), env.clone()));
+                    self.out.next_in_subst = self.spec_subs > 0;
                     return Ok(());
                 }
                 if self.level(arg, env) <= 1 {
@@ -368,7 +382,14 @@ impl<'a> Proc<'a> {
 
     /// [`Self::props`] on an operator body; `inst` if the operator is defined
     /// in an INSTANCE with substitutions (its body is a SubstInNode).
-    fn props_in(&mut self, inst: bool, name: &str, cname: &str, ir: &IrRef, env: &Env) -> Result<(), PErr> {
+    fn props_in(
+        &mut self,
+        inst: bool,
+        name: &str,
+        cname: &str,
+        ir: &IrRef,
+        env: &Env,
+    ) -> Result<(), PErr> {
         let saved = self.in_subs;
         self.in_subs |= inst;
         let r = self.props(name, cname, ir, env);
@@ -597,6 +618,7 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
         props,
         out: Processed::default(),
         in_subs: false,
+        spec_subs: 0,
     };
     p.invariants(&names.invariants)?;
 
@@ -615,7 +637,10 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
                 let body = spec.ops[id].body.clone();
                 if let Some(b) = body {
                     let mut stack = vec![];
+                    let inst = spec.ops[id].inst_action.is_some() as usize;
+                    p.spec_subs += inst;
                     p.spec_formula(&b, &Env::empty(), &mut stack)?;
+                    p.spec_subs -= inst;
                 }
             }
             Def::Val(v) => {

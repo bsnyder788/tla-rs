@@ -15,10 +15,10 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
 | ModelCheckerTestCase (generated) | 706 | 708 | 708 | 131 |
-| Unit tests ported by hand | 22 | 232 | 232 | 10 |
+| Unit tests ported by hand | 23 | 267 | 267 | 13 |
 | Ported in `crates/tla-front/tests` (data-driven) | 20 | 29 | see below | see below |
-| Not yet ported | 142 | 914 | 0 | - |
-| **All** | 890 | 1883 | 940 | 141 |
+| Not yet ported | 141 | 879 | 0 | - |
+| **All** | 890 | 1883 | 975 | 144 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -35,6 +35,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 4 | ignored in Java: TESpec Bug |
 | 4 | port: overrides beforeSetUp() in Github432Test |
 | 3 | ignored in Java: no reason given |
+| 3 | port: hand-ported in tests/dump_states.rs |
 | 3 | ignored in Java: FP64 only uses the low byte of each char |
 | 2 | ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC also writes the TE spec assertNoTE |
 | 2 | port: unknown identifier `Values` |
@@ -48,7 +49,6 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 1 | ignored in Java: excluded in customBuild.xml as a known test failure (test-model/pcal/TestPCandStack.tla does  |
 | 1 | ignored in Java: never run by the Java build (not **/*Test*.java); with more than one worker (availableProcess |
 | 1 | port: overrides getStateWriter() in DotConstrainedTest |
-| 1 | port: setup: unknown identifier `System` |
 | 1 | port: overrides beforeSetUp() in ElevatedSanyWarning |
 | 1 | ignored in Java: TESpec Bug - Monolith |
 
@@ -236,7 +236,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.DiffTraceTypeChangeTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.DistributedTrace` | `ported_tool.rs` | 1 | ignored: ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC also writes the TE spec assertNoTESpec forbids and exits 12, not SUCCESS |
 | `tlc2.tool.DotConstrainedTest` | `ported_tool.rs` | 1 | ignored: port: overrides getStateWriter() in DotConstrainedTest; setup: field access ('field', ('name', 'DotConstrainedTest'), 'class'); unknown identifier `... |
-| `tlc2.tool.DumpAsDotTest` | `ported_tool.rs` | 1 | ignored: port: setup: unknown identifier `System`; local of type File; unknown identifier `dumpFile`; local of type InputStream; unknown identifier `Arrays` |
+| `tlc2.tool.DumpAsDotTest` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/dump_states.rs |
 | `tlc2.tool.ElevatedSanyWarning` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in ElevatedSanyWarning; setup: unknown identifier `TEST_SPEC_PATH` |
 | `tlc2.tool.EmptyExistentialQuantifierTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.EmptySetEqAssumeTest` | `ported_tool.rs` | 1 | ported |
@@ -264,7 +264,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github1134fTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1145Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1145bTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github1147Test` | `ported_tool.rs` | 1 | ignored: port: setup: field access ('field', ('name', 'Github1147Test'), 'dumpFilePath'); unknown identifier `Files`; unsupported `try` statement |
+| `tlc2.tool.Github1147Test` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/dump_states.rs |
 | `tlc2.tool.Github1161Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1161ViolatedTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1198aTest` | `ported_tool.rs` | 1 | ported |
@@ -303,7 +303,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github1445kTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1445lTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1455Test` | `ported_tool.rs` | 1 | ignored: port: field access ('field', ('name', 'NullPointerException'), 'class') |
-| `tlc2.tool.Github1476MissingCommunityModulesTest` | `ported_tool.rs` | 1 | ignored: port: overrides getResolver() in Github1476MissingCommunityModulesTest |
+| `tlc2.tool.Github1476MissingCommunityModulesTest` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/counterexample.rs |
 | `tlc2.tool.Github1476Test` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github1476Test; setup: unknown identifier `CBOR_FILE`; unknown identifier `Files` |
 | `tlc2.tool.Github1487InfiniteTest` | `ported_tool.rs` | 1 | ignored: ignored in Java: https://github.com/tlaplus/tlaplus/issues/1487; port: overrides beforeSetUp() in Github1487InfiniteTest |
 | `tlc2.tool.Github1487Test` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github1487Test |
@@ -314,7 +314,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github361Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github362Test` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github362Test |
 | `tlc2.tool.Github391Test` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github407Test` | `ported_tool.rs` | 1 | ignored: port: setup: field access ('field', ('name', 'Github407Test'), 'dumpFilePath'); unknown identifier `Files`; unsupported `try` statement |
+| `tlc2.tool.Github407Test` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/dump_states.rs |
 | `tlc2.tool.Github432Test` | `ported_tool.rs` | 4 | ignored: port: overrides beforeSetUp() in Github432Test; overrides beforeTearDown() in Github432Test; overrides assertExitStatus() in Github432Test |
 | `tlc2.tool.Github461Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github461Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
@@ -857,7 +857,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.output.SpecTraceExpressionWriterTest` | 4 | - | not yet ported: message printing / trace output unit tests: candidates for porting against mp.rs |
 | `tlc2.output.WarningControlTest` | 18 | - | not yet ported: message printing / trace output unit tests: candidates for porting against mp.rs |
 | `tlc2.tool.AbsoluteSpecPathTest` | 1 | - | not yet ported: Tool / TLC internals unit tests: not ported |
-| `tlc2.tool.DumpLoadTraceTest` | 35 | - | not yet ported: Tool / TLC internals unit tests: not ported |
+| `tlc2.tool.DumpLoadTraceTest` | 35 | `dump_load_trace.rs` | ported by hand (35 tests, 3 ignored) |
 | `tlc2.tool.EvalControlTest` | 2 | - | not yet ported: Tool / TLC internals unit tests: not ported |
 | `tlc2.tool.SimulationWorkerTest` | 7 | - | not yet ported: Tool / TLC internals unit tests: not ported |
 | `tlc2.tool.SimulatorTest` | 1 | - | not yet ported: Tool / TLC internals unit tests: not ported |

@@ -1,0 +1,88 @@
+State 1:
+/\ b = FALSE
+/\ x = 0
+
+State 2:
+/\ b = TRUE
+/\ x = 0
+
+State 3:
+/\ b = FALSE
+/\ x = 1
+
+State 4:
+/\ b = TRUE
+/\ x = 1
+
+State 5:
+/\ b = FALSE
+/\ x = 2
+
+State 6:
+/\ b = TRUE
+/\ x = 2
+
+State 7:
+/\ b = FALSE
+/\ x = 3
+
+State 8:
+/\ b = TRUE
+/\ x = 3
+
+State 9:
+/\ b = FALSE
+/\ x = 0
+
+State 10:
+/\ b = TRUE
+/\ x = 0
+
+State 11:
+/\ b = FALSE
+/\ x = 1
+
+State 12:
+/\ b = TRUE
+/\ x = 1
+
+State 13:
+/\ b = FALSE
+/\ x = 2
+
+State 14:
+/\ b = TRUE
+/\ x = 2
+
+State 15:
+/\ b = TRUE
+/\ x = 4
+
+State 16:
+/\ b = FALSE
+/\ x = 3
+
+State 17:
+/\ b = TRUE
+/\ x = 3
+
+State 18:
+/\ b = FALSE
+/\ x = 4
+
+State 19:
+/\ b = TRUE
+/\ x = 4
+
+State 20:
+/\ b = TRUE
+/\ x = 5
+
+State 21:
+/\ b = FALSE
+/\ x = 4
+
+State 22:
+/\ b = TRUE
+/\ x = 5
+

@@ -1,0 +1,31 @@
+strict digraph DiskGraph {
+node [shape=box,style=rounded]
+nodesep=0.35;
+subgraph cluster_graph {
+color="white";
+609737673425276830 [label="/\\ b = FALSE\n/\\ x = 0",style = filled]
+6816998822487979083 [label="/\\ b = TRUE\n/\\ x = 0",style = filled]
+3365478001808954030 [label="/\\ b = FALSE\n/\\ x = 1",style = filled]
+8671809759910816123 [label="/\\ b = TRUE\n/\\ x = 1",style = filled]
+5040481953810085374 [label="/\\ b = FALSE\n/\\ x = 2",style = filled]
+1377963776297717291 [label="/\\ b = TRUE\n/\\ x = 2",style = filled]
+7147721571019581646 [label="/\\ b = FALSE\n/\\ x = 3",style = filled]
+3881310712274735899 [label="/\\ b = TRUE\n/\\ x = 3",style = filled]
+609737673425276830 -> 8671809759910816123 [label="",color="black",fontcolor="black"];
+6816998822487979083 -> 609737673425276830 [label="",color="black",fontcolor="black"];
+3365478001808954030 -> 1377963776297717291 [label="",color="black",fontcolor="black"];
+8671809759910816123 -> 3365478001808954030 [label="",color="black",fontcolor="black"];
+5040481953810085374 -> 3881310712274735899 [label="",color="black",fontcolor="black"];
+1377963776297717291 -> 5040481953810085374 [label="",color="black",fontcolor="black"];
+7147721571019581646 -> -4210745456684007285 [label="",color="black",fontcolor="black"];
+-4210745456684007285 [label="/\\ b = TRUE\n/\\ x = 4",tooltip="/\\ b = TRUE\n/\\ x = 4"];
+3881310712274735899 -> 7147721571019581646 [label="",color="black",fontcolor="black"];
+-4210745456684007285 -> -7819220713745958050 [label="",color="black",fontcolor="black"];
+-7819220713745958050 [label="/\\ b = FALSE\n/\\ x = 4",tooltip="/\\ b = FALSE\n/\\ x = 4"];
+-7819220713745958050 -> -2066378075513578053 [label="",color="black",fontcolor="black"];
+-2066378075513578053 [label="/\\ b = TRUE\n/\\ x = 5",tooltip="/\\ b = TRUE\n/\\ x = 5"];
+{rank = same; 1377963776297717291;5040481953810085374;8671809759910816123;3365478001808954030;6816998822487979083;609737673425276830;3881310712274735899;7147721571019581646;}
+{rank = same; -4210745456684007285;}
+{rank = same; -7819220713745958050;}
+}
+}

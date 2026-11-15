@@ -1,0 +1,7 @@
+---- MODULE <DIR>/S1Trace ----
+LOCAL INSTANCE TLC
+
+Trace == 
+	<<[y |-> 0, z |-> {"a", "b"}], [y |-> 1, z |-> {"a", "b"}], [y |-> 3, z |-> {"a", "b"}]>>
+
+====

@@ -1321,6 +1321,8 @@ fn examples_acpnbtlc_test() {
         .path("examples/acp")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1350,6 +1352,8 @@ fn examples_aba_asyn_byz_test() {
         .path("examples/aba-asyn-byz")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1379,6 +1383,8 @@ fn examples_async_termination_detection_test() {
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1408,6 +1414,8 @@ fn examples_bcast_byz_test() {
         .path("examples/bcastByz")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1432,6 +1440,8 @@ fn examples_bcast_folklore_test() {
         .path("examples/bcastFolklore")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1461,6 +1471,8 @@ fn examples_blocking_queue_poison_apple_test() {
         .path("examples/BlockingQueue")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1490,6 +1502,8 @@ fn examples_buffered_random_access_file_test() {
         .path("examples/braf")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1519,6 +1533,8 @@ fn examples_cf1s_folklore_test() {
         .path("examples/cf1s-folklore")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1543,6 +1559,8 @@ fn examples_coffee_can100_beans_test() {
         .path("examples/CoffeeCan")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1567,6 +1585,8 @@ fn examples_ewd840_test() {
         .path("examples/ewd840")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1596,6 +1616,8 @@ fn examples_ewd998_chan_id_test() {
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1625,6 +1647,8 @@ fn examples_ewd998_test() {
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1654,6 +1678,8 @@ fn examples_environment_controller_test() {
         .path("examples/detector_chan96")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1678,6 +1704,8 @@ fn examples_huang_test() {
         .path("examples/Huang")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1702,6 +1730,8 @@ fn examples_live_hour_clock_test() {
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1731,6 +1761,8 @@ fn examples_lock_hs_test() {
         .path("examples/locks_auxiliary_vars")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1755,6 +1787,8 @@ fn examples_mc_alternating_bit_test() {
         .path("examples/SpecifyingSystems/TLC")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1784,6 +1818,8 @@ fn examples_mc_distributed_replicated_log_test() {
         .path("examples/FiniteMonotonic")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1844,6 +1880,8 @@ fn examples_mcewd687a_test() {
         .path("examples/ewd687a")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1873,6 +1911,8 @@ fn examples_mc_live_internal_memory_test() {
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1902,6 +1942,8 @@ fn examples_mc_live_write_through_cache_test() {
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1931,6 +1973,8 @@ fn examples_mc_write_through_cache_test() {
         .path("examples/SpecifyingSystems/CachingMemory")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1960,6 +2004,8 @@ fn examples_mc_yo_yo_no_pruning_test() {
         .path("examples/YoYo")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -1989,6 +2035,8 @@ fn examples_nbacg_guer01_test() {
         .path("examples/nbacg_guer01")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2018,6 +2066,8 @@ fn examples_prisoners_test() {
         .path("examples/Prisoners")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2047,6 +2097,8 @@ fn examples_sdp_attack_new_solution_test() {
         .path("examples/SDP_Verification/SDP_Attack_New_Solution_Spec")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2077,6 +2129,8 @@ fn examples_sdp_attack_test() {
         .path("examples/SDP_Verification/SDP_Attack_Spec")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2127,6 +2181,8 @@ fn examples_scheduling_allocator_test() {
         .path("examples/allocator")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2156,6 +2212,8 @@ fn examples_simple_allocator_test() {
         .path("examples/allocator")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2185,6 +2243,8 @@ fn examples_single_lane_bridge_test() {
         .path("examples/SingleLaneBridge")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2209,6 +2269,8 @@ fn examples_span_tree_random_test() {
         .path("examples/SpanningTree")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2238,6 +2300,8 @@ fn examples_span_tree_test() {
         .path("examples/SpanningTree")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2267,6 +2331,8 @@ fn examples_sync_termination_detection_test() {
         .path("examples/ewd840")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2294,6 +2360,8 @@ fn examples_sync_termination_detection_test() {
 fn github1037_test() {
     let t = Setup::new("Github1037")
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2827,6 +2895,8 @@ fn github710e_test() {
 fn github790_test() {
     let t = Setup::new("Github790")
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2877,6 +2947,8 @@ fn incompatible_types_live_test() {
 fn initial_liveness_evaluation_error_invariant_only_test() {
     let t = Setup::new("InitialLivenessEvaluationError")
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -2897,6 +2969,8 @@ fn initial_liveness_evaluation_error_invariant_only_test() {
 fn initial_liveness_evaluation_error_test() {
     let t = Setup::new("InitialLivenessEvaluationError")
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3640,6 +3714,8 @@ fn temporal_double_negation_always_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationAlwaysDoubleNegation"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3666,6 +3742,8 @@ fn temporal_double_negation_always_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationAlwaysDual"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3692,6 +3770,8 @@ fn temporal_double_negation_eventually_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationEventuallyDoubleNegation"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3721,6 +3801,8 @@ fn temporal_double_negation_fair_eventually_double_negation_test_valid_property(
             "TemporalDoubleNegationFairEventuallyDoubleNegation",
         ])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3747,6 +3829,8 @@ fn temporal_double_negation_fair_leads_to_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationFairLeadsToDual"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3773,6 +3857,8 @@ fn temporal_double_negation_implication_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationImplicationDoubleNegation"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3799,6 +3885,8 @@ fn temporal_double_negation_implication_tautology_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationImplicationTautology"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(
@@ -3825,6 +3913,8 @@ fn temporal_double_negation_leads_to_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationLeadsToDual"])
         .no_generate_spec()
+        .dump_dot(false)
+        .dump_trace(false)
         .coverage(false)
         .run();
     t.check(

@@ -1,12 +1,14 @@
 //! TLC model checker: a Rust port of `tlc2` from the TLA+ tools.
 
 pub mod builtins;
+pub mod ce;
 pub mod checker;
 pub mod compile;
 pub mod config;
 pub mod coverage;
 pub mod dfid;
 pub mod driver;
+pub mod dump;
 pub mod ec;
 pub mod enumerable;
 pub mod enumerate;

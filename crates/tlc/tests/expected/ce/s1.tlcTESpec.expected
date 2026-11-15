@@ -1,0 +1,29 @@
+---- MODULE <DIR>/S1Trace ----
+EXTENDS S1
+
+LOCAL INSTANCE TLC
+
+Trace == 
+	<<[y |-> 0, z |-> {"a", "b"}], [y |-> 1, z |-> {"a", "b"}], [y |-> 3, z |-> {"a", "b"}]>>
+
+_init ==
+/\ y = Trace[1].y
+/\ z = Trace[1].z
+
+_next ==
+\E i,j \in DOMAIN Trace:
+/\ i = TLCGet("level")
+/\ j = i + 1
+/\ y = Trace[i].y
+/\ z = Trace[i].z
+/\ y' = Trace[j].y
+/\ z' = Trace[j].z
+
+(* Allow infinite stuttering to prevent deadlock on termination. *)
+_terminating ==
+	UNCHANGED <<y, z>>
+
+_spec == 
+	_init /\ [][_next \/ _terminating]_<<y, z>>
+
+====

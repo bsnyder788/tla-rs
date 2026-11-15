@@ -36,6 +36,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/coverage.rs` | `tlc2/tool/coverage/*` (cost model, coverage report) |
 | `crates/tlc/src/simulate.rs`, `dfid.rs` | `tlc2/tool/Simulator.java`, `DFIDModelChecker.java` |
 | `crates/tlc/src/spec_te.rs` | `tlc2/output/SpecTraceExpressionWriter` & co. (trace-exploration spec generation) |
+| `crates/tlc/src/ce.rs` | `tlc2/value/impl/CounterExample.java`, `TLCExt.error`/`lassoOrdinal` (`TLCExt!CounterExample`, `ToTrace`) |
+| `crates/tlc/src/dump.rs` | `tlc2/util/StateWriter.java`, `DotStateWriter.java` (`-dump`) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
@@ -80,7 +82,7 @@ Last updated 2026-11-15.
       `elementAt`, `initialize`/`deepNormalize`
 - [x] `.vos` value serialization (`ValueOutputStream`/`ValueInputStream`, gzip)
 - [x] Standard-module overrides with Java-identical errors (Naturals, Integers,
-      Sequences, FiniteSets, TLC, TLCExt (all but CounterExample/ToTrace), Bags,
+      Sequences, FiniteSets, TLC, TLCExt (incl. CounterExample/ToTrace), Bags,
       Randomization, Json (`json.rs`: Gson-identical output and lenient parser incl.
       error messages), TransitiveClosure!Warshall)
 - [x] Name resolution incl. EXTENDS, INSTANCE (params, substitution, LET-level,
@@ -107,6 +109,21 @@ Last updated 2026-11-15.
       pass, the other 3 are excluded by Java's own build
 - [x] Trace-explorer spec generation (SpecTE): output byte-identical to Java apart
       from the timestamp; the binary `.bin` trace (`_TLCTrace`) is not written yet
+- [x] `TLCExt!CounterExample` / `ToTrace` (`ce.rs`), `-postCondition Module!Op`,
+      `-dumpTrace <format> <file>` and `-loadTrace json|tlc <file>`, see
+      "Counterexamples, -dumpTrace and -loadTrace" below
+- [x] Fixes that came with them: SANY's module resolution order
+      (`SpecObj.findNextUnresolvedExtention`: identifiers are interned in Java's
+      parse order), the next-state action of a SPECIFICATION defined in an INSTANCE
+      with substitutions is unnamed (`<Action ...>`, Java's `SubstInNode` action),
+      the reconstruction of error traces counts coverage like `Tool.getState`,
+      `TLCGet("spec")` reports the current coverage counts (and with coverage the
+      constraints as actions), `Print`/`PrintT` deep-normalize their values,
+      `FiniteSetsExt!FoldSet` is native (element order of Java's override)
+- [x] `-dump file` (`StateWriter`) and `-dump dot[,colorize,actionlabels,stuttering,strict,snapshot] file`
+      (`DotStateWriter`, `dump.rs`) for breadth-first model checking: files
+      byte-identical to Java's (incl. the `HashMap`/`HashSet` iteration order of
+      the rank and legend sections)
 - [x] Coverage (`-coverage N`, `crates/tlc/src/coverage.rs`): port of
       `CostModelCreator`/`ActionWrapper`/`OpApplNodeWrapper` over the IR (one wrapper
       per IR node that is an `OpApplNode` in SANY, plus SANY's `$Pair` nodes of
@@ -126,13 +143,15 @@ Last updated 2026-11-15.
 - [ ] Checkpoint/recover (`-recover`)
 - [ ] TLC debugger (DAP), distributed TLC, SANY XML exporter
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
-- [ ] TLCExt CounterExample/ToTrace (POSTCONDITION counterexample graph), `-dumpTrace`
 
 ## Test status
 
-Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 120`):
-**896 pass, 4 fail, 142 ignored** (including `crates/tlc/tests/workers.rs`, 7 tests of
-our own for multiple workers). Every ignore has a reason; see
+Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
+**951 pass, 3 fail, 145 ignored** (including `crates/tlc/tests/workers.rs`, 7 tests of
+our own for multiple workers; `counterexample.rs`, 18 tests comparing
+`CounterExample`/`ToTrace` and the `-dumpTrace` files with Java's output recorded in
+`tests/expected/ce`; `dump_states.rs`, the `-dump` tests; `dump_load_trace.rs`, the
+port of `DumpLoadTraceTest`). Every ignore has a reason; see
 `docs/TEST_PORTING.md` (generated) for the per-class inventory. `crates/tla-front`
 tests: all pass (`semantic.rs`: 129 pass, 6 ignored).
 
@@ -141,7 +160,6 @@ Remaining failures:
 | Area | Tests | Notes |
 |---|---|---|
 | Java override classes | `evaluating_value_test`, `user_module_override_annotation_test` | need user-supplied Java classes (`@Evaluation` in the test class, `test-model/tlc2/overrides/*.class`); not portable as such |
-| `-dumpTrace json` | `do_init_functor_invariant_minimal_error_stack_test` | CLI output is identical to Java; the Java harness always passes `-dumpTrace json`, which loads Integers (via `_JsonTrace`) and changes the `>=` error text |
 | Error reporting | `eval_exception_test` | trace and counts match Java; the nested-expression call stack differs (Java shows the state constraint, Rust the liveness `ENABLED` evaluation) |
 
 Ignored because of coverage gaps (`COVERAGE_GAPS` in the generator; they
@@ -204,6 +222,63 @@ TLCGet("config").worker = 1`, POSTCONDITIONs reading only worker 1's `_POSSIBLE`
 register), `-dfid` rejects several workers, simulation results depend on the
 number of workers, or they assert counts/traces of an error run, which vary.
 
+## Counterexamples, -dumpTrace and -loadTrace
+
+`ParameterizedSpecObj`: `-postCondition M!Op`, `-dumpTrace <format> <file>`
+and `-loadTrace <format> <file>` add a module to the spec. The port loads it
+with the spec (`tla_front::load_with_extra`: parsed like an extendee of the
+root module, after its syntactic extendees, and its strings are interned in
+SANY's order) without merging it into the root namespace; its operator is
+compiled in the module's own context (`Compiler::module_op`) and its file
+constant gets a per-module value (`Overrides::mod_values`). Configuration
+substitutions (`c <- d`) are not applied inside such modules. The
+postconditions of the command line are checked first, then `_POSSIBLE`, then
+the configuration's POSTCONDITIONs (`SpecProcessor.getPostConditionSpecs`).
+`-loadTrace` adds a CONSTRAINT and (unless the configuration has a VIEW) a VIEW
+of `_JsonTrace`/`_TLCTrace`; `_TLCState` and `_TLCTraceSerialize`/`Deserialize`
+are native (`Bi::TLCTraceState` & co.).
+
+`TLCExt!CounterExample` is the counterexample bound while the postconditions
+are checked after a violation (`Tool.checkPostConditionWithCounterExample`),
+otherwise the empty one; `ce::build` ports `new CounterExample(trace, action,
+loopOrdinal, isConsole)`: `[action |-> {<<<<i, s>>, a, <<j, t>>>>}, state |->
+{<<i, s>>}]` with `s` the state (or its ALIAS) as a record and `a` the action
+record of `t` (`RecordValue(Action)`: name, location of the action, and
+`context`/`parameters` for parameterized actions; the action of a trace state
+is found from its printed label). Where Java builds it:
+
+* safety violation, deadlock, violated action property (`Worker.doPostCondition`,
+  after the error trace): the trace is reconstructed again and each state's
+  ALIAS is evaluated on its successor (like Java, the reconstruction counts
+  coverage and repeats the side effects of the next-state relation);
+* violation by an initial state: that state only, no ALIAS;
+* liveness (`LiveWorker.printTrace`): prefix and cycle as reconstructed (no
+  ALIAS) plus the edge closing the lasso (to the cycle start, or the
+  stuttering step labelled with the last state's action);
+  `AddAndCheckLiveCheck` (finite trace): the ALIAS'd states;
+* simulation: the behavior with ALIAS (`SimulationWorkerError.getTrace`), the
+  liveness lasso of `LiveCheck1` (stuttering closed by `Action.UNKNOWN`), or a
+  violating initial state;
+* `-continue`, DFID and a successful run: no counterexample.
+
+`ToTrace` accepts only TLC's counterexample values (Java: `instanceof
+CounterExample`). `-dumpTrace` formats: `json` and `tlc` are self-contained;
+`tla`, `tlcplain`, `tlcTESpec` and `tlcaction` need the CommunityModules
+(`IOUtils!Serialize` with format "TXT", `SequencesExt!ReplaceFirstSubSeq` on
+strings and `FiniteSetsExt!FoldSet` are native, the first two falling back to
+the TLA+ definition like the Java overrides); without the CommunityModules on
+`TLA_LIBRARY` TLC stops with Java's error. Output files of `json`, `tla`,
+`tlcplain`, `tlcTESpec`, `tlcaction` are byte-identical to Java's
+(`tests/counterexample.rs`); `tlc` files are equivalent (see below).
+
+The test harness passes `-dump dot <tmp>/<test>.dot` and `-dumpTrace json
+<tmp>/<test>.json` like `ModelCheckerTestCase` (unless the test overrides
+`doDump()`/`doDumpTrace()`) and deletes both files after the run (writing the
+state graph costs time: about 15% for the largest model, `pcal` Detlefs, ~110 s);
+arguments
+`states/...` (Java's `TLCGlobals.metaRoot`) are redirected to a directory under
+the target directory.
+
 ## Known divergences (not yet ported)
 
 * A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
@@ -222,8 +297,18 @@ number of workers, or they assert counts/traces of an error run, which vary.
 * Json: a string-keyed function built with `:>`/`@@` is a `Value::Record` in the
   port, so `ToJsonArray` rejects it like a record literal (Java: FcnRcdValue ->
   JSON object). Unpaired UTF-16 surrogates in JSON strings become U+FFFD.
-* `TLC!PrintT`/`Print` do not deep-normalize records as Java does (records
-  print in construction order); visible e.g. for records from `JsonDeserialize`.
+* `-dumpTrace tlc` files: the `.vos` divergences below (string tokens of the
+  writing process, variable locations, gzip encoding) make them differ from
+  Java's byte-wise; they read back identically (Java and the port read each
+  other's files). `-dumpTrace dot` and `cbor` need the GraphViz/CBOR overrides
+  of the CommunityModules, which are not ported (TLC reports the
+  postcondition as false / failed).
+* `-dump dot` does not write the behavior graph of liveness checking
+  (`DotLivenessStateWriter`, `<file>_liveness.dot`), ignores `constrained`
+  (states excluded by constraints, `IsNotInModel`) and is not written by DFID;
+  `class,...` state writers are not supported.
+* With several workers, Java also checks the postconditions for a violation
+  found after the first one (with `console |-> FALSE`); the port does not.
 * `TLCEvalDefinition` of an operator with parameters prints its signature as
   `Op(_, _)` (Java: the parameter names).
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test

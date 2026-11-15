@@ -4,11 +4,11 @@ A Rust port of the [TLA+ tools](https://github.com/tlaplus/tlaplus) (SANY parser
 the TLC model checker and the PlusCal translator), aiming for behaviour identical to the Java implementation:
 same accepted language, state counts, messages, counterexamples and exit codes.
 
-**Status: work in progress.** 896 tests pass, 4 fail and 142
+**Status: work in progress.** 951 tests pass, 3 fail and 145
 are ignored (each with a reason); model checking with one or more workers, liveness
 (incl. periodic checks), simulation, DFID, coverage, SpecTE generation, the Json
-module and the PlusCal translator are ported, while checkpoint/recovery and the
-debugger are not. See [docs/PORTING.md](docs/PORTING.md) for the
+module, `TLCExt!CounterExample`, `-dumpTrace`/`-loadTrace`, `-dump` and the PlusCal
+translator are ported, while checkpoint/recovery and the debugger are not. See [docs/PORTING.md](docs/PORTING.md) for the
 architecture, the Java→Rust mapping, parity rules and roadmap, and
 [docs/TEST_PORTING.md](docs/TEST_PORTING.md) for the state of the ported test suite.
 
@@ -23,9 +23,12 @@ cargo build --release
 Supported TLC options include `-config`, `-deadlock`, `-workers` (a number or
 `auto`), `-fp`, `-seed`, `-simulate`,
 `-depth`, `-dfid`, `-difftrace`, `-continue`, `-view`, `-terse`, `-checkpoint`,
-`-tool`, `-noTimestamps`, `-nowarning`, `-coverage`, `-lncheck` and the SpecTE options (`-generateSpecTE`,
-`-noGenerateSpecTE`, `-teSpecOutDir`). `-dump`, `-dumpTrace`, `-recover` and a few others are
-accepted and ignored.
+`-tool`, `-noTimestamps`, `-nowarning`, `-coverage`, `-lncheck`, `-postCondition`,
+`-dumpTrace` (formats `json`, `tlc`, and with the CommunityModules on `TLA_LIBRARY`
+`tla`, `tlcplain`, `tlcTESpec`, `tlcaction`), `-loadTrace` (`json`, `tlc`), `-dump`
+(plain and `dot[,colorize,actionlabels,stuttering,strict,snapshot]`) and the SpecTE
+options (`-generateSpecTE`, `-noGenerateSpecTE`, `-teSpecOutDir`). `-recover` and a few
+others are accepted and ignored.
 
 ## Tests
 
@@ -38,7 +41,7 @@ The Java JUnit tests are ported into `crates/tlc/tests/` (models copied from ups
 `scripts/sweep.py <dir>` runs TLC over every spec/cfg pair and clusters errors.
 
 ```sh
-python3 scripts/run_tests.py --jobs 6 --timeout 120          # every test in its own process; report in target/test-report.txt
+python3 scripts/run_tests.py --jobs 6 --timeout 300          # every test in its own process; report in target/test-report.txt
 JAVA=java python3 scripts/diff_vs_java.py crates/tlc/tests/test-model --jobs 6   # output diff against tla2tools.jar
 python3 scripts/compare_pcal.py --test-args                    # PlusCal translations vs pcal.trans
 ```

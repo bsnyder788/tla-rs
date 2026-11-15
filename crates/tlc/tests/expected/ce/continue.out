@@ -1,0 +1,71 @@
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = "a"
+State 2: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 2
+/\ y = "a"
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = "b"
+State 2: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 2
+/\ y = "b"
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = "a"
+State 2: <Inc(1) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 1
+/\ y = "a"
+State 3: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 3
+/\ y = "a"
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = "a"
+State 2: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 2
+/\ y = "a"
+State 3: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 4
+/\ y = "a"
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = "b"
+State 2: <Inc(1) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 1
+/\ y = "b"
+State 3: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 3
+/\ y = "b"
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = "b"
+State 2: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 2
+/\ y = "b"
+State 3: <Inc(2) line 5, col 11 to line 5, col 44 of module C1>
+/\ x = 4
+/\ y = "b"
+[state |-> {}, action |-> {}]
+<<>>
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 7.6E-18
+24 states generated, 10 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
