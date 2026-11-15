@@ -1220,7 +1220,11 @@ pub fn simulate(
             progress: &mut progress,
             drain_deadline: None,
         };
-        if let Some(e) = w.run(&inits) {
+        // SimulationWorker is an IdThread: its own TLCSet registers.
+        crate::modules::set_worker_id(Some(id));
+        let r = w.run(&inits);
+        crate::modules::set_worker_id(None);
+        if let Some(e) = r {
             result = Some(e);
             break;
         }

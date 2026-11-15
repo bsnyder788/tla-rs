@@ -117,6 +117,7 @@ pub fn location(spec: &Spec, ir: &Ir) -> String {
     )
 }
 
+#[derive(Clone)]
 pub struct Model {
     pub spec: Arc<Spec>,
     pub init: IrRef,
@@ -363,8 +364,11 @@ pub fn features() -> Arc<Features> {
     })
 }
 
-/// `_POSSIBLE` witness counts (`TLCGet("s:_possible")`), in first-seen order.
-static POSSIBLE_COUNTS: std::sync::Mutex<Vec<(String, i64)>> = std::sync::Mutex::new(Vec::new());
+type PossibleCounts = Vec<(String, i64)>;
+
+/// `_POSSIBLE` witness counts in first-seen order, per worker: the value of
+/// each worker's `TLCGet("s:_possible")` register.
+static POSSIBLE_COUNTS: std::sync::Mutex<Vec<PossibleCounts>> = std::sync::Mutex::new(Vec::new());
 
 pub fn reset_possible_counts() {
     POSSIBLE_COUNTS
@@ -391,7 +395,16 @@ pub(crate) fn track_possible(
             s1.map(StateView::Full).unwrap_or(StateView::None),
         );
         let b = eval_bool(&ctx, &p.ir, &Env::empty())?;
-        let mut c = POSSIBLE_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+        // TLCSet("s:_possible", Op(TLCGetOrDefault("s:_possible", <<>>), b)):
+        // a worker updates its own register; another thread reads worker
+        // 0's and writes every worker's.
+        let w = crate::modules::worker_id();
+        let mut all = POSSIBLE_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+        let i = w.unwrap_or(0);
+        if all.len() <= i {
+            all.resize(i + 1, Vec::new());
+        }
+        let mut c = all[i].clone();
         match c.iter_mut().find(|(n, _)| *n == p.name) {
             Some(e) => {
                 if b {
@@ -400,24 +413,51 @@ pub(crate) fn track_possible(
             }
             None => c.push((p.name.clone(), if b { 1 } else { 0 })),
         }
-        drop(c);
-        crate::modules::set_named_register("s:_possible", possible_counts_value());
+        match w {
+            Some(i) => all[i] = c.clone(),
+            None => {
+                let n = all.len().max(crate::modules::num_workers());
+                all.clear();
+                all.resize(n, c.clone());
+            }
+        }
+        drop(all);
+        crate::modules::set_named_register("s:_possible", counts_value(&c));
     }
     Ok(())
 }
 
-/// The `_Counts` function as a TLA+ value.
-fn possible_counts_value() -> Value {
-    let c = POSSIBLE_COUNTS
+/// `_Counts`: the witness counts summed over the workers.
+fn possible_counts() -> PossibleCounts {
+    let all = POSSIBLE_COUNTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let mut out: PossibleCounts = vec![];
+    for c in all {
+        for (n, k) in c {
+            match out.iter_mut().find(|(m, _)| *m == n) {
+                Some(e) => e.1 += k,
+                None => out.push((n, k)),
+            }
+        }
+    }
+    out
+}
+
+/// Counts as a TLA+ function.
+fn counts_value(c: &PossibleCounts) -> Value {
     let dom: Vec<Value> = c.iter().map(|(n, _)| Value::str(n)).collect();
     let vals: Vec<Value> = c.iter().map(|(_, k)| Value::Int(*k as i32)).collect();
     if dom.is_empty() {
         return Value::tuple(vec![]);
     }
     make_fcn(dom, vals).unwrap_or_else(|_| Value::tuple(vec![]))
+}
+
+/// The `_Counts` function as a TLA+ value.
+fn possible_counts_value() -> Value {
+    counts_value(&possible_counts())
 }
 
 /// `Tool.checkPostCondition`: POSTCONDITIONs, then `_POSSIBLE` checks.
@@ -427,10 +467,7 @@ pub fn check_post_conditions(spec: &Arc<Spec>) -> Option<i32> {
     // Java checks the _POSSIBLE predicates before the user's POSTCONDITIONs.
     for p in &f.possible {
         // _CheckName(name): (name \notin DOMAIN counts \/ counts[name] = 0) => (PrintT(counts) /\ FALSE)
-        let counts = POSSIBLE_COUNTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let counts = possible_counts();
         let n = counts
             .iter()
             .find(|(n, _)| *n == p.name)
@@ -567,9 +604,35 @@ struct TraceCtx {
     fp: Fp64,
     /// (parent index, fingerprint) per trace record (mirror of `Checker.trace`).
     recs: Vec<(u64, u64)>,
+    /// With several workers: the shared trace and fingerprint set (`recs`
+    /// is then unused).
+    shared: Option<Arc<Shared>>,
     /// Trace record of the state being checked, and whether that record is
     /// the state itself (true) or its predecessor (false).
     cur: Option<(u64, bool)>,
+    pick: Arc<PickSet>,
+}
+
+impl TraceCtx {
+    /// (parent index, fingerprint) of trace record `i`.
+    fn rec(&self, i: u64) -> (u64, u64) {
+        match &self.shared {
+            Some(sh) => {
+                let r = sh.trace_rec(i);
+                (r.parent, r.fp)
+            }
+            None => self.recs[i as usize],
+        }
+    }
+
+    /// Is `fp` in the fingerprint set?
+    fn seen(&self, fp: u64) -> bool {
+        self.pick.contains(fp)
+            || match &self.shared {
+                Some(sh) => sh.seen.contains(fp),
+                None => self.recs.iter().any(|r| r.1 == fp),
+            }
+    }
 }
 
 thread_local! {
@@ -589,7 +652,9 @@ fn trace_set_cur(cur: Option<(u64, bool)>) {
 fn trace_push(parent: u64, fp: u64) {
     TRACE_CTX.with(|t| {
         if let Some(t) = t.borrow_mut().as_mut() {
-            t.recs.push((parent, fp));
+            if t.shared.is_none() {
+                t.recs.push((parent, fp));
+            }
         }
     });
 }
@@ -613,13 +678,13 @@ pub fn pick_successor_info(s0: &[Value], s1: &[Value]) -> VResult<Option<PickSuc
         let t = t.borrow();
         let t = t.as_ref()?;
         let fp1 = state_fingerprint(&t.spec, &t.fp, s1);
-        let seen = fp1.map(|f| pick_explored(f) || t.recs.iter().any(|r| r.1 == f));
+        let seen = fp1.map(|f| t.seen(f));
         // s0.getLevel(): the length of s0's trace-record chain.
         let mut level = 0;
         if let Some((mut i, _)) = t.cur {
             loop {
                 level += 1;
-                let parent = t.recs[i as usize].0;
+                let parent = t.rec(i).0;
                 if parent == u64::MAX {
                     break;
                 }
@@ -682,32 +747,45 @@ pub fn pick_successor_info(s0: &[Value], s1: &[Value]) -> VResult<Option<PickSuc
     }))
 }
 
-thread_local! {
-    /// Fingerprints of states that `TLCExt!PickSuccessor` marked explored
-    /// (`theFPSet.put`).
-    static PICK_EXPLORED: std::cell::RefCell<std::collections::HashSet<u64>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
+/// Fingerprints of states that `TLCExt!PickSuccessor` marked explored
+/// (`theFPSet.put`); shared by all workers of a run like Java's fingerprint set.
+#[derive(Default)]
+pub(crate) struct PickSet {
+    /// Fast check: is `set` non-empty?
+    any: std::sync::atomic::AtomicBool,
+    set: std::sync::Mutex<std::collections::HashSet<u64>>,
 }
 
-fn pick_explored(fp: u64) -> bool {
-    PICK_EXPLORED.with(|p| {
-        let p = p.borrow();
-        !p.is_empty() && p.contains(&fp)
-    })
+impl PickSet {
+    #[inline]
+    fn contains(&self, fp: u64) -> bool {
+        self.any.load(std::sync::atomic::Ordering::Relaxed)
+            && self
+                .set
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&fp)
+    }
+    fn insert(&self, fp: u64) {
+        self.set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(fp);
+        self.any.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// `PickSuccessor`'s "explored" answer: put `s1` into the fingerprint set
 /// (false if not model checking).
 pub fn pick_mark_explored(s1: &[Value]) -> VResult<bool> {
-    let Some(fp) = TRACE_CTX.with(|t| {
+    let Some((fp, pick)) = TRACE_CTX.with(|t| {
         let t = t.borrow();
         let t = t.as_ref()?;
-        Some(state_fingerprint(&t.spec, &t.fp, s1))
+        Some((state_fingerprint(&t.spec, &t.fp, s1), t.pick.clone()))
     }) else {
         return Ok(false);
     };
-    let fp = fp?;
-    PICK_EXPLORED.with(|p| p.borrow_mut().insert(fp));
+    pick.insert(fp?);
     Ok(true)
 }
 
@@ -760,7 +838,7 @@ pub fn trace_value(ctx: &Ctx) -> VResult<Value> {
         let mut fps = vec![];
         let mut cur = idx;
         loop {
-            let (parent, fp) = t.recs[cur as usize];
+            let (parent, fp) = t.rec(cur);
             fps.push(fp);
             if parent == u64::MAX {
                 break;
@@ -1456,10 +1534,129 @@ pub enum Outcome {
     Error(i32),
 }
 
-struct TraceRec {
+#[derive(Clone, Copy)]
+pub(crate) struct TraceRec {
     parent: u64,
     fp: u64,
 }
+
+/// A state on the queue: the state, its trace record and its level.
+type QItem = (Arc<Vec<Value>>, u64, u32);
+
+/// Per-worker counters published for the other threads.
+#[derive(Default)]
+struct WorkerCounts {
+    /// `Worker.statesGenerated`.
+    generated: std::sync::atomic::AtomicU64,
+    /// Fingerprints this worker added to the set.
+    distinct: std::sync::atomic::AtomicU64,
+}
+
+/// The reported error of a run with several workers.
+struct ParError {
+    outcome: Outcome,
+    summary_as_success: bool,
+    skip_summary: bool,
+}
+
+/// The structures the workers of a run share (`ModelChecker`'s state queue,
+/// fingerprint set, trace and error state).
+pub(crate) struct Shared {
+    seen: crate::parallel::FpShards,
+    /// One trace per worker (`Worker.raf`); worker 0's also holds the
+    /// initial states. See [`crate::parallel::TRACE_WORKER_SHIFT`].
+    traces: Vec<crate::parallel::Padded<std::sync::Mutex<Vec<TraceRec>>>>,
+    queue: crate::parallel::StateQueue<QItem>,
+    counts: Vec<crate::parallel::Padded<WorkerCounts>>,
+    /// Initial states generated / distinct initial states.
+    init_generated: u64,
+    init_distinct: u64,
+    /// `ConcurrentTLCTrace.getLevel` (maximum of the workers' levels).
+    depth: std::sync::atomic::AtomicU64,
+    /// An error was reported (`AbstractChecker.done` after `setErrState`).
+    done: std::sync::atomic::AtomicBool,
+    /// The worker that holds the error lock (`synchronized (tlc)` while an
+    /// error and its trace are reported).
+    err_owner: std::sync::Mutex<Option<usize>>,
+    err_cv: std::sync::Condvar,
+    result: std::sync::Mutex<Option<ParError>>,
+    /// The behavior graph (`ModelChecker.liveCheck`).
+    live: std::sync::Mutex<Option<crate::liveness::LiveCheck>>,
+    has_live: bool,
+    /// Number of workers that terminated.
+    finished: std::sync::Mutex<usize>,
+    finished_cv: std::sync::Condvar,
+}
+
+impl Shared {
+    fn trace_rec(&self, idx: u64) -> TraceRec {
+        let w = (idx >> crate::parallel::TRACE_WORKER_SHIFT) as usize;
+        crate::parallel::lock(&self.traces[w].0)[(idx & crate::parallel::TRACE_INDEX_MASK) as usize]
+    }
+
+    fn generated(&self) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.init_generated
+            + self
+                .counts
+                .iter()
+                .map(|c| c.0.generated.load(Relaxed))
+                .sum::<u64>()
+    }
+
+    fn distinct(&self) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.init_distinct
+            + self
+                .counts
+                .iter()
+                .map(|c| c.0.distinct.load(Relaxed))
+                .sum::<u64>()
+    }
+
+    /// Acquire the error lock for worker `w` (reentrant).
+    fn lock_errors(&self, w: usize) {
+        let mut o = crate::parallel::lock(&self.err_owner);
+        while matches!(*o, Some(x) if x != w) {
+            o = self.err_cv.wait(o).unwrap_or_else(|e| e.into_inner());
+        }
+        *o = Some(w);
+    }
+
+    fn unlock_errors(&self, w: usize) {
+        let mut o = crate::parallel::lock(&self.err_owner);
+        if *o == Some(w) {
+            *o = None;
+            self.err_cv.notify_all();
+        }
+    }
+}
+
+/// A worker's view of a run with several workers.
+struct Par {
+    sh: Arc<Shared>,
+    /// `IdThread.myGetId()`.
+    wid: usize,
+    /// Successors of the current state, enqueued once it is explored.
+    out: Vec<QItem>,
+    /// This worker reported the error (`setErrState` returned true).
+    claimed: std::cell::Cell<bool>,
+    /// States explored since the TLCGet statistics were last published.
+    tick: std::cell::Cell<u32>,
+    /// A worker thread (false for the main thread's view after the search).
+    is_worker: bool,
+}
+
+/// Maximum number of states a worker takes from (or adds to) the shared
+/// queue at once.
+const DEQUEUE_BATCH: usize = 16;
+
+/// Stack size of the worker threads (deeply recursive specs).
+const WORKER_STACK: usize = 512 << 20;
+
+/// Placeholder outcome of a worker that found an error after another worker
+/// had reported one (Java's `setErrState` returns false; nothing is printed).
+const LOST: Outcome = Outcome::Error(ec::GENERAL);
 
 pub struct Checker {
     pub m: Model,
@@ -1485,6 +1682,15 @@ pub struct Checker {
     summary_as_success: bool,
     /// Progress reports and periodic liveness checks (`doPeriodicWork`).
     periodic: Periodic,
+    /// Number of workers (`-workers`).
+    workers: usize,
+    /// With several workers: the shared structures (`seen`, `trace` and
+    /// `queue` are then only used for the initial states).
+    par: Option<Par>,
+    /// States marked explored by `TLCExt!PickSuccessor`.
+    pick: Arc<PickSet>,
+    /// `m.actions`, shared with the states being explored.
+    bfs_actions: Arc<Vec<Action>>,
 }
 
 /// `TLCGlobals.progressInterval` (ms).
@@ -1545,6 +1751,174 @@ impl Checker {
                 old_generated: 0,
                 old_distinct: 0,
             },
+            workers: 1,
+            par: None,
+            pick: Arc::default(),
+            bfs_actions: Arc::default(),
+        }
+    }
+
+    /// Check with `n` workers (`TLCGlobals.setNumWorkers`).
+    pub fn set_workers(&mut self, n: usize) {
+        self.workers = n.max(1);
+    }
+
+    // ------------------------------------------------- shared structures
+
+    /// `FPSet.put`: true if `fp` was not seen before.
+    #[inline]
+    fn seen_insert(&mut self, fp: u64) -> bool {
+        match &self.par {
+            None => self.seen.insert(fp),
+            Some(p) => {
+                let new = p.sh.seen.insert(fp);
+                if new {
+                    p.sh.counts[p.wid]
+                        .0
+                        .distinct
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                new
+            }
+        }
+    }
+
+    /// `FPSet.size()`.
+    fn seen_len(&self) -> u64 {
+        match &self.par {
+            None => self.seen.len() as u64,
+            Some(p) => p.sh.distinct(),
+        }
+    }
+
+    /// `Worker.writeState`: add a trace record, returning its index.
+    #[inline]
+    fn trace_add(&mut self, parent: u64, fp: u64) -> u64 {
+        match &self.par {
+            None => {
+                self.trace.push(TraceRec { parent, fp });
+                self.trace.len() as u64 - 1
+            }
+            Some(p) => {
+                let mut t = crate::parallel::lock(&p.sh.traces[p.wid].0);
+                t.push(TraceRec { parent, fp });
+                ((p.wid as u64) << crate::parallel::TRACE_WORKER_SHIFT) | (t.len() as u64 - 1)
+            }
+        }
+    }
+
+    #[inline]
+    fn trace_rec(&self, idx: u64) -> TraceRec {
+        match &self.par {
+            None => self.trace[idx as usize],
+            Some(p) => p.sh.trace_rec(idx),
+        }
+    }
+
+    /// `sEnqueue`.
+    #[inline]
+    fn enqueue(&mut self, item: QItem) {
+        match &mut self.par {
+            None => self.queue.push_back(item),
+            Some(p) => p.out.push(item),
+        }
+    }
+
+    /// Enqueue the successors of the state just explored.
+    fn flush_successors(&mut self) {
+        if let Some(p) = &mut self.par {
+            p.sh.queue.enqueue_all(&mut p.out);
+        }
+    }
+
+    fn queue_len(&self) -> u64 {
+        match &self.par {
+            None => self.queue.len() as u64,
+            Some(p) => p.sh.queue.len(),
+        }
+    }
+
+    /// `getStatesGenerated()`.
+    fn generated_total(&self) -> u64 {
+        match &self.par {
+            None => self.stats.generated,
+            Some(p) => p.sh.generated(),
+        }
+    }
+
+    /// `trace.getLevelForReporting()` (before `max(1)`).
+    fn depth_total(&self) -> u64 {
+        match &self.par {
+            None => self.stats.depth,
+            Some(p) => {
+                p.sh.depth
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .max(self.stats.depth)
+            }
+        }
+    }
+
+    /// `Worker.writeState` updates the worker's `maxLevel`.
+    #[inline]
+    fn note_depth(&mut self, d: u64) {
+        if d > self.stats.depth {
+            self.stats.depth = d;
+            if let Some(p) = &self.par {
+                p.sh.depth
+                    .fetch_max(d, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn has_live(&self) -> bool {
+        self.live.is_some() || self.par.as_ref().is_some_and(|p| p.sh.has_live)
+    }
+
+    /// Run `f` on the behavior graph (shared by the workers).
+    fn with_live<R>(&mut self, f: impl FnOnce(&mut crate::liveness::LiveCheck) -> R) -> Option<R> {
+        if let Some(l) = self.live.as_mut() {
+            return Some(f(l));
+        }
+        let p = self.par.as_ref()?;
+        let mut g = crate::parallel::lock(&p.sh.live);
+        g.as_mut().map(f)
+    }
+
+    /// Java's `setErrState` (under `synchronized (tlc)`): with several
+    /// workers only the first error is reported (all are with `-continue`).
+    /// The reporting worker holds the error lock until it terminates and
+    /// stops the other workers (`printTraceAndStop` -> `finishAll`).
+    fn claim_error(&self) -> bool {
+        let Some(p) = self.par.as_ref() else {
+            return true;
+        };
+        if p.claimed.get() {
+            return true;
+        }
+        p.sh.lock_errors(p.wid);
+        use std::sync::atomic::Ordering::SeqCst;
+        if p.sh.done.load(SeqCst) && !features().cont {
+            p.sh.unlock_errors(p.wid);
+            return false;
+        }
+        p.sh.done.store(true, SeqCst);
+        p.claimed.set(true);
+        p.sh.queue.finish_all();
+        true
+    }
+
+    /// `synchronized (tlc)` around the report of a `-continue` violation.
+    fn lock_errors(&self) {
+        if let Some(p) = &self.par {
+            p.sh.lock_errors(p.wid);
+        }
+    }
+
+    fn unlock_errors(&self) {
+        if let Some(p) = &self.par {
+            if !p.claimed.get() {
+                p.sh.unlock_errors(p.wid);
+            }
         }
     }
 
@@ -1563,26 +1937,42 @@ impl Checker {
     /// `runTLCContinueDoing`. Returns the outcome if a liveness violation (or
     /// an error) was found on the current behavior graph.
     fn do_periodic_work(&mut self) -> Option<Outcome> {
-        if let Some(live) = self.live.as_mut() {
-            if self.periodic.runtime_ratio < LIVENESS_RATIO && live.do_live_check() {
-                let t0 = std::time::Instant::now();
-                match live.periodic_check() {
-                    Ok(crate::liveness::LiveResult::Ok) => {}
-                    Ok(crate::liveness::LiveResult::Violated) => {
-                        return Some(Outcome::Error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED));
+        if self.has_live() {
+            let due = self.periodic.runtime_ratio < LIVENESS_RATIO
+                && self.with_live(|l| l.do_live_check()).unwrap_or(false);
+            if due {
+                // theStateQueue.suspendAll(): with several workers, check the
+                // graph once all of them wait for a state.
+                let suspended = self.par.as_ref().is_none_or(|p| p.sh.queue.suspend_all());
+                if suspended {
+                    let t0 = std::time::Instant::now();
+                    match self.with_live(|l| l.periodic_check()) {
+                        Some(Ok(crate::liveness::LiveResult::Violated)) => {
+                            return Some(Outcome::Error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED));
+                        }
+                        Some(Err(e)) => {
+                            return Some(Outcome::Error(crate::liveness::report_error(&e)))
+                        }
+                        _ => {}
                     }
-                    Err(e) => return Some(Outcome::Error(crate::liveness::report_error(&e))),
+                    self.update_runtime_ratio(t0.elapsed().as_millis() as u64);
+                    if let Some(p) = &self.par {
+                        p.sh.queue.resume_all();
+                    }
                 }
-                self.update_runtime_ratio(t0.elapsed().as_millis() as u64);
             } else {
                 self.update_runtime_ratio(0);
             }
         }
+        if self.par.as_ref().is_some_and(|p| p.sh.queue.is_finished()) {
+            // runTLC: no progress report once the workers are done.
+            return None;
+        }
         // runTLCContinueDoing -> printProgresStats(-1, false): rates per
         // progress interval.
         let factor = PROGRESS_INTERVAL_MS as f64 / 60_000.0;
-        let generated = self.stats.generated;
-        let distinct = self.seen.len() as u64;
+        let generated = self.generated_total();
+        let distinct = self.seen_len();
         let spm = (generated.saturating_sub(self.periodic.old_generated) as f64 / factor) as i64;
         let dspm = (distinct.saturating_sub(self.periodic.old_distinct) as f64 / factor) as i64;
         self.periodic.old_generated = generated;
@@ -1590,10 +1980,10 @@ impl Checker {
         mp::print_message(
             ec::TLC_PROGRESS_STATS,
             &[
-                self.stats.depth.max(1).to_string(),
+                self.depth_total().max(1).to_string(),
                 mp::format(generated as i64),
                 mp::format(distinct as i64),
-                mp::format(self.queue.len() as i64),
+                mp::format(self.queue_len() as i64),
                 mp::format(spm),
                 mp::format(dspm),
             ],
@@ -1721,7 +2111,9 @@ impl Checker {
                     actions: self.m.actions.clone(),
                     fp: self.m.fp.clone(),
                     recs: vec![],
+                    shared: None,
                     cur: None,
+                    pick: self.pick.clone(),
                 })
             });
         }
@@ -1739,7 +2131,7 @@ impl Checker {
             self.print_summary(outcome == Outcome::Success || self.summary_as_success);
             // ModelChecker.cleanup: checkpoint if an error was found and states are left.
             let f = features();
-            if f.checkpoint && outcome != Outcome::Success && !self.queue.is_empty() {
+            if f.checkpoint && outcome != Outcome::Success && self.queue_len() > 0 {
                 let now = mp::now();
                 let ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1765,10 +2157,39 @@ impl Checker {
     fn update_runtime(&self) {
         let r = runtime();
         use std::sync::atomic::Ordering::Relaxed;
+        if let Some(p) = self.par.as_ref().filter(|p| !p.is_worker) {
+            let _ = p;
+            self.update_runtime_shared();
+            return;
+        }
+        if let Some(p) = &self.par {
+            // Publish this worker's count; refresh the TLCGet statistics
+            // every 64 states (Java's values are just as racy).
+            p.sh.counts[p.wid]
+                .0
+                .generated
+                .store(self.stats.generated, Relaxed);
+            let t = p.tick.get().wrapping_add(1);
+            p.tick.set(t);
+            if t % 64 == 1 {
+                self.update_runtime_shared();
+            }
+            return;
+        }
         r.generated.store(self.stats.generated as i64, Relaxed);
         r.distinct.store(self.seen.len() as i64, Relaxed);
         r.queue.store(self.queue.len() as i64, Relaxed);
         r.diameter.store(self.stats.depth as i64, Relaxed);
+    }
+
+    /// The TLCGet statistics with several workers.
+    fn update_runtime_shared(&self) {
+        let r = runtime();
+        use std::sync::atomic::Ordering::Relaxed;
+        r.generated.store(self.generated_total() as i64, Relaxed);
+        r.distinct.store(self.seen_len() as i64, Relaxed);
+        r.queue.store(self.queue_len() as i64, Relaxed);
+        r.diameter.store(self.depth_total() as i64, Relaxed);
     }
 
     fn run_inner(&mut self) -> Result<Outcome, EvalError> {
@@ -1937,180 +2358,47 @@ impl Checker {
         }
 
         // ---- BFS
-        let actions = self.m.actions.clone();
+        self.bfs_actions = Arc::new(self.m.actions.clone());
         self.periodic.next =
             Some(std::time::Instant::now() + std::time::Duration::from_millis(FIRST_PERIODIC_MS));
-        loop {
-            if self.periodic_due() {
-                if let Some(o) = self.do_periodic_work() {
-                    return Ok(o);
+        if self.workers > 1 {
+            if let Some(o) = self.run_workers() {
+                return Ok(o);
+            }
+        } else {
+            loop {
+                if self.periodic_due() {
+                    if let Some(o) = self.do_periodic_work() {
+                        return Ok(o);
+                    }
                 }
-            }
-            let Some((cur, cur_idx, level)) = self.queue.pop_front() else {
-                break;
-            };
-            if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
-                // TLCSet("exit", TRUE): stop exploring (ModelChecker.stop()).
-                self.queue.push_front((cur, cur_idx, level));
-                break;
-            }
-            runtime().queue.store(
-                self.queue.len() as i64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            crate::modules::set_current_state_fp(Some(self.trace[cur_idx as usize].fp));
-            trace_set_cur(Some((cur_idx, true)));
-            runtime()
-                .level
-                .store(level as i64, std::sync::atomic::Ordering::Relaxed);
-            let pre = self.stats.generated;
-            let mut unseen_succ: u32 = 0;
-            let mut live_set = if self.live.is_some() {
-                Some(crate::liveness::SetOfStates::new(self.live_multiplier * 16))
-            } else {
-                None
-            };
-            for (ai, action) in actions.iter().enumerate() {
-                let mut stop: Option<Outcome> = None;
-                let mut perr: Option<EvalError> = None;
-                let mut extra = 0u64;
-                let r = {
-                    let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
-                        // Worker.addElement: process each successor as it is generated.
-                        match self.add_successor(
-                            st,
-                            ai,
-                            &cur,
-                            cur_idx,
-                            level,
-                            &mut unseen_succ,
-                            &mut live_set,
-                        ) {
-                            Ok(None) => Ok(true),
-                            Ok(Some(o)) => {
-                                stop = Some(o);
-                                Ok(false)
-                            }
-                            Err(e) => {
-                                perr = Some(e);
-                                Ok(false)
-                            }
-                        }
-                    };
-                    let root = if crate::coverage::on() {
-                        crate::coverage::clear_values();
-                        crate::coverage::with_model(|m| m.actions[ai])
-                            .unwrap_or(crate::coverage::NONE)
-                    } else {
-                        crate::coverage::NONE
-                    };
-                    crate::coverage::with_cur(root, || {
-                        crate::enumerate::next_states_counted(
-                            &spec,
-                            &action.ir,
-                            &action.env,
-                            &cur,
-                            &mut sink,
-                            &mut extra,
-                        )
-                    })
+                let Some((cur, cur_idx, level)) = self.queue.pop_front() else {
+                    break;
                 };
-                // Tool.getNextStates (OPCODE_cdot) counts intermediate states
-                // as generated before the composed successors are processed.
-                self.stats.generated += extra;
-                if let Some(e) = perr {
-                    if std::mem::take(&mut self.fp_failed) {
-                        // Worker: a successor could not be fingerprinted.
-                        return self.next_failed_inner(&cur, cur_idx, e, true, None, live_set);
-                    }
-                    if let Some(succ) = self.err_succ.take() {
-                        // Worker.addElement: a (action) constraint failed on succ.
-                        return self.next_failed_inner(
-                            &cur,
-                            cur_idx,
-                            e,
-                            false,
-                            Some(succ),
-                            live_set,
-                        );
-                    }
-                    return Err(e);
+                if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
+                    // TLCSet("exit", TRUE): stop exploring (ModelChecker.stop()).
+                    self.queue.push_front((cur, cur_idx, level));
+                    break;
                 }
-                if let Some(o) = stop {
-                    if let Some(code) = self.replay_code.take() {
-                        return self.after_next_failed(&cur, cur_idx, code, live_set);
-                    }
+                runtime().queue.store(
+                    self.queue.len() as i64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if let Some(o) = self.process_state(cur, cur_idx, level)? {
                     return Ok(o);
                 }
-                if let Err(e) = r {
-                    return self.next_failed_live(&cur, cur_idx, e, live_set);
-                }
             }
-            if self.m.check_deadlock && pre == self.stats.generated {
-                mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
-                self.print_trace(cur_idx, None)?;
-                post_conditions_on_error(&spec);
-                return Ok(Outcome::Error(ec::TLC_DEADLOCK_REACHED));
-            }
-            // Finally, add the state to the behavior graph (Worker.doNextCheckLiveness).
-            if let Some(mut ls) = live_set {
-                let cur_fp = self.trace[cur_idx as usize].fp;
-                ls.put(cur_fp, cur.clone());
-                let items = ls.items();
-                let r = self
-                    .live
-                    .as_mut()
-                    .unwrap()
-                    .add_next_state(&cur, cur_fp, &items);
-                match r {
-                    Ok(false) => {}
-                    Ok(true) => return Ok(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR)),
-                    Err(e) => {
-                        // Worker.doNextCheckLiveness: re-run with CallStackTool;
-                        // if that records a call stack it is printed and
-                        // ModelChecker skips its own replay.
-                        crate::eval::callstack::start();
-                        let _ = self
-                            .live
-                            .as_mut()
-                            .unwrap()
-                            .add_next_state(&cur, cur_fp, &items);
-                        let had_stack = crate::eval::callstack::has_stack();
-                        let stack = crate::eval::callstack::take(&spec);
-                        if had_stack {
-                            mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
-                            self.summary_as_success = true;
-                        }
-                        // ModelChecker.doNextFailed
-                        let code = if e.eval_exception {
-                            e.code.unwrap_or(ec::GENERAL)
-                        } else {
-                            ec::GENERAL
-                        };
-                        report_failure(&e);
-                        self.print_trace(cur_idx, None)?;
-                        // doNextFailed returns normally: Worker.run still
-                        // records this state's outdegree sample.
-                        *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
-                        return Ok(Outcome::Error(code));
-                    }
-                }
-                if ls.capacity() > self.live_multiplier * 16 {
-                    self.live_multiplier += 1;
-                }
-            }
-            *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
-            self.update_runtime();
         }
         // Always check liveness properties at the end.
+        let (depth, distinct, queued) = (self.depth_total(), self.seen_len(), self.queue_len());
         if let Some(live) = &mut self.live {
             mp::print_message(
                 ec::TLC_PROGRESS_STATS,
                 &[
-                    self.stats.depth.max(1).to_string(),
+                    depth.max(1).to_string(),
                     mp::format(self.stats.generated as i64),
-                    mp::format(self.seen.len() as i64),
-                    mp::format(self.queue.len() as i64),
+                    mp::format(distinct as i64),
+                    mp::format(queued as i64),
                 ],
             );
             match live.final_check() {
@@ -2130,6 +2418,399 @@ impl Checker {
         }
         self.report_success();
         Ok(Outcome::Success)
+    }
+
+    /// `AbstractChecker.runTLC` with several workers: the workers explore
+    /// the states queued by the initial-state computation while this thread
+    /// does the periodic work; then their statistics are collected. Returns
+    /// the outcome if an error stopped the search.
+    fn run_workers(&mut self) -> Option<Outcome> {
+        use crate::parallel::{lock, Padded};
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+        let n = self.workers;
+        let mut traces: Vec<Padded<std::sync::Mutex<Vec<TraceRec>>>> = (0..n)
+            .map(|_| Padded(std::sync::Mutex::new(Vec::new())))
+            .collect();
+        // DoInitFunctor: the initial states are written to worker 0's trace.
+        traces[0] = Padded(std::sync::Mutex::new(std::mem::take(&mut self.trace)));
+        let sh = Arc::new(Shared {
+            init_generated: self.stats.generated,
+            init_distinct: self.seen.len() as u64,
+            seen: crate::parallel::FpShards::from_set(std::mem::take(&mut self.seen)),
+            traces,
+            queue: crate::parallel::StateQueue::new(std::mem::take(&mut self.queue), n),
+            counts: (0..n).map(|_| Padded::default()).collect(),
+            depth: std::sync::atomic::AtomicU64::new(self.stats.depth),
+            done: std::sync::atomic::AtomicBool::new(false),
+            err_owner: std::sync::Mutex::new(None),
+            err_cv: std::sync::Condvar::new(),
+            result: std::sync::Mutex::new(None),
+            has_live: self.live.is_some(),
+            live: std::sync::Mutex::new(self.live.take()),
+            finished: std::sync::Mutex::new(0),
+            finished_cv: std::sync::Condvar::new(),
+        });
+        let view = |wid: usize, is_worker: bool| Par {
+            sh: sh.clone(),
+            wid,
+            out: Vec::new(),
+            claimed: std::cell::Cell::new(false),
+            tick: std::cell::Cell::new(0),
+            is_worker,
+        };
+        self.par = Some(view(0, false));
+        TRACE_CTX.with(|t| {
+            if let Some(t) = t.borrow_mut().as_mut() {
+                t.shared = Some(sh.clone());
+            }
+        });
+        let tlcext = TRACE_CTX.with(|t| t.borrow().is_some());
+        let ctx = mp::ThreadCtx::current();
+        let mut periodic_outcome = None;
+        let mut results: Vec<std::thread::Result<Stats>> = Vec::with_capacity(n);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(n);
+            for w in 0..n {
+                let mut wk = Checker::new(self.m.clone());
+                wk.workers = n;
+                wk.bfs_actions = self.bfs_actions.clone();
+                wk.pick = self.pick.clone();
+                wk.par = Some(view(w, true));
+                let ctx = ctx.clone();
+                let sh = sh.clone();
+                let trace_ctx = tlcext.then(|| TraceCtx {
+                    spec: self.m.spec.clone(),
+                    init: self.m.init.clone(),
+                    actions: self.m.actions.clone(),
+                    fp: self.m.fp.clone(),
+                    recs: vec![],
+                    shared: Some(sh.clone()),
+                    cur: None,
+                    pick: self.pick.clone(),
+                });
+                let h = std::thread::Builder::new()
+                    .name(format!("TLCWorkerThread-{:03}", w))
+                    .stack_size(WORKER_STACK)
+                    .spawn_scoped(scope, move || {
+                        // Also on unwinding: stop the other workers and
+                        // count this one as terminated.
+                        struct Done(Arc<Shared>);
+                        impl Drop for Done {
+                            fn drop(&mut self) {
+                                self.0.queue.finish_all();
+                                *lock(&self.0.finished) += 1;
+                                self.0.finished_cv.notify_all();
+                            }
+                        }
+                        let _done = Done(sh);
+                        ctx.install();
+                        crate::modules::set_worker_id(Some(w));
+                        TRACE_CTX.with(|t| *t.borrow_mut() = trace_ctx);
+                        wk.worker_loop();
+                        TRACE_CTX.with(|t| *t.borrow_mut() = None);
+                        wk.stats
+                    })
+                    .expect("failed to start a TLC worker thread");
+                handles.push(h);
+            }
+            // runTLC: periodic work (progress, liveness) until the workers
+            // are done.
+            loop {
+                let next = self.periodic.next.unwrap_or_else(std::time::Instant::now);
+                {
+                    let mut f = lock(&sh.finished);
+                    while *f < n {
+                        let now = std::time::Instant::now();
+                        if now >= next {
+                            break;
+                        }
+                        f = sh
+                            .finished_cv
+                            .wait_timeout(f, next - now)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                    }
+                    if *f >= n {
+                        break;
+                    }
+                }
+                if let Some(o) = self.do_periodic_work() {
+                    // A liveness violation on the partial graph: stop.
+                    sh.done.store(true, SeqCst);
+                    sh.queue.finish_all();
+                    periodic_outcome = Some(o);
+                    break;
+                }
+                let now = std::time::Instant::now();
+                if self.periodic.next.is_none_or(|t| t <= now) {
+                    self.periodic.next =
+                        Some(now + std::time::Duration::from_millis(PROGRESS_INTERVAL_MS));
+                }
+            }
+            for h in handles {
+                results.push(h.join());
+            }
+        });
+        // Collect the workers' statistics (ModelChecker.getStatesGenerated,
+        // printSummary's aggregated out-degree).
+        for r in results {
+            match r {
+                Ok(st) => {
+                    self.stats.generated += st.generated;
+                    for (k, v) in st.outdegree {
+                        *self.stats.outdegree.entry(k).or_insert(0) += v;
+                    }
+                }
+                Err(p) => std::panic::resume_unwind(p),
+            }
+        }
+        self.stats.depth = self.stats.depth.max(sh.depth.load(Relaxed));
+        self.live = lock(&sh.live).take();
+        self.update_runtime_shared();
+        if let Some(o) = periodic_outcome {
+            return Some(o);
+        }
+        let err = lock(&sh.result).take();
+        err.map(|e| {
+            self.summary_as_success |= e.summary_as_success;
+            self.skip_summary |= e.skip_summary;
+            e.outcome
+        })
+    }
+
+    /// `Worker.run`: explore states from the shared queue until the search
+    /// is finished or stopped.
+    fn worker_loop(&mut self) {
+        let (sh, wid) = {
+            let p = self.par.as_ref().expect("worker without shared state");
+            (p.sh.clone(), p.wid)
+        };
+        // States taken from the queue in batches (fewer lock round trips).
+        let mut inbox: std::collections::VecDeque<QItem> = std::collections::VecDeque::new();
+        loop {
+            if inbox.is_empty() {
+                self.flush_successors();
+                if !sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox) {
+                    break;
+                }
+            }
+            if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
+                // TLCSet("exit", TRUE): ModelChecker.stop() -> finishAll.
+                sh.queue.finish_all();
+                break;
+            }
+            let (cur, cur_idx, level) = inbox.pop_front().expect("non-empty inbox");
+            let r = self.process_state(cur, cur_idx, level);
+            if self
+                .par
+                .as_ref()
+                .is_some_and(|p| p.out.len() >= DEQUEUE_BATCH)
+            {
+                self.flush_successors();
+            }
+            let outcome = match r {
+                Ok(None) => continue,
+                Ok(Some(o)) => o,
+                Err(e) => {
+                    if self.claim_error() {
+                        report_failure(&e);
+                        Outcome::Error(e.code.unwrap_or(ec::GENERAL))
+                    } else {
+                        LOST
+                    }
+                }
+            };
+            if self.par.as_ref().is_some_and(|p| p.claimed.get()) {
+                *crate::parallel::lock(&sh.result) = Some(ParError {
+                    outcome,
+                    summary_as_success: self.summary_as_success,
+                    skip_summary: self.skip_summary,
+                });
+            }
+            break;
+        }
+        // Unexplored states go back to the queue ("states left on queue").
+        self.flush_successors();
+        sh.queue.push_front_all(&mut inbox);
+        sh.counts[wid]
+            .0
+            .generated
+            .store(self.stats.generated, std::sync::atomic::Ordering::Relaxed);
+        sh.queue.finish_all();
+        sh.unlock_errors(wid);
+    }
+
+    /// `Worker.run` for one state taken from the queue: generate and check
+    /// its successors, check deadlock, and add it to the behavior graph.
+    /// Returns the outcome if exploration stops.
+    fn process_state(
+        &mut self,
+        cur: Arc<Vec<Value>>,
+        cur_idx: u64,
+        level: u32,
+    ) -> Result<Option<Outcome>, EvalError> {
+        let spec = self.m.spec.clone();
+        let actions = self.bfs_actions.clone();
+        self.process_state0(&spec, &actions, cur, cur_idx, level)
+    }
+
+    fn process_state0(
+        &mut self,
+        spec: &Arc<Spec>,
+        actions: &[Action],
+        cur: Arc<Vec<Value>>,
+        cur_idx: u64,
+        level: u32,
+    ) -> Result<Option<Outcome>, EvalError> {
+        crate::modules::set_current_state_fp(Some(self.trace_rec(cur_idx).fp));
+        trace_set_cur(Some((cur_idx, true)));
+        runtime()
+            .level
+            .store(level as i64, std::sync::atomic::Ordering::Relaxed);
+        let pre = self.stats.generated;
+        let mut unseen_succ: u32 = 0;
+        let mut live_set = if self.has_live() {
+            Some(crate::liveness::SetOfStates::new(self.live_multiplier * 16))
+        } else {
+            None
+        };
+        for (ai, action) in actions.iter().enumerate() {
+            let mut stop: Option<Outcome> = None;
+            let mut perr: Option<EvalError> = None;
+            let mut extra = 0u64;
+            let r = {
+                let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                    // Worker.addElement: process each successor as it is generated.
+                    match self.add_successor(
+                        st,
+                        ai,
+                        &cur,
+                        cur_idx,
+                        level,
+                        &mut unseen_succ,
+                        &mut live_set,
+                    ) {
+                        Ok(None) => Ok(true),
+                        Ok(Some(o)) => {
+                            stop = Some(o);
+                            Ok(false)
+                        }
+                        Err(e) => {
+                            perr = Some(e);
+                            Ok(false)
+                        }
+                    }
+                };
+                let root = if crate::coverage::on() {
+                    crate::coverage::clear_values();
+                    crate::coverage::with_model(|m| m.actions[ai]).unwrap_or(crate::coverage::NONE)
+                } else {
+                    crate::coverage::NONE
+                };
+                crate::coverage::with_cur(root, || {
+                    crate::enumerate::next_states_counted(
+                        spec,
+                        &action.ir,
+                        &action.env,
+                        &cur,
+                        &mut sink,
+                        &mut extra,
+                    )
+                })
+            };
+            // Tool.getNextStates (OPCODE_cdot) counts intermediate states
+            // as generated before the composed successors are processed.
+            self.stats.generated += extra;
+            if let Some(e) = perr {
+                if std::mem::take(&mut self.fp_failed) {
+                    // Worker: a successor could not be fingerprinted.
+                    return self
+                        .next_failed_inner(&cur, cur_idx, e, true, None, live_set)
+                        .map(Some);
+                }
+                if let Some(succ) = self.err_succ.take() {
+                    // Worker.addElement: a (action) constraint failed on succ.
+                    return self
+                        .next_failed_inner(&cur, cur_idx, e, false, Some(succ), live_set)
+                        .map(Some);
+                }
+                return Err(e);
+            }
+            if let Some(o) = stop {
+                if let Some(code) = self.replay_code.take() {
+                    return self
+                        .after_next_failed(&cur, cur_idx, code, live_set)
+                        .map(Some);
+                }
+                return Ok(Some(o));
+            }
+            if let Err(e) = r {
+                return self.next_failed_live(&cur, cur_idx, e, live_set).map(Some);
+            }
+        }
+        if self.m.check_deadlock && pre == self.stats.generated {
+            if !self.claim_error() {
+                return Ok(Some(LOST));
+            }
+            mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
+            self.print_trace(cur_idx, None)?;
+            post_conditions_on_error(spec);
+            return Ok(Some(Outcome::Error(ec::TLC_DEADLOCK_REACHED)));
+        }
+        // Finally, add the state to the behavior graph (Worker.doNextCheckLiveness).
+        if let Some(mut ls) = live_set {
+            let cur_fp = self.trace_rec(cur_idx).fp;
+            ls.put(cur_fp, cur.clone());
+            let items = ls.items();
+            let r = self
+                .with_live(|l| l.add_next_state(&cur, cur_fp, &items))
+                .unwrap_or(Ok(false));
+            match r {
+                Ok(false) => {}
+                Ok(true) => {
+                    // AddAndCheckLiveCheck reported a violation.
+                    if !self.claim_error() {
+                        return Ok(Some(LOST));
+                    }
+                    return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR)));
+                }
+                Err(e) => {
+                    // Worker.doNextCheckLiveness: synchronized (tlc), only
+                    // the first such error is reported.
+                    if !self.claim_error() {
+                        return Ok(Some(LOST));
+                    }
+                    // Re-run with CallStackTool; if that records a call stack
+                    // it is printed and ModelChecker skips its own replay.
+                    crate::eval::callstack::start();
+                    let _ = self.with_live(|l| l.add_next_state(&cur, cur_fp, &items));
+                    let had_stack = crate::eval::callstack::has_stack();
+                    let stack = crate::eval::callstack::take(spec);
+                    if had_stack {
+                        mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
+                        self.summary_as_success = true;
+                    }
+                    // ModelChecker.doNextFailed
+                    let code = if e.eval_exception {
+                        e.code.unwrap_or(ec::GENERAL)
+                    } else {
+                        ec::GENERAL
+                    };
+                    report_failure(&e);
+                    self.print_trace(cur_idx, None)?;
+                    // doNextFailed returns normally: Worker.run still
+                    // records this state's outdegree sample.
+                    *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
+                    return Ok(Some(Outcome::Error(code)));
+                }
+            }
+            if ls.capacity() > self.live_multiplier * 16 {
+                self.live_multiplier += 1;
+            }
+        }
+        *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
+        self.update_runtime();
+        Ok(None)
     }
 
     /// `DoInitFunctor.addElement`. Returns a violation outcome, or the error
@@ -2302,10 +2983,8 @@ impl Checker {
         unseen_succ: &mut u32,
         live_set: &mut Option<crate::liveness::SetOfStates>,
     ) -> VResult<Option<Outcome>> {
-        let spec = self.m.spec.clone();
-        let actions = &self.m.actions;
-        let action = actions[ai].clone();
-        let _ = &action;
+        // No clones of shared Arcs (spec, IR) per successor: with several
+        // workers their reference counts are contended.
         let action_root = cov_root(|m| m.actions.get(ai).copied());
         if let Some(r) = action_root {
             crate::coverage::inc(r);
@@ -2314,6 +2993,12 @@ impl Checker {
         let s = match complete(st) {
             Some(s) => s,
             None => {
+                if !self.claim_error() {
+                    return Ok(Some(LOST));
+                }
+                let spec = self.m.spec.clone();
+                let actions = &self.m.actions;
+                let action = actions[ai].clone();
                 let missing: Vec<String> = st
                     .iter()
                     .enumerate()
@@ -2370,7 +3055,7 @@ impl Checker {
             };
             // A state marked explored by TLCExt!PickSuccessor is already in
             // Java's fingerprint set.
-            unseen = self.seen.insert(fp) && !pick_explored(fp);
+            unseen = self.seen_insert(fp) && !self.pick.contains(fp);
             if unseen {
                 if let Some(r) = action_root {
                     crate::coverage::inc_secondary(r, 1);
@@ -2380,23 +3065,24 @@ impl Checker {
                 ls.put(fp, s.clone());
             }
         }
+        let mut succ_idx = u64::MAX;
         if unseen && in_model {
-            self.trace.push(TraceRec {
-                parent: cur_idx,
-                fp,
-            });
+            succ_idx = self.trace_add(cur_idx, fp);
             trace_push(cur_idx, fp);
-            trace_set_cur(Some((self.trace.len() as u64 - 1, true)));
-            self.stats.depth = self.stats.depth.max(level as u64 + 1);
+            trace_set_cur(Some((succ_idx, true)));
+            self.note_depth(level as u64 + 1);
             *unseen_succ += 1;
         }
-        let succ_idx = self.trace.len() as u64 - 1;
         if unseen {
             for (ii, (name, inv, ienv)) in self.m.invariants.iter().enumerate() {
                 let root = cov_root(|m| m.invariants.get(ii).copied());
                 let ok = match self.holds_cov(root, inv, ienv, &s, None) {
                     Ok(b) => b,
                     Err(e) => {
+                        // ModelChecker.doNextEvalFailed
+                        if !self.claim_error() {
+                            return Ok(Some(LOST));
+                        }
                         mp::print_error(
                             ec::TLC_INVARIANT_EVALUATION_FAILED,
                             &[name.clone(), error_text(&e)],
@@ -2408,16 +3094,24 @@ impl Checker {
                     }
                 };
                 if !ok {
+                    let cont = features().cont;
+                    if cont {
+                        self.lock_errors();
+                    } else if !self.claim_error() {
+                        return Ok(Some(LOST));
+                    }
                     mp::print_error(
                         ec::TLC_INVARIANT_VIOLATED_BEHAVIOR,
                         std::slice::from_ref(name),
                     );
-                    if features().cont {
+                    if cont {
                         // -continue: print the trace and go on (Worker.doNextCheckInvariants).
-                        self.print_trace(cur_idx, Some(&s))?;
+                        let r = self.print_trace(cur_idx, Some(&s));
+                        self.unlock_errors();
+                        r?;
                         break;
                     }
-                    post_conditions_on_error(&spec);
+                    post_conditions_on_error(&self.m.spec);
                     if in_model {
                         self.print_trace(succ_idx, None)?;
                     } else {
@@ -2433,6 +3127,9 @@ impl Checker {
             let ok = match self.at_level(level, |me| me.holds_cov(root, act, aenv, cur, Some(&s))) {
                 Ok(b) => b,
                 Err(e) => {
+                    if !self.claim_error() {
+                        return Ok(Some(LOST));
+                    }
                     mp::print_error(
                         ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
                         &[name.clone(), error_text(&e)],
@@ -2445,15 +3142,23 @@ impl Checker {
                 }
             };
             if !ok {
+                let cont = features().cont;
+                if cont {
+                    self.lock_errors();
+                } else if !self.claim_error() {
+                    return Ok(Some(LOST));
+                }
                 mp::print_error(
                     ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
                     std::slice::from_ref(name),
                 );
-                if features().cont {
-                    self.print_trace(cur_idx, Some(&s))?;
+                if cont {
+                    let r = self.print_trace(cur_idx, Some(&s));
+                    self.unlock_errors();
+                    r?;
                     break;
                 }
-                post_conditions_on_error(&spec);
+                post_conditions_on_error(&self.m.spec);
                 if unseen && in_model {
                     self.print_trace(succ_idx, None)?;
                 } else {
@@ -2474,7 +3179,7 @@ impl Checker {
                     .collect();
                 crate::coverage::count_state(&fps);
             }
-            self.queue.push_back((s, succ_idx, level + 1));
+            self.enqueue((s, succ_idx, level + 1));
         }
         Ok(None)
     }
@@ -2504,6 +3209,10 @@ impl Checker {
         succ: Option<Vec<Value>>,
         live_set: Option<crate::liveness::SetOfStates>,
     ) -> Result<Outcome, EvalError> {
+        // ModelChecker.doNextFailed: synchronized (this) { if (setErrState(..)) ... }
+        if !self.claim_error() {
+            return Ok(LOST);
+        }
         let code = e.code.unwrap_or(ec::GENERAL);
         report_failure(&e);
         self.print_trace(cur_idx, succ.as_deref())?;
@@ -2527,25 +3236,18 @@ impl Checker {
         // the state to the behavior graph (doNextCheckLiveness). If that throws
         // too, its CallStackTool re-run prints the call stack and tells
         // ModelChecker not to replay the step (keepCallStack = false).
-        if let (Some(mut ls), true) = (live_set, self.live.is_some()) {
-            let cur_fp = self.trace[cur_idx as usize].fp;
+        if let (Some(mut ls), true) = (live_set, self.has_live()) {
+            let cur_fp = self.trace_rec(cur_idx).fp;
             let cur_st = std::sync::Arc::new(cur.to_vec());
             ls.put(cur_fp, cur_st.clone());
             let items = ls.items();
             if self
-                .live
-                .as_mut()
-                .unwrap()
-                .add_next_state(&cur_st, cur_fp, &items)
-                .is_err()
+                .with_live(|l| l.add_next_state(&cur_st, cur_fp, &items))
+                .is_some_and(|r| r.is_err())
             {
                 let spec = self.m.spec.clone();
                 crate::eval::callstack::start();
-                let _ = self
-                    .live
-                    .as_mut()
-                    .unwrap()
-                    .add_next_state(&cur_st, cur_fp, &items);
+                let _ = self.with_live(|l| l.add_next_state(&cur_st, cur_fp, &items));
                 let had_stack = crate::eval::callstack::has_stack();
                 let stack = crate::eval::callstack::take(&spec);
                 if had_stack {
@@ -2561,7 +3263,8 @@ impl Checker {
         crate::eval::callstack::start();
         let mut failed: Option<EvalError> = None;
         let mut fp_state: Option<(Vec<Value>, EvalError)> = None;
-        'actions: for a in &self.m.actions {
+        let actions = self.m.actions.clone();
+        'actions: for a in &actions {
             // ModelChecker.doNext: the successors of an action are computed
             // first; constraints and fingerprints are evaluated afterwards
             // (with only their own frames on the call stack).
@@ -2588,6 +3291,7 @@ impl Checker {
                     Ok(b) => b,
                 };
                 let mut unseen = true;
+                let mut succ_idx = u64::MAX;
                 if in_model {
                     // ModelChecker.isSeenState: the replay adds to the
                     // fingerprint set (and the trace) like a regular step.
@@ -2598,12 +3302,9 @@ impl Checker {
                             break 'actions;
                         }
                     };
-                    unseen = self.seen.insert(fp);
+                    unseen = self.seen_insert(fp);
                     if unseen {
-                        self.trace.push(TraceRec {
-                            parent: cur_idx,
-                            fp,
-                        });
+                        succ_idx = self.trace_add(cur_idx, fp);
                         trace_push(cur_idx, fp);
                     }
                 }
@@ -2634,8 +3335,7 @@ impl Checker {
                 }
                 if in_model && unseen {
                     let level = runtime().level.load(std::sync::atomic::Ordering::Relaxed);
-                    let idx = self.trace.len() as u64 - 1;
-                    self.queue.push_back((Arc::new(s), idx, level as u32 + 1));
+                    self.enqueue((Arc::new(s), succ_idx, level as u32 + 1));
                 }
             }
         }
@@ -2703,7 +3403,7 @@ impl Checker {
     }
 
     fn report_success(&self) {
-        let distinct = self.seen.len() as f64;
+        let distinct = self.seen_len() as f64;
         let generated = self.stats.generated as f64;
         let optimistic = distinct * ((generated - distinct) / 2f64.powi(64));
         // ModelChecker.reportSuccess(FPSet, long): the one-parameter form is used
@@ -2715,7 +3415,10 @@ impl Checker {
             );
         } else {
             // Actual-fingerprint estimate: 1 / (minimum distance between fingerprints).
-            let mut fps: Vec<u64> = self.seen.iter().copied().collect();
+            let mut fps: Vec<u64> = match &self.par {
+                None => self.seen.iter().copied().collect(),
+                Some(p) => p.sh.seen.all(),
+            };
             fps.sort_unstable();
             let mut dist = u64::MAX;
             for w in fps.windows(2) {
@@ -2738,8 +3441,8 @@ impl Checker {
             ec::TLC_STATS,
             &[
                 self.stats.generated.to_string(),
-                self.seen.len().to_string(),
-                self.queue.len().to_string(),
+                self.seen_len().to_string(),
+                self.queue_len().to_string(),
             ],
         );
         mp::print_message(
@@ -2747,7 +3450,7 @@ impl Checker {
             &[if self.stats.generated == 0 {
                 "0".into()
             } else {
-                self.stats.depth.max(1).to_string()
+                self.depth_total().max(1).to_string()
             }],
         );
         if success {
@@ -2793,7 +3496,7 @@ impl Checker {
         let mut fps = vec![];
         let mut cur = idx;
         loop {
-            let r = &self.trace[cur as usize];
+            let r = self.trace_rec(cur);
             fps.push(r.fp);
             if r.parent == u64::MAX {
                 break;

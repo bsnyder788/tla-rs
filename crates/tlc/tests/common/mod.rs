@@ -18,6 +18,11 @@ use std::time::Duration;
 pub use tlc::ec;
 use tlc::mp::{self, Recorder};
 
+/// `Runtime.getRuntime().availableProcessors()` (`-workers auto`).
+pub fn available_processors() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 pub fn base_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -443,7 +448,13 @@ impl Setup {
                     .map(|s| s.to_string()),
             );
         }
-        args.extend(["-workers".to_string(), self.workers.to_string()]);
+        // TLC_TEST_WORKERS=n runs every test with (at least) n workers: a
+        // stress test of multi-worker model checking (not a Java setting).
+        let workers = std::env::var("TLC_TEST_WORKERS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or(self.workers, |n| n.max(self.workers));
+        args.extend(["-workers".to_string(), workers.to_string()]);
         let chk = CHECKPOINT
             .iter()
             .find(|(n, _)| *n == name)

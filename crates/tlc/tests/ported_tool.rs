@@ -1308,8 +1308,12 @@ fn depth_first_error_trace_test() {
 
 /// Java: `tlc2.tool.DepthFirstTerminate#testSpec`
 #[test]
+#[ignore = "ignored in Java: never run by the Java build (not **/*Test*.java); with more than one worker (availableProcessors()) Java TLC rejects -dfid (EC.GENERAL)"]
 fn depth_first_terminate() {
-    let t = Setup::new("DepthFirstTerminate").args(&["-dfid", "50"])/* TODO workers: return Runtime.getRuntime().availableProcessors(); */.run();
+    let t = Setup::new("DepthFirstTerminate")
+        .args(&["-dfid", "50"])
+        .workers(available_processors())
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -7106,7 +7110,10 @@ fn tlc_ext_trace_sim_test() {
 /// Java: `tlc2.tool.TLCGetAllTest#testSpec`
 #[test]
 fn tlc_get_all_test() {
-    let t = Setup::new("TLCGetAll").args(&["-config", "TLCGetAll.tla"])/* TODO workers: return Runtime.getRuntime().availableProcessors(); */.run();
+    let t = Setup::new("TLCGetAll")
+        .args(&["-config", "TLCGetAll.tla"])
+        .workers(available_processors())
+        .run();
     t.check(
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",

@@ -14,11 +14,11 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 130 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 131 |
 | Unit tests ported by hand | 22 | 232 | 232 | 10 |
 | Ported in `crates/tla-front/tests` (data-driven) | 20 | 29 | see below | see below |
 | Not yet ported | 142 | 914 | 0 | - |
-| **All** | 890 | 1883 | 940 | 140 |
+| **All** | 890 | 1883 | 940 | 141 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -46,11 +46,11 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 1 | ignored in Java: excluded in customBuild.xml (takes too long); its TLC_STATS/TLC_SEARCH_DEPTH assertions are " |
 | 1 | ignored in Java: excluded in customBuild.xml as a known test failure (TLC stops with an Assert failure, exit 1 |
 | 1 | ignored in Java: excluded in customBuild.xml as a known test failure (test-model/pcal/TestPCandStack.tla does  |
+| 1 | ignored in Java: never run by the Java build (not **/*Test*.java); with more than one worker (availableProcess |
 | 1 | port: overrides getStateWriter() in DotConstrainedTest |
 | 1 | port: setup: unknown identifier `System` |
 | 1 | port: overrides beforeSetUp() in ElevatedSanyWarning |
 | 1 | ignored in Java: TESpec Bug - Monolith |
-| 1 | port: setup: field access ('field', ('name', 'Github1147Test'), 'dumpFilePath') |
 
 ## ModelCheckerTestCase descendants (generated)
 
@@ -215,7 +215,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.DepthFirstDieHardTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.DepthFirstErrorTraceTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.DepthFirstErrorTraceTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.DepthFirstTerminate` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.DepthFirstTerminate` | `ported_tool.rs` | 1 | ignored: ignored in Java: never run by the Java build (not **/*Test*.java); with more than one worker (availableProcessors()) Java TLC rejects -dfid (EC.GENE... |
 | `tlc2.tool.DiameterTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.DiffTraceAliasLassoSimuTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.DiffTraceAliasLassoTest` | `ported_tool.rs` | 1 | ported |

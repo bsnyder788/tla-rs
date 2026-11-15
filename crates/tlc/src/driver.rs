@@ -139,11 +139,21 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             "-deadlock" => opts.check_deadlock = false,
             "-workers" => {
                 let v = next(&mut i)?;
-                opts.workers = if v == "auto" {
-                    1
+                let n: i64 = if v.trim().eq_ignore_ascii_case("auto") {
+                    // Runtime.getRuntime().availableProcessors()
+                    std::thread::available_parallelism().map_or(1, |n| n.get()) as i64
                 } else {
-                    v.parse().map_err(|_| format!("bad -workers {}", v))?
+                    v.parse::<i32>().map_err(|_| {
+                        format!(
+                            "Error: worker number or 'auto' required. But encountered {}",
+                            v
+                        )
+                    })? as i64
                 };
+                if n < 1 {
+                    return Err("Error: at least one worker required.".to_string());
+                }
+                opts.workers = n as usize;
             }
             "-fp" => opts.fp_index = next(&mut i)?.parse().map_err(|_| "bad -fp".to_string())?,
             "-tool" => opts.tool = true,
@@ -1121,7 +1131,11 @@ fn symmetry_perms(
 
 /// `RecordValue(Location)`.
 fn location_record(spec: &Spec, ir: &Ir) -> Value {
-    let sp = ir.span;
+    span_record(spec, ir.span, ir.module)
+}
+
+/// `RecordValue(Location)` of a span in module `module`.
+fn span_record(spec: &Spec, sp: tla_front::ast::Span, module: u32) -> Value {
     let i = |n: u32| Value::Int(n as i32);
     Value::record(vec![
         (crate::value::intern("beginLine"), i(sp.line)),
@@ -1135,7 +1149,7 @@ fn location_record(spec: &Spec, ir: &Ir) -> Value {
             crate::value::intern("module"),
             Value::str(
                 spec.module_names
-                    .get(ir.module as usize)
+                    .get(module as usize)
                     .map(|s| s.as_str())
                     .unwrap_or("?"),
             ),
@@ -1179,6 +1193,37 @@ fn with_coverage(rec: Value, fields: Vec<(&str, u64)>) -> Value {
     Value::record(fs)
 }
 
+/// The declarations (`OpDeclNode` locations) of the variables of module `md`.
+fn collect_var_decls(
+    md: &tla_front::ast::Module,
+    module: u32,
+    out: &mut std::collections::HashMap<String, (tla_front::ast::Span, u32)>,
+) {
+    for u in &md.units {
+        if let tla_front::ast::Unit::Variables(vs) = u {
+            for (v, sp) in vs {
+                out.entry(v.clone()).or_insert((*sp, module));
+            }
+        }
+    }
+}
+
+/// The declarations of the spec's variables.
+fn var_decls(
+    spec: &Spec,
+    opts: &Options,
+) -> std::collections::HashMap<String, (tla_front::ast::Span, u32)> {
+    let mut out = Default::default();
+    if let Ok(ms) = tla_front::load(&opts.spec, &opts.extra_paths) {
+        for (i, n) in spec.module_names.iter().enumerate() {
+            if let Some(md) = ms.get(n) {
+                collect_var_decls(md, i as u32, &mut out);
+            }
+        }
+    }
+    out
+}
+
 /// Build TLC's cost model (`CostModelCreator.create`).
 fn create_cost_model(built: &Built, opts: &Options) {
     let m = &built.model;
@@ -1203,13 +1248,7 @@ fn create_cost_model(built: &Built, opts: &Options) {
                         display_names[i] = outer.clone();
                     }
                 }
-                for u in &md.units {
-                    if let tla_front::ast::Unit::Variables(vs) = u {
-                        for (v, sp) in vs {
-                            var_decls.entry(v.clone()).or_insert((*sp, i as u32));
-                        }
-                    }
-                }
+                collect_var_decls(md, i as u32, &mut var_decls);
             }
         }
     }
@@ -1284,9 +1323,10 @@ fn create_cost_model(built: &Built, opts: &Options) {
 }
 
 /// The `TLCGet("spec")` record (TLCGetSet.TLCGetStringValue).
-fn spec_info_value(built: &Built) -> Value {
+fn spec_info_value(built: &Built, opts: &Options) -> Value {
     let m = &built.model;
     let spec = &m.spec;
+    let decls = var_decls(spec, opts);
     let set = |v: Vec<Value>| Value::set_from(v).unwrap_or_else(|_| Value::empty_set());
     let body = |ir: &IrRef| -> IrRef {
         match &ir.kind {
@@ -1294,6 +1334,23 @@ fn spec_info_value(built: &Built) -> Value {
                 spec.ops[*id].body.clone().unwrap_or_else(|| ir.clone())
             }
             _ => ir.clone(),
+        }
+    };
+    // constraint2Value: a constraint named in the configuration is its
+    // definition (`RecordValue(OpDefNode)`), others an unnamed action.
+    let constraint = |c: &IrRef| -> Value {
+        match &c.kind {
+            IrKind::Call(id, a) if a.is_empty() => {
+                let op = &spec.ops[*id];
+                Value::record(vec![
+                    (crate::value::intern("name"), Value::str(&op.name)),
+                    (
+                        crate::value::intern("location"),
+                        span_record(spec, op.span, op.module),
+                    ),
+                ])
+            }
+            _ => action_record(spec, None, &body(c)),
         }
     };
     use crate::coverage as cov;
@@ -1392,7 +1449,12 @@ fn spec_info_value(built: &Built) -> Value {
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
-                    let rec = Value::record(vec![(k("name"), Value::str(v.as_str()))]);
+                    // RecordValue(OpDeclNode): name and declaration.
+                    let mut fs = vec![(k("name"), Value::str(v.as_str()))];
+                    if let Some((sp, md)) = decls.get(v.as_str()) {
+                        fs.push((k("location"), span_record(spec, *sp, *md)));
+                    }
+                    let rec = Value::record(fs);
                     // TLCGetSet.variable2Value
                     match cov::var_distinct(i).filter(|_| cov::on()) {
                         Some(d) => with_coverage(rec, vec![("distinct", d.max(0) as u64)]),
@@ -1403,19 +1465,11 @@ fn spec_info_value(built: &Built) -> Value {
         ),
         (
             k("actionconstraints"),
-            set(m
-                .action_constraints
-                .iter()
-                .map(|c| action_record(spec, None, &body(c)))
-                .collect()),
+            set(m.action_constraints.iter().map(constraint).collect()),
         ),
         (
             k("constraints"),
-            set(m
-                .constraints
-                .iter()
-                .map(|c| action_record(spec, None, &body(c)))
-                .collect()),
+            set(m.constraints.iter().map(constraint).collect()),
         ),
         (
             k("impliedactions"),
@@ -1471,7 +1525,7 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
     *crate::eval::runtime()
         .spec_info
         .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(built));
+        .unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(built, opts));
     *crate::checker::CURRENT_SPEC
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Some(spec.clone());
@@ -1614,6 +1668,8 @@ fn run_tlc(opts: &Options) -> i32 {
         (crate::value::intern("install"), Value::str("")),
     ]));
     crate::modules::set_fp_index(opts.fp_index);
+    // TLCGlobals.setNumWorkers: one set of TLCSet registers per worker.
+    crate::modules::set_num_workers(opts.workers);
     crate::modules::EXIT_REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
     let start = std::time::Instant::now();
     mp::print_message(ec::TLC_VERSION, &[VERSION.to_string()]);
@@ -1762,6 +1818,7 @@ fn run_tlc(opts: &Options) -> i32 {
         return ec::error_constant_to_exit_status(code);
     }
     let mut checker = Checker::new(built.model);
+    checker.set_workers(opts.workers);
     checker.live = live;
     let outcome = checker.run();
     finish(start);

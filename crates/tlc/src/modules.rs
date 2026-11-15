@@ -250,33 +250,57 @@ fn wrap_override(sig: &str, e: EvalError) -> EvalError {
 // ------------------------------------------------------------- randomness
 
 struct RandState {
-    seed: i64,
+    /// `RANDOM_GEN` this state was (re)initialized for.
+    gen: u64,
     rng: Option<JavaRandom>,
     /// Fingerprint of the state currently explored (`IdThread.getCurrentState`).
     current: Option<u64>,
     initialized_for: Option<u64>,
 }
 
-static RAND: Mutex<RandState> = Mutex::new(RandState {
-    seed: 0,
-    rng: None,
-    current: None,
-    initialized_for: None,
-});
+/// `RandomEnumerableValues.randomSeed` (process-wide).
+static RANDOM_SEED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// Bumped by `set_random_seed`: threads drop their generators.
+static RANDOM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// `RandomEnumerableValues.RANDOMS`: one generator per thread (each TLC
+    /// worker has its own, re-seeded from the state it explores).
+    static RAND: std::cell::RefCell<RandState> = const {
+        std::cell::RefCell::new(RandState {
+            gen: 0,
+            rng: None,
+            current: None,
+            initialized_for: None,
+        })
+    };
+}
+
+fn with_rand_state<R>(f: impl FnOnce(&mut RandState) -> R) -> R {
+    RAND.with(|r| {
+        let mut r = r.borrow_mut();
+        let gen = RANDOM_GEN.load(AtOrd::Acquire);
+        if r.gen != gen {
+            r.gen = gen;
+            r.rng = None;
+            r.initialized_for = None;
+        }
+        f(&mut r)
+    })
+}
 
 /// `RandomEnumerableValues.setSeed` (TLC's `-seed`).
 pub fn set_random_seed(seed: i64) {
-    let mut r = RAND.lock().unwrap();
-    r.seed = seed;
-    r.rng = None;
-    r.initialized_for = None;
+    RANDOM_SEED.store(seed, AtOrd::SeqCst);
+    RANDOM_GEN.fetch_add(1, AtOrd::SeqCst);
 }
 
 /// `RandomEnumerableValues.reset()`: next use starts a fresh `Random(seed)`.
 pub fn reset_random() {
-    let mut r = RAND.lock().unwrap();
-    r.rng = None;
-    r.initialized_for = None;
+    with_rand_state(|r| {
+        r.rng = None;
+        r.initialized_for = None;
+    });
 }
 
 /// `IdThread.setCurrentState`: in BFS model checking, TLC re-seeds the random
@@ -284,21 +308,21 @@ pub fn reset_random() {
 /// that RandomElement & co. are deterministic per state (required to
 /// reconstruct error traces).
 pub fn set_current_state_fp(fp: Option<u64>) {
-    RAND.lock().unwrap().current = fp;
+    with_rand_state(|r| r.current = fp);
 }
 
 pub(crate) fn with_rng<R>(f: impl FnOnce(&mut JavaRandom) -> R) -> R {
-    let mut g = RAND.lock().unwrap();
-    let st = &mut *g;
-    let seed = st.seed;
-    let rng = st.rng.get_or_insert_with(|| JavaRandom::new(seed));
-    if let Some(fp) = st.current {
-        if st.initialized_for != Some(fp) {
-            rng.set_seed((fp as i64) ^ seed);
-            st.initialized_for = Some(fp);
+    let seed = RANDOM_SEED.load(AtOrd::Relaxed);
+    with_rand_state(|st| {
+        let rng = st.rng.get_or_insert_with(|| JavaRandom::new(seed));
+        if let Some(fp) = st.current {
+            if st.initialized_for != Some(fp) {
+                rng.set_seed((fp as i64) ^ seed);
+                st.initialized_for = Some(fp);
+            }
         }
-    }
-    f(rng)
+        f(rng)
+    })
 }
 
 /// `RandomGenerator.primes`.
@@ -620,35 +644,148 @@ fn is_unset(v: &Value) -> bool {
     matches!(v, Value::Model(m) if m.name.as_str() == "\u{0}unset")
 }
 
-/// Set a named register (`TLCSet("s:..", v)`), e.g. `_Possible`'s counts.
-pub fn set_named_register(k: &str, v: Value) {
-    named_registers().lock().unwrap().insert(k.to_string(), v);
+thread_local! {
+    /// Id of the TLC worker running on this thread (`IdThread.GetId()`);
+    /// `None` on other threads (the main thread: ASSUMEs, initial states,
+    /// POSTCONDITIONs), whose `TLCSet` writes every worker's register and
+    /// whose `TLCGet` reads worker 0's (`AbstractChecker.setAllValues` /
+    /// `getValue(0, i)`).
+    static WORKER_ID: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-/// `TLCGet("all:named")` with a single worker: [k \in K |-> <<v>>].
+/// Mark the current thread as TLC worker `id` (or as a non-worker thread).
+pub fn set_worker_id(id: Option<usize>) {
+    WORKER_ID.with(|w| w.set(id));
+}
+
+/// The id of the TLC worker running on this thread, if any.
+pub fn worker_id() -> Option<usize> {
+    WORKER_ID.with(|w| w.get())
+}
+
+static NUM_WORKERS: AtomicUsize = AtomicUsize::new(1);
+
+/// `TLCGlobals.getNumWorkers()`.
+pub fn num_workers() -> usize {
+    NUM_WORKERS.load(AtOrd::Relaxed)
+}
+
+/// Size the per-worker registers for `n` workers (`TLCGlobals.setNumWorkers`).
+pub fn set_num_workers(n: usize) {
+    let n = n.max(1);
+    NUM_WORKERS.store(n, AtOrd::Relaxed);
+    let r = runtime();
+    r.registers.lock().unwrap().resize(n, vec![]);
+    r.named_registers.lock().unwrap().resize(n, HashMap::new());
+}
+
+/// The register index of the current thread (worker 0 for non-workers).
+fn reg_worker() -> usize {
+    worker_id().unwrap_or(0)
+}
+
+/// Set a named register (`TLCSet("s:..", v)`), e.g. `_Possible`'s counts.
+pub fn set_named_register(k: &str, v: Value) {
+    let mut regs = runtime().named_registers.lock().unwrap();
+    match worker_id() {
+        Some(w) => {
+            if regs.len() <= w {
+                regs.resize(w + 1, HashMap::new());
+            }
+            regs[w].insert(k.to_string(), v);
+        }
+        None => {
+            for r in regs.iter_mut() {
+                r.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+}
+
+/// `TLCGet("s:..")`: the current worker's named register.
+fn get_named_register(k: &str) -> Option<Value> {
+    let regs = runtime().named_registers.lock().unwrap();
+    regs.get(reg_worker()).and_then(|r| r.get(k)).cloned()
+}
+
+/// `TLCGet("all:named")`: [k \in K |-> [w \in 1..workers |-> TLCGet(k)]],
+/// where K are worker 0's named registers (`getAllNamedRegisterValues`).
 fn all_named_registers() -> VResult<Value> {
-    let regs = named_registers().lock().unwrap();
+    let regs = runtime().named_registers.lock().unwrap().clone();
     let mut dom = vec![];
     let mut vals = vec![];
-    for (k, v) in regs.iter() {
-        dom.push(Value::str(k));
-        vals.push(Value::tuple(vec![v.clone()]));
+    if let Some(first) = regs.first() {
+        for k in first.keys() {
+            dom.push(Value::str(k));
+            vals.push(Value::tuple(
+                regs.iter()
+                    .map(|r| r.get(k).cloned().unwrap_or_else(|| Value::tuple(vec![])))
+                    .collect(),
+            ));
+        }
     }
-    drop(regs);
     if dom.is_empty() {
         return Ok(Value::tuple(vec![]));
     }
     crate::value::make_fcn(dom, vals)
 }
 
-fn named_registers() -> &'static Mutex<HashMap<String, Value>> {
-    static R: std::sync::OnceLock<Mutex<HashMap<String, Value>>> = std::sync::OnceLock::new();
-    R.get_or_init(|| Mutex::new(HashMap::new()))
+/// `TLCGet("all")`: [i \in I |-> [w \in 1..workers |-> TLCGet(i)]], where I
+/// are the registers set in worker 0 (`AbstractChecker.getAllValues`).
+fn all_registers() -> VResult<Value> {
+    let regs = runtime().registers.lock().unwrap().clone();
+    let mut dom = vec![];
+    let mut vals = vec![];
+    if let Some(first) = regs.first() {
+        for (i, v) in first.iter().enumerate() {
+            if !is_unset(v) {
+                dom.push(Value::Int(i as i32));
+                vals.push(Value::tuple(
+                    regs.iter()
+                        .map(|r| {
+                            r.get(i)
+                                .filter(|v| !is_unset(v))
+                                .cloned()
+                                .unwrap_or_else(|| Value::tuple(vec![]))
+                        })
+                        .collect(),
+                ));
+            }
+        }
+    }
+    if dom.is_empty() {
+        Ok(Value::tuple(vec![]))
+    } else {
+        crate::value::make_fcn(dom, vals)
+    }
 }
 
 fn get_register(i: i32) -> Option<Value> {
     let regs = runtime().registers.lock().unwrap();
-    regs.get(i as usize).filter(|v| !is_unset(v)).cloned()
+    regs.get(reg_worker())
+        .and_then(|r| r.get(i as usize))
+        .filter(|v| !is_unset(v))
+        .cloned()
+}
+
+/// `TLCSet(i, v)`: the current worker's register, or every worker's.
+fn set_register(i: usize, v: &Value) {
+    let mut regs = runtime().registers.lock().unwrap();
+    let set = |r: &mut Vec<Value>| {
+        if r.len() <= i {
+            r.resize(i + 1, unset_marker());
+        }
+        r[i] = v.clone();
+    };
+    match worker_id() {
+        Some(w) => {
+            if regs.len() <= w {
+                regs.resize(w + 1, vec![]);
+            }
+            set(&mut regs[w]);
+        }
+        None => regs.iter_mut().for_each(set),
+    }
 }
 
 /// Request of `TLCSet("exit", TRUE)` (the checker should stop).
@@ -1350,12 +1487,9 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         TLCGetOrDefault => match &a[0] {
             Value::Int(i) if *i >= 0 => get_register(*i).unwrap_or_else(|| a[1].clone()),
             Value::Int(_) => a[1].clone(),
-            Value::Str(s) if s.as_str().starts_with("s:") => named_registers()
-                .lock()
-                .unwrap()
-                .get(s.as_str())
-                .cloned()
-                .unwrap_or_else(|| a[1].clone()),
+            Value::Str(s) if s.as_str().starts_with("s:") => {
+                get_named_register(s.as_str()).unwrap_or_else(|| a[1].clone())
+            }
             _ => a[1].clone(),
         },
         // ------------------------------------------------------------------ Bags
@@ -1785,12 +1919,7 @@ fn permute(idx: &mut Vec<usize>, k: usize, f: &mut dyn FnMut(&[usize])) {
 fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
     match k {
         Value::Int(i) if *i >= 0 => {
-            let mut r = runtime().registers.lock().unwrap();
-            let i = *i as usize;
-            if r.len() <= i {
-                r.resize(i + 1, unset_marker());
-            }
-            r[i] = v.clone();
+            set_register(*i as usize, v);
             return Ok(TRUE);
         }
         Value::Str(s) => {
@@ -1803,10 +1932,7 @@ fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
             } else if s == "pause" {
                 return Ok(TRUE);
             } else if s.starts_with("s:") {
-                named_registers()
-                    .lock()
-                    .unwrap()
-                    .insert(s.to_string(), v.clone());
+                set_named_register(s, v.clone());
                 return Ok(TRUE);
             } else if let Some(p) = s.strip_prefix("-D") {
                 std::env::set_var(p, v.to_string());
@@ -1907,7 +2033,10 @@ fn tlc_get(k: &Value) -> VResult<Value> {
                     crate::value::intern("duration"),
                     to_int(r.start.elapsed().as_secs() as i64)?,
                 ),
-                (crate::value::intern("worker"), Value::Int(0)),
+                (
+                    crate::value::intern("worker"),
+                    Value::Int(worker_id().unwrap_or(0) as i32),
+                ),
             ])),
             "distinct" => to_int(r.distinct.load(Relaxed)),
             "generated" => to_int(r.generated.load(Relaxed)),
@@ -1927,29 +2056,10 @@ fn tlc_get(k: &Value) -> VResult<Value> {
                 .ok_or_else(|| undefined("spec".into())),
             "revision" => Ok(revision_value()),
             "all:named" => all_named_registers(),
-            "all" => {
-                // [i \in I |-> [w \in 1..workers |-> TLCGet(i)]] (one worker).
-                let regs = runtime().registers.lock().unwrap().clone();
-                let mut dom = vec![];
-                let mut vals = vec![];
-                for (i, v) in regs.iter().enumerate() {
-                    if !is_unset(v) {
-                        dom.push(Value::Int(i as i32));
-                        vals.push(Value::tuple(vec![v.clone()]));
-                    }
-                }
-                if dom.is_empty() {
-                    Ok(Value::tuple(vec![]))
-                } else {
-                    crate::value::make_fcn(dom, vals)
-                }
+            "all" => all_registers(),
+            x if x.starts_with("s:") => {
+                get_named_register(x).ok_or_else(|| undefined(x.to_string()))
             }
-            x if x.starts_with("s:") => named_registers()
-                .lock()
-                .unwrap()
-                .get(x)
-                .cloned()
-                .ok_or_else(|| undefined(x.to_string())),
             x if x.starts_with("-D") => Ok(Value::str(
                 &std::env::var(&x[2..])
                     .ok()

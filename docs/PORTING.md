@@ -30,7 +30,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/eval.rs` | `tlc2/tool/impl/Tool.java` (`eval*`) |
 | `crates/tlc/src/modules.rs`, `builtins.rs` | `tlc2/module/*.java` (Java overrides of standard modules) |
 | `crates/tlc/src/enumerate.rs` | `Tool.getInitStates` / `Tool.getNextStates` |
-| `crates/tlc/src/checker.rs` | `tlc2/tool/ModelChecker.java`, `Worker.java`, `TLCTrace.java` |
+| `crates/tlc/src/checker.rs` | `tlc2/tool/ModelChecker.java`, `Worker.java`, `TLCTrace.java`/`ConcurrentTLCTrace.java` |
+| `crates/tlc/src/parallel.rs` | `tlc2/tool/queue/StateQueue.java`, `tlc2/tool/fp/*` (concurrent fingerprint set) |
 | `crates/tlc/src/liveness/` | `tlc2/tool/liveness/*` (tableau, behavior graph, SCC search, `LiveCheck`) |
 | `crates/tlc/src/coverage.rs` | `tlc2/tool/coverage/*` (cost model, coverage report) |
 | `crates/tlc/src/simulate.rs`, `dfid.rs` | `tlc2/tool/Simulator.java`, `DFIDModelChecker.java` |
@@ -120,7 +121,9 @@ Last updated 2026-11-15.
       not counted in simulation mode; see `COVERAGE_GAPS` in the generator
 - [x] `TLCGet("revision")` (as a development build: tag "development", count 0),
       `TLCGet("stats")` in model checking
-- [ ] Multiple workers (`-workers N > 1`), checkpoint/recover (`-recover`)
+- [x] Multiple workers (`-workers N`, `-workers auto`) for BFS model checking, see
+      "Multiple workers" below
+- [ ] Checkpoint/recover (`-recover`)
 - [ ] TLC debugger (DAP), distributed TLC, SANY XML exporter
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 - [ ] TLCExt CounterExample/ToTrace (POSTCONDITION counterexample graph), `-dumpTrace`
@@ -128,7 +131,8 @@ Last updated 2026-11-15.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 120`):
-**887 pass, 5 fail, 141 ignored**. Every ignore has a reason; see
+**896 pass, 4 fail, 142 ignored** (including `crates/tlc/tests/workers.rs`, 7 tests of
+our own for multiple workers). Every ignore has a reason; see
 `docs/TEST_PORTING.md` (generated) for the per-class inventory. `crates/tla-front`
 tests: all pass (`semantic.rs`: 129 pass, 6 ignored).
 
@@ -137,7 +141,6 @@ Remaining failures:
 | Area | Tests | Notes |
 |---|---|---|
 | Java override classes | `evaluating_value_test`, `user_module_override_annotation_test` | need user-supplied Java classes (`@Evaluation` in the test class, `test-model/tlc2/overrides/*.class`); not portable as such |
-| Multiple workers | `github866_test` | `TLCGet("all")[r][w]` reads per-worker registers |
 | `-dumpTrace json` | `do_init_functor_invariant_minimal_error_stack_test` | CLI output is identical to Java; the Java harness always passes `-dumpTrace json`, which loads Integers (via `_JsonTrace`) and changes the `>=` error text |
 | Error reporting | `eval_exception_test` | trace and counts match Java; the nested-expression call stack differs (Java shows the state constraint, Rust the liveness `ENABLED` evaluation) |
 
@@ -149,6 +152,57 @@ passed before only because the coverage asserts were no-ops): `github648_test`,
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are
 ignored via `JAVA_BUILD_EXCLUDED` in `scripts/port_java_tests.py`.
+
+## Multiple workers
+
+`-workers N` (N > 1) runs N OS threads (`std::thread::scope`, named
+`TLCWorkerThread-NNN`) after the initial states were computed on the main thread,
+like `ModelChecker.runTLC`; `-workers 1` keeps the unsynchronized single-threaded
+loop (no overhead). The shared structures (`Shared` in `checker.rs`,
+`parallel.rs`):
+
+* state queue: one FIFO under a mutex with Java's `StateQueue` protocol (a worker
+  waiting on an empty queue; the search is done when all wait; `suspendAll` /
+  `resumeAll` for the periodic liveness check; `finishAll` on errors and
+  `TLCSet("exit")`). Workers take up to 16 states at once (at most
+  `len/(2*workers)`) and enqueue a state's successors after exploring it;
+* fingerprint set: 256 mutex-protected shards;
+* trace: one record vector per worker (`Worker.raf`); a trace index holds the
+  worker id in its top 16 bits (worker 0, which also holds the initial states,
+  has plain indices, so a single worker is unchanged). Counterexamples, `TLCExt!Trace`
+  and `PickSuccessor` follow records across workers;
+* behavior graph (`LiveCheck`) behind a mutex; the final check runs after the
+  workers terminated, periodic checks with the workers suspended;
+* errors: Java's `setErrState` under `synchronized (tlc)`: the first worker that
+  reports an error takes an error lock (held until it terminates), stops the
+  queue and prints the error and trace; later errors of other workers are dropped
+  (with `-continue`, violations are printed under the same lock). Statistics are
+  per worker and summed (`generated`, out-degree), the depth is the maximum.
+
+Run-wide state that the port keeps in thread-locals is handed to the workers
+(`mp::ThreadCtx`: output capture, thread recorders, fixed timestamp, printing
+switches). Per-thread like in Java: `TLCGet("level")` (`eval::ThreadLevel`), the
+random generator of `RandomElement` & co. (`RandomEnumerableValues.RANDOMS`), the
+call-stack/fingerprint-source recorders and evaluation caches. Per worker: the
+`TLCSet` registers and named registers (`IdThread.localValues`; `TLCGet("all")`,
+`"all:named"`, `TLCGet("stats").worker`; the main thread writes all workers' and
+reads worker 0's), and the `_POSSIBLE` counts (summed by `_Counts`). The simulator
+(which runs its workers one after another on one thread, see `simulate.rs`) also
+switches the register set per worker. Model values are interned and never freed
+(`value::Mv`), avoiding contended reference counts.
+
+With several workers, as in Java, the exploration order is nondeterministic: after
+an error the counts and the counterexample vary, and so can the depth and the
+out-degree statistics (a state's level is that of the path that reached it
+first). `-dfid` with several workers is rejected like in Java; simulation runs its
+workers sequentially (deterministic, with Java's per-worker seeds).
+
+`TLC_TEST_WORKERS=n python3 scripts/run_tests.py ...` runs every ported test with
+at least n workers (a stress test, not a Java setting). With n = 4 the tests that
+fail do so for expected reasons: their specs assume one worker (`ASSUME
+TLCGet("config").worker = 1`, POSTCONDITIONs reading only worker 1's `_POSSIBLE`
+register), `-dfid` rejects several workers, simulation results depend on the
+number of workers, or they assert counts/traces of an error run, which vary.
 
 ## Known divergences (not yet ported)
 

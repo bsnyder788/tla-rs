@@ -20,6 +20,7 @@ pub mod livecheck1;
 pub mod liveness;
 pub mod modules;
 pub mod mp;
+pub mod parallel;
 pub mod pretty;
 pub mod simulate;
 pub mod spec_te;

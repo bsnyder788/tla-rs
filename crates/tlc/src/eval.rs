@@ -272,10 +272,37 @@ impl<'a> StateView<'a> {
     }
 }
 
+/// `TLCGet("level")`: the level of the state the current thread explores.
+/// Java keeps it in the worker's `TLCState`, so it is per thread (each TLC
+/// worker has its own); the atomic-like API keeps the call sites unchanged.
+pub struct ThreadLevel;
+
+thread_local! {
+    static LEVEL: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+impl ThreadLevel {
+    #[inline]
+    pub fn load(&self, _: std::sync::atomic::Ordering) -> i64 {
+        LEVEL.with(|l| l.get())
+    }
+    #[inline]
+    pub fn store(&self, v: i64, _: std::sync::atomic::Ordering) {
+        LEVEL.with(|l| l.set(v))
+    }
+    #[inline]
+    pub fn swap(&self, v: i64, _: std::sync::atomic::Ordering) -> i64 {
+        LEVEL.with(|l| l.replace(v))
+    }
+}
+
 /// Global TLC registers and runtime statistics accessible via TLCGet/TLCSet.
 pub struct Runtime {
-    pub registers: Mutex<Vec<Value>>,
-    pub level: std::sync::atomic::AtomicI64,
+    /// `TLCSet(i, v)` registers, one vector per worker (`IdThread.localValues`).
+    pub registers: Mutex<Vec<Vec<Value>>>,
+    /// Named registers (`TLCSet("s:..", v)`), one map per worker.
+    pub named_registers: Mutex<Vec<std::collections::HashMap<String, Value>>>,
+    pub level: ThreadLevel,
     pub generated: std::sync::atomic::AtomicI64,
     pub distinct: std::sync::atomic::AtomicI64,
     pub queue: std::sync::atomic::AtomicI64,
@@ -294,8 +321,9 @@ pub struct Runtime {
 pub fn runtime() -> &'static Runtime {
     static R: OnceLock<Runtime> = OnceLock::new();
     R.get_or_init(|| Runtime {
-        registers: Mutex::new(vec![]),
-        level: 0.into(),
+        registers: Mutex::new(vec![vec![]]),
+        named_registers: Mutex::new(vec![Default::default()]),
+        level: ThreadLevel,
         generated: 0.into(),
         distinct: 0.into(),
         queue: 0.into(),

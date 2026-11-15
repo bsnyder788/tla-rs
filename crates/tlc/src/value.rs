@@ -9,6 +9,7 @@
 
 use crate::fp64::{java_len, Fp64};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 pub use tla_front::intern::{intern, IStr};
@@ -82,6 +83,39 @@ pub struct ModelValue {
     pub name: IStr,
     /// Typed model values `A_x` have type 'A'; untyped have 0.
     pub typ: u8,
+}
+
+/// A model value: unique per name (`ModelValue.mvTable`) and never freed,
+/// so copying one needs no reference counting (which would be contended
+/// when several workers handle states holding the same model values).
+#[derive(Debug, Clone, Copy)]
+pub struct Mv(&'static ModelValue);
+
+impl std::ops::Deref for Mv {
+    type Target = ModelValue;
+    #[inline]
+    fn deref(&self) -> &ModelValue {
+        self.0
+    }
+}
+
+impl Mv {
+    /// The model value named `name` (`ModelValue.make`).
+    pub fn new(name: &str) -> Mv {
+        static TABLE: std::sync::Mutex<Option<HashMap<u32, &'static ModelValue>>> =
+            std::sync::Mutex::new(None);
+        let name = intern(name);
+        let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+        let m = t
+            .get_or_insert_with(HashMap::new)
+            .entry(name.tok())
+            .or_insert_with(|| {
+                let b = name.as_str().as_bytes();
+                let typ = if b.len() > 2 && b[1] == b'_' { b[0] } else { 0 };
+                Box::leak(Box::new(ModelValue { name, typ }))
+            });
+        Mv(m)
+    }
 }
 
 #[derive(Debug)]
@@ -245,7 +279,7 @@ pub enum Value {
     Bool(bool),
     Int(i32),
     Str(IStr),
-    Model(Arc<ModelValue>),
+    Model(Mv),
     /// Normalized finite enumerated set.
     Set(Arc<Vec<Value>>),
     /// lo..hi; empty if hi < lo.
@@ -300,12 +334,7 @@ impl Value {
     }
 
     pub fn model(name: &str) -> Value {
-        let b = name.as_bytes();
-        let typ = if b.len() > 2 && b[1] == b'_' { b[0] } else { 0 };
-        Value::Model(Arc::new(ModelValue {
-            name: intern(name),
-            typ,
-        }))
+        Value::Model(Mv::new(name))
     }
 
     pub fn empty_set() -> Value {
@@ -1564,6 +1593,27 @@ static ENUM_BOUND: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 thread_local! {
     static EXPAND_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static ENUM_BOUND_OVERRIDE: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The thread-local printing overrides ([`set_thread_expand`] and the
+/// enumeration bound), carried over to TLC worker threads.
+#[derive(Clone, Copy)]
+pub struct ThreadPrinting {
+    expand: Option<bool>,
+    enum_bound: Option<i32>,
+}
+
+impl ThreadPrinting {
+    pub fn current() -> ThreadPrinting {
+        ThreadPrinting {
+            expand: EXPAND_OVERRIDE.with(|c| c.get()),
+            enum_bound: ENUM_BOUND_OVERRIDE.with(|c| c.get()),
+        }
+    }
+    pub fn install(&self) {
+        EXPAND_OVERRIDE.with(|c| c.set(self.expand));
+        ENUM_BOUND_OVERRIDE.with(|c| c.set(self.enum_bound));
+    }
 }
 
 /// `TLCGlobals.setBound` (default 1000000; `-maxSetSize`).
@@ -2947,7 +2997,7 @@ pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
         // Same-kind keys compare directly; any other pair goes through
         // `equals` (which raises TLC's errors for incomparable values).
         let eq = match (x, arg) {
-            (Value::Model(a), Value::Model(b)) if Arc::ptr_eq(a, b) => true,
+            (Value::Model(a), Value::Model(b)) if std::ptr::eq(a.0, b.0) => true,
             // Interned names are equal iff they are the same IStrData.
             (Value::Model(a), Value::Model(b)) if a.typ == b.typ || a.typ == 0 || b.typ == 0 => {
                 std::ptr::eq(a.name.0, b.name.0)

@@ -2095,6 +2095,8 @@ JAVA_BUILD_EXCLUDED = {
                              "the TE spec assertNoTESpec forbids and exits 14, not SUCCESS",
     "DistributedTrace": "never run by the Java build (not **/*Test*.java); Java TLC also writes "
                         "the TE spec assertNoTESpec forbids and exits 12, not SUCCESS",
+    "DepthFirstTerminate": "never run by the Java build (not **/*Test*.java); with more than one "
+                           "worker (availableProcessors()) Java TLC rejects -dfid (EC.GENERAL)",
 }
 
 # base class -> reason all descendants get ignored
@@ -2247,6 +2249,8 @@ def class_builder(chain, notes, class_reasons):
                     continue
                 if mm:
                     builder.append(("getNumberOfThreads", ".workers(%s)" % mm.group(1)))
+                elif body.strip() == "return Runtime.getRuntime().availableProcessors();":
+                    builder.append(("getNumberOfThreads", ".workers(available_processors())"))
                 else:
                     builder.append(("getNumberOfThreads", "/* TODO workers: %s */" % body))
                 continue

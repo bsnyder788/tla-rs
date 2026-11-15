@@ -2350,7 +2350,11 @@ fn github1497_test() {
 /// Java: `tlc2.tool.liveness.Github317Test#testSpec`
 #[test]
 fn github317_test() {
-    let t = Setup::new("Github317").args(&["-config", "Github317.tla"])/* TODO workers: return Runtime.getRuntime().availableProcessors(); */.no_generate_spec().run();
+    let t = Setup::new("Github317")
+        .args(&["-config", "Github317.tla"])
+        .workers(available_processors())
+        .no_generate_spec()
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2373,7 +2377,10 @@ fn github317_test() {
 /// Java: `tlc2.tool.liveness.Github317aTest#testSpec`
 #[test]
 fn github317a_test() {
-    let t = Setup::new("Github317a").args(&["-config", "Github317a.tla"])/* TODO workers: return Runtime.getRuntime().availableProcessors(); */.run();
+    let t = Setup::new("Github317a")
+        .args(&["-config", "Github317a.tla"])
+        .workers(available_processors())
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",

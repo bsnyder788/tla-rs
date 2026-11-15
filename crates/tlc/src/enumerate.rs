@@ -476,7 +476,7 @@ impl<'a, 's> Gen<'a, 's> {
                 self.gen(body, &e2, cont)
             }
             Call(id, args) => {
-                let spec = self.spec.clone();
+                let spec: &'a Arc<Spec> = self.spec;
                 let op = &spec.ops[*id];
                 // Like Tool.getNextStatesApplImpl: a user-defined operator is
                 // always expanded (its disjunctions branch) unless TLC has
@@ -732,7 +732,7 @@ impl<'a, 's> Gen<'a, 's> {
                 // Port of Tool.getNextStates OPCODE_cdot: s -A-> t -B-> u. Both
                 // sub-actions run with the pending conjuncts (`acts`); the
                 // intermediate states count as generated.
-                let spec = self.spec.clone();
+                let spec: &'a Arc<Spec> = self.spec;
                 let mut mids: Vec<Vec<Value>> = vec![];
                 let extra = 0;
                 {

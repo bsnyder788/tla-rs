@@ -347,39 +347,51 @@ pub fn format(l: i64) -> String {
 // ---------------------------------------------------------------------------
 
 thread_local! {
-    static CAPTURE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The capture buffer of the current thread; TLC worker threads share
+    /// the buffer of the thread that started them (see [`ThreadCtx`]).
+    static CAPTURE: RefCell<Option<Arc<Mutex<String>>>> = const { RefCell::new(None) };
 }
 
 /// Starts capturing everything written through [`print`]/[`println`] on the
 /// current thread into memory instead of stdout.
 pub fn begin_capture() {
-    CAPTURE.with(|c| *c.borrow_mut() = Some(String::new()));
+    CAPTURE.with(|c| *c.borrow_mut() = Some(Arc::new(Mutex::new(String::new()))));
 }
 
 /// Stops capturing on the current thread and returns the captured text.
 pub fn end_capture() -> String {
-    CAPTURE.with(|c| c.borrow_mut().take()).unwrap_or_default()
+    CAPTURE
+        .with(|c| c.borrow_mut().take())
+        .map(|b| std::mem::take(&mut *lock(&b)))
+        .unwrap_or_default()
 }
 
 /// Returns (and clears) what has been captured so far without stopping the
 /// capture.
 pub fn take_captured() -> String {
     CAPTURE
-        .with(|c| c.borrow_mut().as_mut().map(std::mem::take))
+        .with(|c| c.borrow().as_ref().map(|b| std::mem::take(&mut *lock(b))))
         .unwrap_or_default()
+}
+
+/// Append `s` (and a newline) to the capture buffer; false if not capturing.
+fn capture(s: &str, newline: bool) -> bool {
+    CAPTURE.with(|c| match c.borrow().as_ref() {
+        Some(buf) => {
+            let mut buf = lock(buf);
+            buf.push_str(s);
+            if newline {
+                buf.push('\n');
+            }
+            true
+        }
+        None => false,
+    })
 }
 
 /// `ToolIO.out.print(s)`
 pub fn print(s: &str) {
-    let captured = CAPTURE.with(|c| {
-        if let Some(buf) = c.borrow_mut().as_mut() {
-            buf.push_str(s);
-            true
-        } else {
-            false
-        }
-    });
-    if !captured {
+    if !capture(s, false) {
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
         let _ = lock.write_all(s.as_bytes());
@@ -389,21 +401,45 @@ pub fn print(s: &str) {
 
 /// `ToolIO.out.println(s)`
 pub fn println(s: &str) {
-    let captured = CAPTURE.with(|c| {
-        if let Some(buf) = c.borrow_mut().as_mut() {
-            buf.push_str(s);
-            buf.push('\n');
-            true
-        } else {
-            false
-        }
-    });
-    if !captured {
+    if !capture(s, true) {
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
         let _ = lock.write_all(s.as_bytes());
         let _ = lock.write_all(b"\n");
         let _ = lock.flush();
+    }
+}
+
+/// The run-wide output state of a thread that is kept in thread-locals
+/// (capture buffer, thread recorders, fixed timestamp, printing switches).
+/// TLC worker threads install their parent's context, so that their
+/// messages reach the same output and recorders as in Java (where `MP` and
+/// `ToolIO` are process-wide).
+#[derive(Clone)]
+pub struct ThreadCtx {
+    capture: Option<Arc<Mutex<String>>>,
+    recorders: Vec<Arc<Recorder>>,
+    fixed_now: Option<String>,
+    printing: crate::value::ThreadPrinting,
+}
+
+impl ThreadCtx {
+    /// The context of the current thread.
+    pub fn current() -> ThreadCtx {
+        ThreadCtx {
+            capture: CAPTURE.with(|c| c.borrow().clone()),
+            recorders: THREAD_RECORDERS.with(|v| v.borrow().clone()),
+            fixed_now: FIXED_NOW_TL.with(|f| f.borrow().clone()),
+            printing: crate::value::ThreadPrinting::current(),
+        }
+    }
+
+    /// Install this context on the current thread.
+    pub fn install(&self) {
+        CAPTURE.with(|c| *c.borrow_mut() = self.capture.clone());
+        THREAD_RECORDERS.with(|v| *v.borrow_mut() = self.recorders.clone());
+        FIXED_NOW_TL.with(|f| *f.borrow_mut() = self.fixed_now.clone());
+        self.printing.install();
     }
 }
 
