@@ -38,7 +38,7 @@ fn bakery_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "41"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"41\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -69,7 +69,7 @@ fn bug051003_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "3"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"3\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -100,7 +100,7 @@ fn bug051210a_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "14"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"14\"));",
     );
-    t.assert_uncovered("  line 134, col 25 to line 137, col 42 of module bug_05_12_10a: 0\n  line 138, col 25 to line 138, col 43 of module bug_05_12_10a: 0\n  line 139, col 22 to line 139, col 32 of module bug_05_12_10a: 0\n  line 140, col 22 to line 140, col 29 of module bug_05_12_10a: 0\n  line 147, col 12 to line 147, col 21 of module bug_05_12_10a: 0\n  line 148, col 12 to line 148, col 22 of module bug_05_12_10a: 0\n  line 149, col 12 to line 149, col 74 of module bug_05_12_10a: 0\n  line 153, col 25 to line 153, col 44 of module bug_05_12_10a: 0\n  line 154, col 25 to line 157, col 42 of module bug_05_12_10a: 0\n  line 158, col 22 to line 158, col 32 of module bug_05_12_10a: 0\n  line 159, col 22 to line 159, col 29 of module bug_05_12_10a: 0\n  line 167, col 33 to line 167, col 50 of module bug_05_12_10a: 0\n  line 168, col 33 to line 168, col 43 of module bug_05_12_10a: 0\n  line 173, col 12 to line 173, col 21 of module bug_05_12_10a: 0\n  line 174, col 12 to line 174, col 22 of module bug_05_12_10a: 0\n  line 175, col 12 to line 175, col 74 of module bug_05_12_10a: 0\n  line 196, col 25 to line 196, col 43 of module bug_05_12_10a: 0\n  line 197, col 25 to line 200, col 42 of module bug_05_12_10a: 0\n  line 201, col 22 to line 201, col 33 of module bug_05_12_10a: 0\n  line 202, col 22 to line 202, col 32 of module bug_05_12_10a: 0\n  line 203, col 22 to line 203, col 48 of module bug_05_12_10a: 0\n  line 204, col 11 to line 204, col 64 of module bug_05_12_10a: 0\n  line 207, col 12 to line 207, col 21 of module bug_05_12_10a: 0\n  line 208, col 12 to line 208, col 22 of module bug_05_12_10a: 0\n  line 209, col 12 to line 209, col 74 of module bug_05_12_10a: 0\n  line 232, col 22 to line 232, col 33 of module bug_05_12_10a: 0\n  line 233, col 22 to line 233, col 50 of module bug_05_12_10a: 0\n  line 241, col 12 to line 241, col 19 of module bug_05_12_10a: 0\n  line 242, col 12 to line 242, col 22 of module bug_05_12_10a: 0\n  line 243, col 12 to line 243, col 75 of module bug_05_12_10a: 0\n  line 248, col 11 to line 248, col 30 of module bug_05_12_10a: 0\n  line 249, col 11 to line 249, col 34 of module bug_05_12_10a: 0\n  line 250, col 11 to line 250, col 30 of module bug_05_12_10a: 0\n  line 251, col 11 to line 251, col 64 of module bug_05_12_10a: 0\n  line 256, col 11 to line 256, col 30 of module bug_05_12_10a: 0\n  line 257, col 11 to line 257, col 36 of module bug_05_12_10a: 0\n  line 258, col 11 to line 258, col 30 of module bug_05_12_10a: 0\n  line 259, col 11 to line 259, col 63 of module bug_05_12_10a: 0\n  line 272, col 12 to line 272, col 31 of module bug_05_12_10a: 0\n  line 273, col 12 to line 273, col 35 of module bug_05_12_10a: 0\n  line 274, col 12 to line 274, col 31 of module bug_05_12_10a: 0\n  line 275, col 12 to line 275, col 65 of module bug_05_12_10a: 0"); // TODO(coverage)
+    t.assert_uncovered("  line 134, col 25 to line 137, col 42 of module bug_05_12_10a: 0\n  line 138, col 25 to line 138, col 43 of module bug_05_12_10a: 0\n  line 139, col 22 to line 139, col 32 of module bug_05_12_10a: 0\n  line 140, col 22 to line 140, col 29 of module bug_05_12_10a: 0\n  line 147, col 12 to line 147, col 21 of module bug_05_12_10a: 0\n  line 148, col 12 to line 148, col 22 of module bug_05_12_10a: 0\n  line 149, col 12 to line 149, col 74 of module bug_05_12_10a: 0\n  line 153, col 25 to line 153, col 44 of module bug_05_12_10a: 0\n  line 154, col 25 to line 157, col 42 of module bug_05_12_10a: 0\n  line 158, col 22 to line 158, col 32 of module bug_05_12_10a: 0\n  line 159, col 22 to line 159, col 29 of module bug_05_12_10a: 0\n  line 167, col 33 to line 167, col 50 of module bug_05_12_10a: 0\n  line 168, col 33 to line 168, col 43 of module bug_05_12_10a: 0\n  line 173, col 12 to line 173, col 21 of module bug_05_12_10a: 0\n  line 174, col 12 to line 174, col 22 of module bug_05_12_10a: 0\n  line 175, col 12 to line 175, col 74 of module bug_05_12_10a: 0\n  line 196, col 25 to line 196, col 43 of module bug_05_12_10a: 0\n  line 197, col 25 to line 200, col 42 of module bug_05_12_10a: 0\n  line 201, col 22 to line 201, col 33 of module bug_05_12_10a: 0\n  line 202, col 22 to line 202, col 32 of module bug_05_12_10a: 0\n  line 203, col 22 to line 203, col 48 of module bug_05_12_10a: 0\n  line 204, col 11 to line 204, col 64 of module bug_05_12_10a: 0\n  line 207, col 12 to line 207, col 21 of module bug_05_12_10a: 0\n  line 208, col 12 to line 208, col 22 of module bug_05_12_10a: 0\n  line 209, col 12 to line 209, col 74 of module bug_05_12_10a: 0\n  line 232, col 22 to line 232, col 33 of module bug_05_12_10a: 0\n  line 233, col 22 to line 233, col 50 of module bug_05_12_10a: 0\n  line 241, col 12 to line 241, col 19 of module bug_05_12_10a: 0\n  line 242, col 12 to line 242, col 22 of module bug_05_12_10a: 0\n  line 243, col 12 to line 243, col 75 of module bug_05_12_10a: 0\n  line 248, col 11 to line 248, col 30 of module bug_05_12_10a: 0\n  line 249, col 11 to line 249, col 34 of module bug_05_12_10a: 0\n  line 250, col 11 to line 250, col 30 of module bug_05_12_10a: 0\n  line 251, col 11 to line 251, col 64 of module bug_05_12_10a: 0\n  line 256, col 11 to line 256, col 30 of module bug_05_12_10a: 0\n  line 257, col 11 to line 257, col 36 of module bug_05_12_10a: 0\n  line 258, col 11 to line 258, col 30 of module bug_05_12_10a: 0\n  line 259, col 11 to line 259, col 63 of module bug_05_12_10a: 0\n  line 272, col 12 to line 272, col 31 of module bug_05_12_10a: 0\n  line 273, col 12 to line 273, col 35 of module bug_05_12_10a: 0\n  line 274, col 12 to line 274, col 31 of module bug_05_12_10a: 0\n  line 275, col 12 to line 275, col 65 of module bug_05_12_10a: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -131,7 +131,7 @@ fn bug051216b_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "10"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"10\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -162,7 +162,7 @@ fn bug051231_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "3"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"3\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -193,7 +193,7 @@ fn bug060125_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "15"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"15\"));",
     );
-    t.assert_uncovered("line 138, col 27 to line 138, col 53 of module bug_06_01_25: 0\nline 139, col 27 to line 139, col 53 of module bug_06_01_25: 0\nline 140, col 27 to line 140, col 53 of module bug_06_01_25: 0\nline 162, col 27 to line 162, col 53 of module bug_06_01_25: 0\nline 163, col 27 to line 163, col 53 of module bug_06_01_25: 0\nline 164, col 27 to line 164, col 53 of module bug_06_01_25: 0\nline 165, col 27 to line 167, col 75 of module bug_06_01_25: 0\nline 168, col 27 to line 168, col 58 of module bug_06_01_25: 0"); // TODO(coverage)
+    t.assert_uncovered("line 138, col 27 to line 138, col 53 of module bug_06_01_25: 0\nline 139, col 27 to line 139, col 53 of module bug_06_01_25: 0\nline 140, col 27 to line 140, col 53 of module bug_06_01_25: 0\nline 162, col 27 to line 162, col 53 of module bug_06_01_25: 0\nline 163, col 27 to line 163, col 53 of module bug_06_01_25: 0\nline 164, col 27 to line 164, col 53 of module bug_06_01_25: 0\nline 165, col 27 to line 167, col 75 of module bug_06_01_25: 0\nline 168, col 27 to line 168, col 58 of module bug_06_01_25: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -224,7 +224,7 @@ fn c_bakery_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "31"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"31\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -259,7 +259,7 @@ fn c_call_return1_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "8"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"8\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -293,7 +293,7 @@ fn c_dining_philosophers_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "14"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"14\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -328,7 +328,7 @@ fn c_either1_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -363,7 +363,7 @@ fn c_multiproc_define_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -398,7 +398,7 @@ fn call_return1_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "8"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"8\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -433,7 +433,7 @@ fn call_return2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "11"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"11\"));",
     );
-    t.assert_uncovered("  line 129, col 10 to line 129, col 15 of module CallReturn2: 0\n  line 130, col 10 to line 130, col 19 of module CallReturn2: 0\n  line 131, col 10 to line 131, col 65 of module CallReturn2: 0\n  line 134, col 13 to line 134, col 18 of module CallReturn2: 0\n  line 135, col 13 to line 138, col 36 of module CallReturn2: 0\n  line 139, col 13 to line 139, col 30 of module CallReturn2: 0\n  line 140, col 10 to line 140, col 19 of module CallReturn2: 0\n  line 141, col 10 to line 141, col 55 of module CallReturn2: 0\n  line 147, col 10 to line 147, col 29 of module CallReturn2: 0\n  line 148, col 10 to line 148, col 27 of module CallReturn2: 0\n  line 149, col 10 to line 149, col 29 of module CallReturn2: 0\n  line 150, col 10 to line 150, col 58 of module CallReturn2: 0"); // TODO(coverage)
+    t.assert_uncovered("  line 129, col 10 to line 129, col 15 of module CallReturn2: 0\n  line 130, col 10 to line 130, col 19 of module CallReturn2: 0\n  line 131, col 10 to line 131, col 65 of module CallReturn2: 0\n  line 134, col 13 to line 134, col 18 of module CallReturn2: 0\n  line 135, col 13 to line 138, col 36 of module CallReturn2: 0\n  line 139, col 13 to line 139, col 30 of module CallReturn2: 0\n  line 140, col 10 to line 140, col 19 of module CallReturn2: 0\n  line 141, col 10 to line 141, col 55 of module CallReturn2: 0\n  line 147, col 10 to line 147, col 29 of module CallReturn2: 0\n  line 148, col 10 to line 148, col 27 of module CallReturn2: 0\n  line 149, col 10 to line 149, col 29 of module CallReturn2: 0\n  line 150, col 10 to line 150, col 58 of module CallReturn2: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -464,7 +464,7 @@ fn detlef_spec_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "8"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"8\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -491,7 +491,7 @@ fn detlefs_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "82"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"82\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -523,7 +523,7 @@ fn dijkstra1_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "10"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"10\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -558,7 +558,7 @@ fn dining_philosophers_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "14"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"14\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -593,7 +593,7 @@ fn either1_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -628,7 +628,7 @@ fn either2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -663,7 +663,7 @@ fn either3_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -698,7 +698,7 @@ fn either4_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "7"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"7\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -733,7 +733,7 @@ fn either5_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "3"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"3\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -768,7 +768,7 @@ fn euclid2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "90"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"90\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -803,7 +803,7 @@ fn euclid3_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "50"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"50\"));",
     );
-    t.assert_uncovered("line 38, col 35 to line 38, col 40 of module Euclid3: 0\nline 39, col 35 to line 39, col 40 of module Euclid3: 0"); // TODO(coverage)
+    t.assert_uncovered("line 38, col 35 to line 38, col 40 of module Euclid3: 0\nline 39, col 35 to line 39, col 40 of module Euclid3: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -838,7 +838,7 @@ fn euclid_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "42"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"42\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -877,7 +877,7 @@ fn even_odd_bad_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "9"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"9\"));",
     );
-    t.assert_uncovered("line 66, col 23 to line 66, col 37 of module EvenOddBad: 0\nline 67, col 23 to line 67, col 32 of module EvenOddBad: 0\nline 68, col 23 to line 68, col 50 of module EvenOddBad: 0"); // TODO(coverage)
+    t.assert_uncovered("line 66, col 23 to line 66, col 37 of module EvenOddBad: 0\nline 67, col 23 to line 67, col 32 of module EvenOddBad: 0\nline 68, col 23 to line 68, col 50 of module EvenOddBad: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -912,7 +912,7 @@ fn even_odd_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "13"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"13\"));",
     );
-    t.assert_uncovered("line 67, col 23 to line 67, col 37 of module EvenOdd: 0\nline 68, col 23 to line 68, col 34 of module EvenOdd: 0\nline 69, col 23 to line 69, col 50 of module EvenOdd: 0"); // TODO(coverage)
+    t.assert_uncovered("line 67, col 23 to line 67, col 37 of module EvenOdd: 0\nline 68, col 23 to line 68, col 34 of module EvenOdd: 0\nline 69, col 23 to line 69, col 50 of module EvenOdd: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -947,7 +947,7 @@ fn factorial2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "12"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"12\"));",
     );
-    t.assert_uncovered("line 53, col 21 to line 53, col 40 of module Factorial2: 0\nline 54, col 21 to line 54, col 38 of module Factorial2: 0\nline 55, col 21 to line 55, col 44 of module Factorial2: 0\nline 56, col 21 to line 56, col 40 of module Factorial2: 0\nline 57, col 21 to line 57, col 52 of module Factorial2: 0"); // TODO(coverage)
+    t.assert_uncovered("line 53, col 21 to line 53, col 40 of module Factorial2: 0\nline 54, col 21 to line 54, col 38 of module Factorial2: 0\nline 55, col 21 to line 55, col 44 of module Factorial2: 0\nline 56, col 21 to line 56, col 40 of module Factorial2: 0\nline 57, col 21 to line 57, col 52 of module Factorial2: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -982,7 +982,7 @@ fn factorial_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "9"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"9\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1017,7 +1017,7 @@ fn fair_seq2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "12"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"12\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1052,7 +1052,7 @@ fn fair_seq_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "12"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"12\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1084,7 +1084,7 @@ fn fast_mutex2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "60"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"60\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1116,7 +1116,7 @@ fn fast_mutex3_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "60"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"60\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1148,7 +1148,7 @@ fn fast_mutex_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "60"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"60\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1183,7 +1183,7 @@ fn fast_mutex_with_goto2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "47"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"47\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1215,7 +1215,7 @@ fn fast_mutex_with_goto_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "58"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"58\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1247,7 +1247,7 @@ fn fischer_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "24"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"24\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1268,7 +1268,7 @@ fn github136_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1289,7 +1289,7 @@ fn github776_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1324,7 +1324,7 @@ fn inner_labeled_if_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1359,7 +1359,7 @@ fn mp_factorial2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "34"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"34\"));",
     );
-    t.assert_uncovered("line 61, col 27 to line 61, col 74 of module MPFactorial2: 0\nline 62, col 27 to line 62, col 71 of module MPFactorial2: 0\nline 63, col 27 to line 63, col 80 of module MPFactorial2: 0\nline 64, col 27 to line 64, col 77 of module MPFactorial2: 0\nline 65, col 27 to line 65, col 58 of module MPFactorial2: 0"); // TODO(coverage)
+    t.assert_uncovered("line 61, col 27 to line 61, col 74 of module MPFactorial2: 0\nline 62, col 27 to line 62, col 71 of module MPFactorial2: 0\nline 63, col 27 to line 63, col 80 of module MPFactorial2: 0\nline 64, col 27 to line 64, col 77 of module MPFactorial2: 0\nline 65, col 27 to line 65, col 58 of module MPFactorial2: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1394,7 +1394,7 @@ fn mp_factorial_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "25"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"25\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1429,7 +1429,7 @@ fn mp_no_params_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "13"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"13\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1532,7 +1532,7 @@ fn merge_sort_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "18"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"18\"));",
     );
-    t.assert_uncovered("line 162, col 32 to line 162, col 61 of module MergeSort: 0\nline 178, col 32 to line 178, col 61 of module MergeSort: 0\nline 179, col 32 to line 179, col 37 of module MergeSort: 0"); // TODO(coverage)
+    t.assert_uncovered("line 162, col 32 to line 162, col 61 of module MergeSort: 0\nline 178, col 32 to line 178, col 61 of module MergeSort: 0\nline 179, col 32 to line 179, col 37 of module MergeSort: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1567,7 +1567,7 @@ fn multi_assignment_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "7"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"7\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1602,7 +1602,7 @@ fn multi_proc2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "14"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"14\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1633,7 +1633,7 @@ fn multiproc_define_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1668,7 +1668,7 @@ fn nested_macros_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "5"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"5\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1703,7 +1703,7 @@ fn no_loop2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "6"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"6\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1738,7 +1738,7 @@ fn no_loop_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1773,7 +1773,7 @@ fn no_params_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "6"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"6\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1808,7 +1808,7 @@ fn not_so_simple_loop_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "13"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"13\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1870,7 +1870,7 @@ fn peterson_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "11"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"11\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1905,7 +1905,7 @@ fn quicksort2_procs_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "15"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"15\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1940,7 +1940,7 @@ fn quicksort_macro_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "13"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"13\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1975,7 +1975,7 @@ fn quicksort_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "16"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"16\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2023,7 +2023,7 @@ fn rab_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -2058,7 +2058,7 @@ fn real_quicksort2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "11"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"11\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2093,7 +2093,7 @@ fn real_quicksort_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "14"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"14\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2128,7 +2128,7 @@ fn really_simple_multi_proc_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "7"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"7\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2184,7 +2184,7 @@ fn sbb_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -2219,7 +2219,7 @@ fn semaphore_mutex_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "6"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"6\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2254,7 +2254,7 @@ fn simple_loop_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "12"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"12\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2289,7 +2289,7 @@ fn simple_loop_with_procedure_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "32"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"32\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2397,7 +2397,7 @@ fn sub_sub_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2428,7 +2428,7 @@ fn sync_cons_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "48"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"48\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2475,7 +2475,7 @@ fn test_replace_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "17"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"17\"));",
     );
-    t.assert_uncovered("line 124, col 32 to line 124, col 41 of module TestReplace: 0\nline 175, col 33 to line 175, col 41 of module TestReplace: 0"); // TODO(coverage)
+    t.assert_uncovered("line 124, col 32 to line 124, col 41 of module TestReplace: 0\nline 175, col 33 to line 175, col 41 of module TestReplace: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2506,7 +2506,7 @@ fn test_tabs_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "2"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"2\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2541,7 +2541,7 @@ fn test_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_uncovered("line 47, col 31 to line 47, col 37 of module Test: 0\nline 48, col 31 to line 48, col 37 of module Test: 0\nline 51, col 24 to line 51, col 30 of module Test: 0\nline 52, col 9 to line 52, col 28 of module Test: 0\nline 53, col 9 to line 53, col 28 of module Test: 0\nline 54, col 9 to line 54, col 14 of module Test: 0\nline 68, col 43 to line 68, col 49 of module Test: 0\nline 69, col 43 to line 69, col 49 of module Test: 0\nline 72, col 36 to line 72, col 42 of module Test: 0\nline 73, col 21 to line 73, col 26 of module Test: 0\nline 84, col 32 to line 84, col 38 of module Test: 0\nline 87, col 25 to line 87, col 31 of module Test: 0"); // TODO(coverage)
+    t.assert_uncovered("line 47, col 31 to line 47, col 37 of module Test: 0\nline 48, col 31 to line 48, col 37 of module Test: 0\nline 51, col 24 to line 51, col 30 of module Test: 0\nline 52, col 9 to line 52, col 28 of module Test: 0\nline 53, col 9 to line 53, col 28 of module Test: 0\nline 54, col 9 to line 54, col 14 of module Test: 0\nline 68, col 43 to line 68, col 49 of module Test: 0\nline 69, col 43 to line 69, col 49 of module Test: 0\nline 72, col 36 to line 72, col 42 of module Test: 0\nline 73, col 21 to line 73, col 26 of module Test: 0\nline 84, col 32 to line 84, col 38 of module Test: 0\nline 87, col 25 to line 87, col 31 of module Test: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2576,7 +2576,7 @@ fn tree_barrier_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "106"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"106\"));",
     );
-    t.assert_uncovered("line 120, col 19 to line 120, col 32 of module TreeBarrier: 0"); // TODO(coverage)
+    t.assert_uncovered("line 120, col 19 to line 120, col 32 of module TreeBarrier: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2611,7 +2611,7 @@ fn ul_call_return1_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "8"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"8\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2646,7 +2646,7 @@ fn ul_euclid_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "42"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"42\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2681,7 +2681,7 @@ fn ul_even_odd_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "13"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"13\"));",
     );
-    t.assert_uncovered("line 67, col 24 to line 67, col 38 of module ULEvenOdd: 0\nline 68, col 24 to line 68, col 36 of module ULEvenOdd: 0\nline 69, col 24 to line 69, col 51 of module ULEvenOdd: 0"); // TODO(coverage)
+    t.assert_uncovered("line 67, col 24 to line 67, col 38 of module ULEvenOdd: 0\nline 68, col 24 to line 68, col 36 of module ULEvenOdd: 0\nline 69, col 24 to line 69, col 51 of module ULEvenOdd: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2716,7 +2716,7 @@ fn ul_factorial2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "9"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"9\"));",
     );
-    t.assert_uncovered("line 53, col 24 to line 53, col 43 of module ULFactorial2: 0\nline 54, col 24 to line 54, col 41 of module ULFactorial2: 0\nline 55, col 24 to line 55, col 47 of module ULFactorial2: 0\nline 56, col 24 to line 56, col 43 of module ULFactorial2: 0\nline 57, col 24 to line 57, col 55 of module ULFactorial2: 0"); // TODO(coverage)
+    t.assert_uncovered("line 53, col 24 to line 53, col 43 of module ULFactorial2: 0\nline 54, col 24 to line 54, col 41 of module ULFactorial2: 0\nline 55, col 24 to line 55, col 47 of module ULFactorial2: 0\nline 56, col 24 to line 56, col 43 of module ULFactorial2: 0\nline 57, col 24 to line 57, col 55 of module ULFactorial2: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2751,7 +2751,7 @@ fn ul_quicksort_macro_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "11"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"11\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2782,6 +2782,6 @@ fn uniproc_define_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }

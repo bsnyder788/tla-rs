@@ -30,7 +30,7 @@ pub enum Slot {
     /// in its environment node.
     Thunk(Thunk),
     /// j-th definition of a LET group (`defs`).
-    Let(Arc<Vec<LetDef>>, usize, OnceLock<Value>),
+    Let(Arc<Vec<LetDef>>, usize, LetCache),
     /// The same argument as the `Thunk` slot it points to (node, index): an
     /// argument passed straight through to another operator, sharing its
     /// cache like a shared `LazyValue`. Never points at a `Fwd`.
@@ -53,6 +53,49 @@ pub struct Thunk {
     pub ir: IrRef,
     pub env: Env,
     pub cache: OnceLock<Value>,
+    /// The cost model of the call site (`LazyValue.cm`; coverage only).
+    pub cm: u32,
+}
+
+/// The cached value of a LET definition, and the cost model of the LET
+/// expression (`LazyValue.cm`; coverage only).
+#[derive(Debug)]
+pub struct LetCache {
+    cell: OnceLock<Value>,
+    pub cm: u32,
+}
+
+impl LetCache {
+    pub fn new() -> Self {
+        LetCache {
+            cell: OnceLock::new(),
+            cm: crate::coverage::NONE,
+        }
+    }
+    #[inline]
+    pub fn get(&self) -> Option<&Value> {
+        self.cell.get()
+    }
+    #[inline]
+    pub fn set(&self, v: Value) -> Result<(), Value> {
+        self.cell.set(v)
+    }
+}
+
+impl Default for LetCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The current cost model if coverage is enabled.
+#[inline]
+fn cur_cm() -> u32 {
+    if crate::coverage::on() {
+        crate::coverage::cur()
+    } else {
+        crate::coverage::NONE
+    }
 }
 
 impl Env {
@@ -335,6 +378,19 @@ impl OpFn for Closure {
         }
     }
     fn call(&self, args: &[Value]) -> VResult<Value> {
+        if crate::coverage::on() {
+            // OpLambdaValue.eval(Value[], int): evaluated without a cost model.
+            return crate::coverage::with_cur(crate::coverage::NONE, || self.call0(args));
+        }
+        self.call0(args)
+    }
+    fn name(&self) -> String {
+        self.name0()
+    }
+}
+
+impl Closure {
+    fn call0(&self, args: &[Value]) -> VResult<Value> {
         self.with_ctx(|ctx| match &self.kind {
             ClosureKind::Op(id) => {
                 let mut env = Env::empty();
@@ -360,7 +416,7 @@ impl OpFn for Closure {
             }
         })
     }
-    fn name(&self) -> String {
+    fn name0(&self) -> String {
         match &self.kind {
             ClosureKind::Op(id) => self.spec.ops[*id].name.clone(),
             ClosureKind::Builtin(b) => b.name().to_string(),
@@ -385,6 +441,8 @@ struct LambdaFcn {
     primed: bool,
     /// EXCEPT overrides (FcnLambdaValue.excepts), latest last.
     excepts: Vec<(Value, Value)>,
+    /// `FcnLambdaValue.cm` (coverage).
+    cm: u32,
 }
 
 impl FcnFn for LambdaFcn {
@@ -414,6 +472,9 @@ impl FcnFn for LambdaFcn {
         ctx.primed = self.primed;
         self.check_arg(arg)?;
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
+        if crate::coverage::on() {
+            return crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env));
+        }
         eval(&ctx, &self.body, &env)
     }
 }
@@ -613,6 +674,8 @@ struct FilterPred {
     s1: Option<Arc<Vec<Option<Value>>>>,
     /// Created inside a prime (`SetPredValue.control`), see `LambdaFcn::primed`.
     primed: bool,
+    /// `SetPredValue.cm` (coverage).
+    cm: u32,
 }
 
 impl PredFn for FilterPred {
@@ -640,6 +703,9 @@ impl PredFn for FilterPred {
                 e
             }
         };
+        if crate::coverage::on() {
+            return crate::coverage::with_cur(self.cm, || eval_bool(&ctx, &self.body, &env));
+        }
         eval_bool(&ctx, &self.body, &env)
     }
     fn describe(&self) -> String {
@@ -683,16 +749,26 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
     match env.resolved(k) {
         Slot::Val(v) => Ok(v.clone()),
         Slot::Thunk(t) => {
+            // TLC's LazyValue also caches a constant-level argument while the
+            // initial states are computed (visible in the coverage counts).
+            let constant = crate::coverage::on()
+                && !t.ir.uses_state()
+                && !t.ir.is_primed()
+                && t.env.is_empty();
             // Inside a prime the argument must be re-evaluated in the next state.
-            if !ctx.primed {
+            if !ctx.primed || constant {
                 if let Some(v) = t.cache.get() {
                     if !is_nocache(v) {
                         return Ok(v.clone());
                     }
                 }
             }
-            let v = eval(ctx, &t.ir, &t.env)?;
-            if !t.ir.is_primed() && !ctx.primed {
+            let v = if crate::coverage::on() {
+                crate::coverage::with_cur(t.cm, || eval(ctx, &t.ir, &t.env))?
+            } else {
+                eval(ctx, &t.ir, &t.env)?
+            };
+            if (!t.ir.is_primed() && !ctx.primed) || constant {
                 let _ = t.cache.set(v.clone());
             }
             Ok(v)
@@ -709,10 +785,26 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
             let n = defs.len();
             let def_env = env.drop_n(k - (n - 1 - j));
             let d = &defs[*j];
-            let v = match &d.fcn {
-                Some((bounds, body)) => make_lambda_fcn(ctx, bounds, body, &def_env)?,
-                None => eval(ctx, &d.body, &def_env)?,
-            };
+            let v = crate::coverage::with_cur(cache.cm, || match &d.fcn {
+                Some((bounds, body)) => {
+                    if crate::coverage::on() {
+                        let c =
+                            crate::coverage::get_tagged(cache.cm, body, crate::coverage::TAG_FCN);
+                        crate::coverage::inc(c);
+                        return crate::coverage::with_cur(c, || {
+                            make_lambda_fcn(ctx, bounds, body, &def_env)
+                        });
+                    }
+                    make_lambda_fcn(ctx, bounds, body, &def_env)
+                }
+                None => {
+                    if crate::coverage::on() {
+                        let c = crate::coverage::lazy_cm(cache.cm, &d.body);
+                        return crate::coverage::with_cur(c, || eval(ctx, &d.body, &def_env));
+                    }
+                    eval(ctx, &d.body, &def_env)
+                }
+            })?;
             if !d.body.is_primed() && !ctx.primed {
                 let _ = cache.set(v.clone());
             }
@@ -736,6 +828,7 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         s1: if st { ctx.s1.snapshot() } else { None },
         primed: ctx.primed,
         excepts: vec![],
+        cm: cur_cm(),
     })))
 }
 
@@ -881,6 +974,12 @@ fn force_set(v: &Value, what: &str) -> VResult<Arc<Vec<Value>>> {
 /// `for_each_binding` (non-enumerable bounds, non-set bounds).
 pub(crate) fn bound_elems(ctx: &Ctx, b: &BoundIr, env: &Env) -> VResult<Arc<Vec<Value>>> {
     let set = eval(ctx, b.set(), env)?;
+    bound_set_elems(ctx, b, &set)
+}
+
+/// [`bound_elems`] of an evaluated bound set.
+pub(crate) fn bound_set_elems(ctx: &Ctx, b: &BoundIr, set: &Value) -> VResult<Arc<Vec<Value>>> {
+    let set = set.clone();
     if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
         return Err(gen_err(msg));
     }
@@ -909,6 +1008,39 @@ pub fn for_each_binding(
         return Err(gen_err(msg));
     }
     let elems = force_set(&set, "The bound of a quantifier")?;
+    if crate::coverage::on() && bounds.len() == 1 {
+        // ContextEnumerator: each nextElement of the bound's enumeration.
+        crate::coverage::elements_created(&set, &elems);
+        let mut n = 0u64;
+        let mut done = true;
+        let r = match b {
+            BoundIr::Names(1, _) => {
+                let mut res = Ok(true);
+                for e in elems.iter() {
+                    n += 1;
+                    match f(&env.push(e.clone())) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            done = false;
+                            res = Ok(false);
+                            break;
+                        }
+                        Err(x) => {
+                            done = false;
+                            res = Err(x);
+                            break;
+                        }
+                    }
+                }
+                Some(res)
+            }
+            _ => None,
+        };
+        if let Some(r) = r {
+            crate::coverage::enumerated(&set, n, done, true);
+            return r;
+        }
+    }
     match b {
         BoundIr::Names(n, _) => bind_names(ctx, *n, &elems, &bounds[1..], env, f),
         BoundIr::Tuple(n, _) => {
@@ -1092,8 +1224,27 @@ fn arg_slot(ctx: &Ctx, a: &IrRef, env: &Env, nocache: bool) -> VResult<Slot> {
             ir: ir.clone(),
             env: env.clone(),
             cache,
+            cm: cur_cm(),
         })
     };
+    if cur_cm() != crate::coverage::NONE {
+        // Like TLC's LazyValue: every argument that is an OpApplNode is
+        // evaluated (and counted) in the call site's cost model.
+        return Ok(match &a.kind {
+            IrKind::Lit(v) if !crate::coverage::is_appl(a) => Slot::Val(v.clone()),
+            IrKind::Local(k) => match env.resolved(*k) {
+                Slot::Val(v) if nocache => Slot::Val(v.clone()),
+                // A passed-through primed argument must not be cached.
+                _ if slot_primed(env, *k, 0) => {
+                    let c = OnceLock::new();
+                    let _ = c.set(nocache_marker().clone());
+                    thunk(a, c)
+                }
+                _ => thunk(a, OnceLock::new()),
+            },
+            _ => thunk(a, OnceLock::new()),
+        });
+    }
     Ok(match &a.kind {
         IrKind::Lit(v) => Slot::Val(v.clone()),
         IrKind::Local(k) => match env.resolved(*k) {
@@ -1122,6 +1273,32 @@ fn arg_slot(ctx: &Ctx, a: &IrRef, env: &Env, nocache: bool) -> VResult<Slot> {
         }
         _ => thunk(a, OnceLock::new()),
     })
+}
+
+/// Does local slot `k` (transitively) stand for a primed expression?
+fn slot_primed(env: &Env, k: usize, depth: usize) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match env.try_slot(k).map(|s| s.resolved()) {
+        Some(Slot::Thunk(t)) => {
+            t.ir.is_primed()
+                || match &t.ir.kind {
+                    IrKind::Local(k2) => slot_primed(&t.env, *k2, depth + 1),
+                    _ => false,
+                }
+        }
+        Some(Slot::Let(defs, j, _)) => {
+            let n = defs.len();
+            let b = &defs[*j].body;
+            b.is_primed()
+                || match &b.kind {
+                    IrKind::Local(k2) => slot_primed(&env.drop_n(k - (n - 1 - j)), *k2, depth + 1),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 impl Slot {
@@ -1395,7 +1572,231 @@ pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         return r;
     }
+    if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+        return eval_cov(ctx, ir, env);
+    }
     eval_inner(ctx, ir, env)
+}
+
+/// `Tool.eval` with coverage: an `OpApplNode` is counted in the wrapper the
+/// current cost model has for it (`cm.getAndIncrement(expr)`), which is the
+/// cost model of its subexpressions.
+#[inline(never)]
+fn eval_cov(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    use crate::coverage as cov;
+    use IrKind::*;
+    let saved = cov::cur();
+    if saved == cov::NONE || !cov::is_appl(ir) {
+        return eval_cov_inner(ctx, ir, env);
+    }
+    let c = cov::get_and_inc(saved, ir);
+    cov::set_cur(c);
+    let r = eval_cov_inner(ctx, ir, env);
+    cov::set_cur(saved);
+    if let Ok(v) = &r {
+        // `setSource(expr, new XValue(..., cm))`: the set constructors of
+        // Tool.evalAppl remember their cost model.
+        let ctor = matches!(
+            &ir.kind,
+            SetEnum(_)
+                | SetMap(..)
+                | SetFilter(..)
+                | Times(_)
+                | RecordSet(..)
+                | FunSet(..)
+                | Builtin(
+                    crate::builtins::Bi::Subset
+                        | crate::builtins::Bi::Union
+                        | crate::builtins::Bi::Cup
+                        | crate::builtins::Bi::Cap
+                        | crate::builtins::Bi::SetMinus,
+                    _
+                )
+        );
+        let ctor = ctor
+            && !matches!(
+                &ir.kind,
+                Builtin(
+                    crate::builtins::Bi::Union
+                        | crate::builtins::Bi::Cap
+                        | crate::builtins::Bi::SetMinus,
+                    _
+                )
+            );
+        if ctor && matches!(v, Value::Set(_) | Value::Lazy(_)) {
+            cov::register_value(v, c);
+        }
+    }
+    r
+}
+
+/// The evaluation rules that differ when coverage is enabled (TLC's
+/// evaluation order and laziness, which the counts reveal).
+fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    use crate::coverage as cov;
+    use IrKind::*;
+    match &ir.kind {
+        // Tool.evalAppl OPCODE_fa: evaluate the function (no fast path).
+        FunApp(f, a) if matches!(f.kind, RecFcn(_)) => {
+            let fv = eval(ctx, f, env)?;
+            let arg = eval(ctx, a, env)?;
+            fv.apply(&arg)
+        }
+        Call(id, _)
+            if ctx.spec.ops[*id].constant || {
+                // A constant-level function definition (processConstantDefns).
+                let op = &ctx.spec.ops[*id];
+                match &op.fcn {
+                    Some((bs, body)) => {
+                        op.nargs == 0
+                            && !body.uses_state()
+                            && !body.is_primed()
+                            && bs.iter().all(|b| !b.set().uses_state())
+                    }
+                    None => false,
+                }
+            } =>
+        {
+            // SpecProcessor.processConstantDefns: evaluated before the cost
+            // model exists.
+            cov::with_cur(cov::NONE, || eval_inner(ctx, ir, env))
+        }
+        // OPCODE_sa / OPCODE_aa: the subscript is evaluated in both states.
+        BoxAction(a, v) | AngleAction(a, v) => {
+            let box_ = matches!(ir.kind, BoxAction(..));
+            let r = eval_bool(ctx, a, env)?;
+            if r == box_ {
+                return Ok(Value::Bool(box_));
+            }
+            let before = eval(ctx, v, env)?;
+            let c2 = Ctx {
+                spec: ctx.spec,
+                s0: ctx.s1,
+                s1: StateView::None,
+                primed: true,
+            };
+            let after = eval(&c2, v, env)?;
+            let same = before.equals(&after)?;
+            Ok(Value::Bool(if box_ { same } else { !same }))
+        }
+        SubstRef(_, e) => {
+            // The LazyValue of the substitution, in the root's cost model.
+            let s = cov::subst(cov::cur(), e);
+            if s != cov::NONE && cov::is_appl(e) {
+                // Every reference has its own copy of the substituted
+                // expression; they share the substitution's wrapper.
+                cov::inc(s);
+                return cov::with_cur(s, || eval_cov_inner(ctx, e, env));
+            }
+            cov::with_cur(s, || eval(ctx, e, env))
+        }
+        CallLocal(k, args) => {
+            // An operator argument (LAMBDA or operator name) is applied like a
+            // definition: lazy arguments, the body in the call's cost model.
+            if let Some((body, benv)) = op_arg_body(ctx, env, *k) {
+                let e = bind_args_onto(ctx, args, env, &benv, false)?;
+                return eval(ctx, &body, &e);
+            }
+            eval_inner(ctx, ir, env)
+        }
+        Case(arms, other) => {
+            let cm = cov::cur();
+            for (c, r) in arms {
+                let p = cov::get_tagged(cm, c, cov::TAG_PAIR);
+                let b = cov::with_cur(p, || eval(ctx, c, env))?;
+                if expect_bool(b, "A CASE guard")? {
+                    return cov::with_cur(p, || eval(ctx, r, env));
+                }
+            }
+            match other {
+                Some(o) => {
+                    let p = cov::get_tagged(cm, o, cov::TAG_PAIR);
+                    cov::with_cur(p, || eval(ctx, o, env))
+                }
+                None => Err(gen_err(
+                    "Attempted to evaluate a CASE with no conditions true.".to_string(),
+                )),
+            }
+        }
+        Record(names, vals) => {
+            let cm = cov::cur();
+            let mut fs = Vec::with_capacity(names.len());
+            for (n, v) in names.iter().zip(vals.iter()) {
+                let p = cov::get_tagged(cm, v, cov::TAG_PAIR);
+                fs.push((*n, cov::with_cur(p, || eval(ctx, v, env))?));
+            }
+            Ok(Value::record(fs))
+        }
+        RecordSet(names, vals) => {
+            let cm = cov::cur();
+            let mut fs: Vec<(IStr, Value)> = Vec::with_capacity(names.len());
+            for (n, v) in names.iter().zip(vals.iter()) {
+                let p = cov::get_tagged(cm, v, cov::TAG_PAIR);
+                fs.push((*n, cov::with_cur(p, || eval(ctx, v, env))?));
+            }
+            fs.sort_by_key(|a| a.0);
+            let (ns, vs) = fs.into_iter().unzip();
+            Ok(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
+        }
+        _ => eval_inner(ctx, ir, env),
+    }
+}
+
+/// Evaluate `ir` in the current cost model without counting it (TLC's
+/// `OpValue.eval` of a standard-module operator in getInitStates /
+/// getNextStates, which counts the arguments only).
+pub fn eval_uncounted(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    eval_cov_inner(ctx, ir, env)
+}
+
+/// The cost model of a lazily represented function (`FcnLambdaValue.cm`).
+pub fn lambda_cm(v: &Value) -> u32 {
+    if let Value::FcnLambda(fl) = v {
+        if let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() {
+            return l.cm;
+        }
+    }
+    crate::coverage::NONE
+}
+
+/// `FcnLambdaValue.toFcnRcd` when a state is normalized: the function's
+/// cost model counts its domain, whose enumeration is counted too.
+pub fn cov_normalize_cost(v: &Value) {
+    if let Value::FcnLambda(fl) = v {
+        if let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() {
+            if l.cm != crate::coverage::NONE && l.excepts.is_empty() {
+                if let Ok(d) = l.domain.to_set_vec() {
+                    crate::coverage::inc_secondary(l.cm, d.len() as u64);
+                    crate::coverage::enumerated(&l.domain, d.len() as u64, true, false);
+                }
+            }
+        }
+    }
+}
+
+/// The definition an operator argument in slot `k` stands for: (body,
+/// environment of the body without the arguments).
+fn op_arg_body(ctx: &Ctx, env: &Env, k: usize) -> Option<(IrRef, Env)> {
+    let _ = ctx;
+    let (ir, e) = match env.resolved(k) {
+        Slot::Thunk(t) => (t.ir.clone(), t.env.clone()),
+        _ => return None,
+    };
+    op_arg_ir(&ir, &e, 0)
+}
+
+fn op_arg_ir(ir: &IrRef, env: &Env, depth: usize) -> Option<(IrRef, Env)> {
+    if depth > 64 {
+        return None;
+    }
+    match &ir.kind {
+        IrKind::Lambda(_, body) => Some((body.clone(), env.clone())),
+        IrKind::Local(k) => match env.resolved(*k) {
+            Slot::Thunk(t) => op_arg_ir(&t.ir.clone(), &t.env.clone(), depth + 1),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Hot node kinds, kept small so the (recursive) evaluator's stack frame
@@ -1733,6 +2134,10 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             };
             if reducible {
                 let mut out = vec![];
+                if crate::coverage::on() {
+                    let n = set.elements()?.len() as u64;
+                    crate::coverage::enumerated(&set, n, true, true);
+                }
                 for x in set.elements()? {
                     let e = match b {
                         BoundIr::Names(..) => env.push(x.clone()),
@@ -1771,6 +2176,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     s0: if st { ctx.s0.snapshot() } else { None },
                     s1: if st { ctx.s1.snapshot() } else { None },
                     primed: ctx.primed,
+                    cm: cur_cm(),
                 }),
             ))))
         }
@@ -1939,7 +2345,14 @@ pub fn push_let_nocache(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
     for j in 0..defs.len() {
         let c = OnceLock::new();
         let _ = c.set(nocache_marker().clone());
-        e = e.push_slot(Slot::Let(defs.clone(), j, c));
+        e = e.push_slot(Slot::Let(
+            defs.clone(),
+            j,
+            LetCache {
+                cell: c,
+                cm: cur_cm(),
+            },
+        ));
     }
     e
 }
@@ -2051,7 +2464,14 @@ fn env_needs_state(env: &Env) -> bool {
 pub fn push_let(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
     let mut e = env.clone();
     for j in 0..defs.len() {
-        e = e.push_slot(Slot::Let(defs.clone(), j, OnceLock::new()));
+        e = e.push_slot(Slot::Let(
+            defs.clone(),
+            j,
+            LetCache {
+                cell: OnceLock::new(),
+                cm: cur_cm(),
+            },
+        ));
     }
     e
 }
@@ -2157,6 +2577,7 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                         s1: l.s1.clone(),
                         primed: l.primed,
                         excepts,
+                        cm: l.cm,
                     })))
                 }
                 None => Err(gen_err("EXCEPT on this function value is not supported")),
@@ -2506,6 +2927,14 @@ fn tlc_cache(ctx: &Ctx, args: &[IrRef], env: &Env) -> Option<VResult<Value>> {
     }
 }
 
+/// Values of constant-level `TLCEval` arguments (by IR node).
+static TLCEVAL_CACHE: Mutex<Option<std::collections::HashMap<usize, Value>>> = Mutex::new(None);
+
+/// Forget the cached `TLCEval` values (a new spec).
+pub fn reset_tlceval_cache() {
+    *TLCEVAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 #[inline(never)]
 fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
     // Lazy/short-circuit builtins.
@@ -2571,7 +3000,24 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
         return eval(ctx, &args[0], env);
     }
     if b == Bi::TLCEval && !args[0].uses_state() && env.0.is_none() {
-        return crate::modules::tlc_eval_const(eval(ctx, &args[0], env)?);
+        // TLCEval.tlcEvalConst: the value of a constant-level expression is
+        // stored in the semantic graph (computed once).
+        let k = Arc::as_ptr(&args[0]) as *const u8 as usize;
+        if let Some(v) = TLCEVAL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|m| m.get(&k).cloned())
+        {
+            return Ok(v);
+        }
+        let v = crate::modules::tlc_eval_const(eval(ctx, &args[0], env)?)?;
+        TLCEVAL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(Default::default)
+            .insert(k, v.clone());
+        return Ok(v);
     }
     // Fast path: integer arithmetic/comparison on two ints, without
     // allocating an argument vector. Anything else (non-ints, overflow,

@@ -4,6 +4,7 @@ pub mod builtins;
 pub mod checker;
 pub mod compile;
 pub mod config;
+pub mod coverage;
 pub mod dfid;
 pub mod driver;
 pub mod ec;

@@ -75,6 +75,8 @@ pub struct Setup {
     /// `pcal.PCalModelCheckerTestCase`: run the PlusCal translator with these
     /// extra arguments before TLC.
     pub pcal: Option<Vec<String>>,
+    /// `ModelCheckerTestCase.doCoverage()` (default true: `-coverage 1`).
+    pub coverage: bool,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
@@ -241,7 +243,13 @@ impl Setup {
             te_spec_out: None,
             spec_dir: None,
             pcal: None,
+            coverage: true,
         }
+    }
+    /// `doCoverage()` overridden.
+    pub fn coverage(mut self, on: bool) -> Self {
+        self.coverage = on;
+        self
     }
     /// `TTraceModelCheckerTestCase(clazz, [path | extraArgs], exitStatus)`:
     /// `original` is the setup of the test `clazz` (named `java_class`),
@@ -262,6 +270,8 @@ impl Setup {
         s.extra = extra_args;
         // TTraceModelCheckerTestCase.noGenerateSpec()
         s.no_generate_spec = true;
+        // TTraceModelCheckerTestCase.doCoverage()
+        s.coverage = false;
         s.lib_paths = vec![base_path().join(path.trim_start_matches('/'))];
         s.spec_dir = Some(te_dir.clone());
         s.te_dir = Some(te_dir);
@@ -421,6 +431,9 @@ impl Setup {
         if self.fp0 {
             // Deterministic simulation (order in which actions are explored).
             args.extend(["-fp", "0", "-seed", "1"].iter().map(|s| s.to_string()));
+        }
+        if self.coverage {
+            args.extend(["-coverage", "1"].iter().map(|s| s.to_string()));
         }
         let extended = self.workers == 1 && !NO_DEBUGGER.contains(&name.as_str());
         if extended {
@@ -766,14 +779,138 @@ impl ModelCheckerTestCase {
 
     // ---- not (yet) portable assertions: deliberate no-ops ---------------------
 
-    /// TODO(coverage): `assertZeroUncovered()`; coverage is not implemented.
-    pub fn assert_zero_uncovered(&self) {}
-    /// TODO(coverage): `assertUncovered(expected)`; coverage is not implemented.
-    pub fn assert_uncovered(&self, _expected: &str) {}
-    /// TODO(coverage): `assertCoverage(expected)`; coverage is not implemented.
-    pub fn assert_coverage(&self, _expected: &str) {}
+    /// `CommonTestCase.assertZeroUncovered()`
+    #[track_caller]
+    pub fn assert_zero_uncovered(&self) {
+        let z = self.coverage_records(ec::TLC_COVERAGE_VALUE, |c| c.is_zero());
+        self.check(z.is_empty(), &format!("uncovered: {:?}", z));
+    }
+    /// `CommonTestCase.assertUncovered(expected)`
+    #[track_caller]
+    pub fn assert_uncovered(&self, expected: &str) {
+        let exp: Vec<Coverage> = expected.trim().split('\n').map(Coverage::parse).collect();
+        let mut e: Vec<Coverage> = exp.into_iter().filter(|c| c.is_zero()).collect();
+        let mut a = self.coverage_records(ec::TLC_COVERAGE_VALUE, |c| c.is_zero());
+        e.sort();
+        e.dedup();
+        a.sort();
+        a.dedup();
+        self.check(
+            e == a,
+            &format!("uncovered: expected {:?}, actual {:?}", e, a),
+        );
+    }
+    /// `CommonTestCase.assertCoverage(expected)`
+    #[track_caller]
+    pub fn assert_coverage(&self, expected: &str) {
+        let exp: Vec<Coverage> = expected.split('\n').map(Coverage::parse).collect();
+        // Step A: all uncovered (zero) lines, and no more.
+        let mut ez: Vec<Coverage> = exp
+            .iter()
+            .filter(|c| c.is_zero() && !c.action)
+            .cloned()
+            .collect();
+        let mut az = self.coverage_records(ec::TLC_COVERAGE_VALUE, |c| c.is_zero());
+        ez.sort();
+        ez.dedup();
+        az.sort();
+        az.dedup();
+        self.check(
+            ez == az,
+            &format!("zero coverage: expected {:?}, actual {:?}", ez, az),
+        );
+        // Step B1: non-zero coverage.
+        let actual = self.coverage_records(ec::TLC_COVERAGE_VALUE, |c| !c.is_zero());
+        let expected: Vec<Coverage> = exp
+            .iter()
+            .filter(|c| !c.action && c.cost < 0 && !ez.contains(c))
+            .cloned()
+            .collect();
+        self.check(
+            actual == expected,
+            &format!("coverage: expected {:?}, actual {:?}", expected, actual),
+        );
+        // Step B2: coverage with cost.
+        let actual = self.coverage_records(ec::TLC_COVERAGE_VALUE_COST, |c| !c.is_zero());
+        let expected: Vec<Coverage> = exp
+            .iter()
+            .filter(|c| !c.action && c.cost >= 0)
+            .cloned()
+            .collect();
+        self.check(
+            actual == expected,
+            &format!("cost: expected {:?}, actual {:?}", expected, actual),
+        );
+        // Step C: actions.
+        let mut actual = vec![];
+        for code in [
+            ec::TLC_COVERAGE_INIT,
+            ec::TLC_COVERAGE_NEXT,
+            ec::TLC_COVERAGE_PROPERTY,
+            ec::TLC_COVERAGE_CONSTRAINT,
+        ] {
+            actual.extend(
+                self.recorder
+                    .get_records(code)
+                    .iter()
+                    .map(|r| Coverage::from_params(r))
+                    .filter(|c| c.action),
+            );
+        }
+        let expected: Vec<Coverage> = exp.iter().filter(|c| c.action).cloned().collect();
+        self.check(
+            actual == expected,
+            &format!("actions: expected {:?}, actual {:?}", expected, actual),
+        );
+    }
+
+    fn coverage_records(&self, code: i32, p: impl Fn(&Coverage) -> bool) -> Vec<Coverage> {
+        self.recorder
+            .get_records(code)
+            .iter()
+            .map(|r| Coverage::from_params(r))
+            .filter(|c| p(c))
+            .collect()
+    }
     /// `assertNodeAndPtrSizes`: checks the sizes of Java's on-disk liveness
     /// graph files (`nodes_0`, `ptrs_0`), an implementation detail with no
     /// Rust counterpart. Intentionally a no-op.
     pub fn assert_node_and_ptr_sizes(&self, _nodes: i64, _ptrs: i64) {}
+}
+
+/// `TestMPRecorder.Coverage` (equality ignores the nesting level).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Coverage {
+    pub line: String,
+    pub count: i64,
+    pub cost: i64,
+    pub action: bool,
+}
+
+impl Coverage {
+    /// From the `:`-separated fields of a line of the expected output.
+    pub fn parse(s: &str) -> Coverage {
+        let parts: Vec<String> = s.split(':').map(|x| x.to_string()).collect();
+        Coverage::from_params(&parts)
+    }
+    pub fn from_params(p: &[String]) -> Coverage {
+        let action = p[0].starts_with('<');
+        let line = p[0].replace('|', "").trim().to_string();
+        let num = |s: &String| s.trim().parse::<i64>().expect("coverage count");
+        let (count, cost) = match p.len() {
+            1 => (-1, -1),
+            2 => (num(&p[1]), -1),
+            3 => (num(&p[1]), num(&p[2])),
+            _ => panic!("bad coverage record {:?}", p),
+        };
+        Coverage {
+            line,
+            count,
+            cost,
+            action,
+        }
+    }
+    pub fn is_zero(&self) -> bool {
+        self.count == 0
+    }
 }

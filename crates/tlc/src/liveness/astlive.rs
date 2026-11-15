@@ -161,6 +161,7 @@ impl<'a> AstToLive<'a> {
                             ir: a.clone(),
                             env: env.clone(),
                             cache: Default::default(),
+                            cm: crate::coverage::NONE,
                         }));
                     }
                     let body = defs[*j].body.clone();

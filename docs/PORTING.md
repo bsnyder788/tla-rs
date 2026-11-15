@@ -32,6 +32,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/enumerate.rs` | `Tool.getInitStates` / `Tool.getNextStates` |
 | `crates/tlc/src/checker.rs` | `tlc2/tool/ModelChecker.java`, `Worker.java`, `TLCTrace.java` |
 | `crates/tlc/src/liveness/` | `tlc2/tool/liveness/*` (tableau, behavior graph, SCC search, `LiveCheck`) |
+| `crates/tlc/src/coverage.rs` | `tlc2/tool/coverage/*` (cost model, coverage report) |
 | `crates/tlc/src/simulate.rs`, `dfid.rs` | `tlc2/tool/Simulator.java`, `DFIDModelChecker.java` |
 | `crates/tlc/src/spec_te.rs` | `tlc2/output/SpecTraceExpressionWriter` & co. (trace-exploration spec generation) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
@@ -62,7 +63,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 
 ## Status / roadmap
 
-Last updated 2026-11-14.
+Last updated 2026-11-15.
 
 - [x] Lexer/parser: port of SANY's grammar incl. Unicode, proofs, subexpression
       selectors; 668/672 test-model files parse (the 4 rejects are rejected by SANY too)
@@ -105,9 +106,20 @@ Last updated 2026-11-14.
       pass, the other 3 are excluded by Java's own build
 - [x] Trace-explorer spec generation (SpecTE): output byte-identical to Java apart
       from the timestamp; the binary `.bin` trace (`_TLCTrace`) is not written yet
-- [ ] Coverage (`-coverage`): statistics, cost model, and the `coverage` fields of
-      `TLCGet("spec")` (16 ported tests ignored, `tlc_set_*` tests fail)
-- [ ] `TLCGet("revision")`
+- [x] Coverage (`-coverage N`, `crates/tlc/src/coverage.rs`): port of
+      `CostModelCreator`/`ActionWrapper`/`OpApplNodeWrapper` over the IR (one wrapper
+      per IR node that is an `OpApplNode` in SANY, plus SANY's `$Pair` nodes of
+      CASE/records and function definitions), the counting of `Tool.eval*`,
+      `getInitStates`/`getNextStates`, `Worker`/`SimulationWorker`, constraints and
+      properties, variable statistics (`SyncedHyperLogLog`), the report, and the
+      `coverage` fields of `TLCGet("spec")`. Output identical to Java for all
+      `test-model/coverage` specs. Like Java's test harness, the ported tests run with
+      `-coverage 1` unless the test overrides `doCoverage()`. Gaps: secondary costs
+      are only tracked for values created by set constructors (no per-value cost
+      model in `Value`); periodic (interval) reports are not printed; invariants are
+      not counted in simulation mode; see `COVERAGE_GAPS` in the generator
+- [x] `TLCGet("revision")` (as a development build: tag "development", count 0),
+      `TLCGet("stats")` in model checking
 - [ ] Multiple workers (`-workers N > 1`), checkpoint/recover (`-recover`)
 - [ ] TLC debugger (DAP), distributed TLC, SANY XML exporter
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
@@ -116,7 +128,7 @@ Last updated 2026-11-14.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 120`):
-**857 pass, 20 fail, 149 ignored**. Every ignore has a reason; see
+**887 pass, 5 fail, 141 ignored**. Every ignore has a reason; see
 `docs/TEST_PORTING.md` (generated) for the per-class inventory. `crates/tla-front`
 tests: all pass (`semantic.rs`: 129 pass, 6 ignored).
 
@@ -124,10 +136,15 @@ Remaining failures:
 
 | Area | Tests | Notes |
 |---|---|---|
-| Coverage / `TLCGet` | `tlc_set_test`, `tlc_set_sim_test`, `tlc_set_multi_sim_test` | need coverage fields in `TLCGet("spec")` and `TLCGet("revision")` |
-| State counts | `constant_context_tlc_cache_test`, `action_composition_b_test`, `evaluating_value_test`, `tlc_get_level_test` (+ its TTrace test) | not investigated yet |
+| Java override classes | `evaluating_value_test`, `user_module_override_annotation_test` | need user-supplied Java classes (`@Evaluation` in the test class, `test-model/tlc2/overrides/*.class`); not portable as such |
+| Multiple workers | `github866_test` | `TLCGet("all")[r][w]` reads per-worker registers |
+| `-dumpTrace json` | `do_init_functor_invariant_minimal_error_stack_test` | CLI output is identical to Java; the Java harness always passes `-dumpTrace json`, which loads Integers (via `_JsonTrace`) and changes the `>=` error text |
 | Error reporting | `eval_exception_test` | trace and counts match Java; the nested-expression call stack differs (Java shows the state constraint, Rust the liveness `ENABLED` evaluation) |
-| Other | `github866_test`, `github1389_state_guard_test`, `user_module_override_annotation_test`, `constant_operator_configuration_test`, `do_init_functor_invariant_continue_test`, `do_init_functor_invariant_minimal_error_stack_test`, `fingerprint_exception_hang_test` | not investigated yet |
+
+Ignored because of coverage gaps (`COVERAGE_GAPS` in the generator; they
+passed before only because the coverage asserts were no-ops): `github648_test`,
+`github648w_n_test`, suite `e_test6`, `test17`, `test52`, `test56`, `test63`,
+`test216`.
 
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are

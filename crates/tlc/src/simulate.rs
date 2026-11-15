@@ -386,7 +386,9 @@ impl<'m> Sim<'m> {
             StateView::Full(s0),
             s1.map(StateView::Full).unwrap_or(StateView::None),
         );
-        crate::eval::eval_bool(&ctx, ir, env)
+        crate::coverage::with_cur(crate::coverage::NONE, || {
+            crate::eval::eval_bool(&ctx, ir, env)
+        })
     }
 
     /// `TLCStateInfo.info` of a trace state.
@@ -562,6 +564,15 @@ impl<'a, 'm> Worker<'a, 'm> {
         let sim = self.sim;
         let cur = path.last().unwrap();
         let tlevel = cur.level + 1;
+        // SimulationWorker.addElement: the action's cost model.
+        let action_root = if crate::coverage::on() {
+            crate::coverage::with_model(|m| m.actions.get(ai).copied()).flatten()
+        } else {
+            None
+        };
+        if let Some(r) = action_root {
+            crate::coverage::inc(r);
+        }
         let trace_with = |t: Node| {
             let mut p = path.to_vec();
             p.push(t);
@@ -707,6 +718,9 @@ impl<'a, 'm> Worker<'a, 'm> {
         }
         SUCC_ACTION.with(|a| a.set(None));
         crate::checker::track_possible(&sim.spec, &cur.state, Some(&t), true).map_err(rt)?;
+        if let Some(r) = action_root {
+            crate::coverage::inc_secondary(r, 1);
+        }
         next.push(tnode);
         Ok(())
     }
@@ -778,7 +792,19 @@ impl<'a, 'm> Worker<'a, 'm> {
                         .level
                         .store(path.last().unwrap().level as i64, Relaxed);
                     sim.set_action(path.last().unwrap());
-                    next_states(&sim.spec, &a.ir, &a.env, &cur, &mut sink)
+                    let root = if crate::coverage::on() {
+                        crate::coverage::clear_values();
+                        crate::coverage::with_model(|m| m.actions[index])
+                            .unwrap_or(crate::coverage::NONE)
+                    } else {
+                        crate::coverage::NONE
+                    };
+                    let mut sink2 = |st: &[Option<Value>]| {
+                        crate::coverage::with_cur(crate::coverage::NONE, || sink(st))
+                    };
+                    crate::coverage::with_cur(root, || {
+                        next_states(&sim.spec, &a.ir, &a.env, &cur, &mut sink2)
+                    })
                 };
                 if let Some(e) = err {
                     return TraceOutcome::Error(e);
@@ -1044,6 +1070,7 @@ pub fn simulate(
     runtime().diameter.store(0, Relaxed);
     let summary = |aril: i64| {
         let (gs, gt) = with_shared(|s| (s.gen_states, s.gen_traces)).unwrap_or((0, 0));
+        crate::coverage::report_now();
         if mp::is_tool() {
             mp::print_message(ec::TLC_PROGRESS_SIMU, &[gs.to_string(), gt.to_string()]);
         }
@@ -1068,7 +1095,13 @@ pub fn simulate(
         };
         crate::modules::set_current_state_fp(None);
         runtime().level.store(0, Relaxed);
-        if let Err(e) = init_states(&spec, &m.init, &mut sink) {
+        let r = if crate::coverage::on() {
+            let preds = crate::checker::cov_init_preds(&m.init);
+            crate::enumerate::init_states_cov(&spec, &preds, &mut sink)
+        } else {
+            init_states(&spec, &m.init, &mut sink)
+        };
+        if let Err(e) = r {
             let code = print_eval_error(&e);
             summary(0);
             return code;

@@ -25,6 +25,7 @@ fn trace_expression_spec_deadlock_test() {
             "-modelcheck",
         ])
         .check_deadlock()
+        .coverage(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -90,6 +91,7 @@ fn trace_expression_spec_lasso_test() {
             "TESpecLassoTest.cfg",
             "-modelcheck",
         ])
+        .coverage(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -159,6 +161,7 @@ fn trace_expression_spec_runtime_test() {
             "TESpecRuntimeErrorTest.cfg",
             "-modelcheck",
         ])
+        .coverage(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -224,6 +227,7 @@ fn trace_expression_spec_safety_bfs_test() {
             "TESpecSafetyTest.cfg",
             "-modelcheck",
         ])
+        .coverage(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -286,6 +290,7 @@ fn trace_expression_spec_safety_sim_test() {
             "TESpecSafetyTest.cfg",
             "-simulate",
         ])
+        .coverage(false)
         .run();
     // TODO port (local of type Date): final Date timestamp = new Date(tlc.getStartTime());
     // TODO port (unknown identifier `TraceExplorationSpec`): final String traceSpecName = TraceExplorationSpec.deriveTESpecModuleName(spec, timestamp);
@@ -5524,7 +5529,7 @@ fn checkpoint_on_violation_test() {
         t.recorder.recorded(ec::TLC_CHECKPOINT_END),
         "assertTrue(recorder.recorded(EC.TLC_CHECKPOINT_END));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -5558,7 +5563,7 @@ fn checkpoint_when_time_bound_test() {
         t.recorder.recorded(ec::TLC_CHECKPOINT_END),
         "assertTrue(recorder.recorded(EC.TLC_CHECKPOINT_END));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5606,7 +5611,7 @@ fn distributed_do_init_functor_invariant_continue_test() {
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
     t.check(t.recorder.recorded_with_string_values(ec::TLC_INVARIANT_VIOLATED_INITIAL, &["NotNine", "x = 9\n"]), "assertTrue(recorder.recordedWithStringValues(EC.TLC_INVARIANT_VIOLATED_INITIAL, \"NotNine\", \"x = 9\\n\"));");
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5671,7 +5676,7 @@ fn do_init_functor_eval_exception_test() {
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
     t.check(t.recorder.recorded_with_string_values(ec::TLC_INITIAL_STATE, &["TLC expected a boolean value, but did not find one. line 15, col 15 to line 15, col 18 of module DoInitFunctorEvalException", "x = 1\n"]), "assertTrue(recorder.recordedWithStringValues(EC.TLC_INITIAL_STATE, \"TLC expected a boolean value, but did not find one. line 15, col 15 to line 15, col 18 of module DoInitFunctorEvalException\", \"x = 1\\n\"));");
-    t.assert_uncovered("line 9, col 9 to line 9, col 14 of module DoInitFunctorEvalException: 0"); // TODO(coverage)
+    t.assert_uncovered("line 9, col 9 to line 9, col 14 of module DoInitFunctorEvalException: 0");
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -5711,7 +5716,7 @@ fn do_init_functor_invariant_continue_test() {
             "assertEquals(\"x = \" + (j + 1) + \"\\n\", violation[1]);",
         );
     }
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5739,7 +5744,7 @@ fn do_init_functor_invariant_minimal_error_stack_test() {
     );
     t.assert_uncovered(
         "line 11, col 20 to line 11, col 33 of module DoInitFunctorMinimalErrorStack: 0",
-    ); // TODO(coverage)
+    );
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -5936,7 +5941,7 @@ fn init_eval_order_basic_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["2", "1", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"2\", \"1\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -6074,7 +6079,7 @@ fn github1191a_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 

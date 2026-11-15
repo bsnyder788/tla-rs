@@ -1879,7 +1879,36 @@ fn tlc_get(k: &Value) -> VResult<Value> {
         }
         Value::Str(s) => match s.as_str() {
             "level" => to_int(r.level.load(Relaxed)),
-            "diameter" => to_int(r.diameter.load(Relaxed)),
+            // TLCTrace.getLevelForReporting: at least 1.
+            "diameter" => to_int(r.diameter.load(Relaxed).max(1)),
+            // AbstractChecker.getStatistics
+            "stats" => Ok(Value::record(vec![
+                (
+                    crate::value::intern("queue"),
+                    to_int(r.queue.load(Relaxed))?,
+                ),
+                (
+                    crate::value::intern("distinct"),
+                    to_int(r.distinct.load(Relaxed))?,
+                ),
+                (
+                    crate::value::intern("initial"),
+                    to_int(INITIAL_STATES.load(Relaxed))?,
+                ),
+                (
+                    crate::value::intern("generated"),
+                    to_int(r.generated.load(Relaxed))?,
+                ),
+                (
+                    crate::value::intern("diameter"),
+                    to_int(r.diameter.load(Relaxed).max(1))?,
+                ),
+                (
+                    crate::value::intern("duration"),
+                    to_int(r.start.elapsed().as_secs() as i64)?,
+                ),
+                (crate::value::intern("worker"), Value::Int(0)),
+            ])),
             "distinct" => to_int(r.distinct.load(Relaxed)),
             "generated" => to_int(r.generated.load(Relaxed)),
             "queue" => to_int(r.queue.load(Relaxed)),
@@ -1896,6 +1925,7 @@ fn tlc_get(k: &Value) -> VResult<Value> {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| undefined("spec".into())),
+            "revision" => Ok(revision_value()),
             "all:named" => all_named_registers(),
             "all" => {
                 // [i \in I |-> [w \in 1..workers |-> TLCGet(i)]] (one worker).
@@ -2035,4 +2065,55 @@ fn graph_reachable(start: &Value, adj: &Adjacency) -> VResult<Vec<Value>> {
         }
     }
     Ok(seen)
+}
+
+/// `TLCGet("revision")`: this port has no build manifest, like a
+/// development build of TLC (`TLCGlobals.Version` falls back to the current
+/// time and the tag "development").
+/// Initial states generated (`TLCGet("stats").initial`, model checking).
+pub static INITIAL_STATES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn revision_value() -> Value {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = d.as_secs() as i64;
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // civil_from_days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + (month <= 2) as i64;
+    let (h, mi, se) = (rem / 3600, rem % 3600 / 60, rem % 60);
+    let k = crate::value::intern;
+    Value::record(vec![
+        (k("count"), Value::Int(0)),
+        (k("timestamp"), Value::Int(secs as i32)),
+        (
+            k("date"),
+            Value::str(&format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{}Z",
+                year,
+                month,
+                day,
+                h,
+                mi,
+                se,
+                d.subsec_millis()
+            )),
+        ),
+        (k("tag"), Value::str("development")),
+        (
+            k("calver"),
+            Value::str(&format!(
+                "{:04}.{:02}.{:02}.{:02}{:02}{:02}",
+                year, month, day, h, mi, se
+            )),
+        ),
+    ])
 }

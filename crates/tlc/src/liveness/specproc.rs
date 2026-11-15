@@ -513,6 +513,7 @@ fn bind_lazy(args: &[IrRef], env: &Env) -> Env {
                 ir: a.clone(),
                 env: env.clone(),
                 cache: Default::default(),
+                cm: crate::coverage::NONE,
             })),
         };
     }
@@ -536,6 +537,7 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
                     ir: a.clone(),
                     env: env.clone(),
                     cache: Default::default(),
+                    cm: crate::coverage::NONE,
                 }));
             }
             Some((d.body.clone(), e))
@@ -564,6 +566,7 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
                             ir: a.clone(),
                             env: env.clone(),
                             cache: Default::default(),
+                            cm: crate::coverage::NONE,
                         }));
                     }
                     Some((body.clone(), e))

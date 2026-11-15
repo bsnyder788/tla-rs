@@ -37,6 +37,8 @@ pub struct Action {
     pub env: Env,
     /// Location to print instead of the IR's (INSTANCE substitution node).
     pub loc: Option<(tla_front::ast::Span, u32)>,
+    /// The operator the action was obtained from (`Action.opDef`).
+    pub op: Option<OpId>,
 }
 
 impl Action {
@@ -70,6 +72,34 @@ impl Action {
         };
         format!("<{}{} {}>", name, params, loc)
     }
+}
+
+/// The cost model of a property/constraint/action (coverage only).
+fn cov_root(f: impl FnOnce(&crate::coverage::Model) -> Option<u32>) -> Option<u32> {
+    if !crate::coverage::on() {
+        return None;
+    }
+    crate::coverage::with_model(f).flatten()
+}
+
+/// The initial predicates (`getInitStateSpec()`) with their cost models.
+pub fn cov_init_preds(init: &IrRef) -> Vec<(IrRef, Env, u32)> {
+    let roots = crate::coverage::with_model(|m| m.inits.clone()).unwrap_or_default();
+    let items: Vec<IrRef> = match &init.kind {
+        IrKind::And(items) if items.len() > 1 && items[0].span == init.span => items.clone(),
+        _ => vec![init.clone()],
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, it)| {
+            let r = roots.get(i).copied().unwrap_or(crate::coverage::NONE);
+            match &it.kind {
+                IrKind::Closed(e, env) => (e.clone(), env.clone(), r),
+                _ => (it.clone(), Env::empty(), r),
+            }
+        })
+        .collect()
 }
 
 pub fn location(spec: &Spec, ir: &Ir) -> String {
@@ -111,6 +141,17 @@ pub fn split_actions(
     name: Option<(String, Vec<Value>)>,
     out: &mut Vec<Action>,
 ) {
+    split_actions_op(spec, ir, env, name, None, out)
+}
+
+fn split_actions_op(
+    spec: &Arc<Spec>,
+    ir: &IrRef,
+    env: &Env,
+    name: Option<(String, Vec<Value>)>,
+    opdef: Option<OpId>,
+    out: &mut Vec<Action>,
+) {
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
     let leaf =
         |name: Option<(String, Vec<Value>)>, ir: &IrRef, env: &Env, loc, out: &mut Vec<Action>| {
@@ -124,12 +165,13 @@ pub fn split_actions(
                 ir: ir.clone(),
                 env: env.clone(),
                 loc,
+                op: opdef,
             });
         };
     match &ir.kind {
         IrKind::Or(items) => {
             for it in items {
-                split_actions(spec, it, env, name.clone(), out);
+                split_actions_op(spec, it, env, name.clone(), opdef, out);
             }
             return;
         }
@@ -150,17 +192,25 @@ pub fn split_actions(
                     if ok {
                         if let Some((iname, ispan, imod)) = &op.inst_action {
                             // SubstInNode with substitutions: a single action.
-                            leaf(
-                                Some((iname.clone(), params)),
-                                body,
-                                &e2,
-                                Some((*ispan, *imod)),
-                                out,
-                            );
+                            out.push(Action {
+                                name: Some(iname.clone()),
+                                params,
+                                ir: body.clone(),
+                                env: e2,
+                                loc: Some((*ispan, *imod)),
+                                op: Some(*id),
+                            });
                             return;
                         }
                         let own: Vec<Value> = params[params.len() - op.own_params..].to_vec();
-                        split_actions(spec, body, &e2, Some((op.name.clone(), own)), out);
+                        split_actions_op(
+                            spec,
+                            body,
+                            &e2,
+                            Some((op.name.clone(), own)),
+                            Some(*id),
+                            out,
+                        );
                         return;
                     }
                 }
@@ -171,7 +221,14 @@ pub fn split_actions(
                 Some((iname, _, _)) => iname.clone(),
                 None => op.name.clone(),
             };
-            leaf(Some((n, vec![])), ir, env, None, out);
+            out.push(Action {
+                name: Some(n),
+                params: vec![],
+                ir: ir.clone(),
+                env: env.clone(),
+                loc: None,
+                op: Some(*id),
+            });
             return;
         }
         IrKind::Exists(bounds, body) => {
@@ -182,7 +239,7 @@ pub fn split_actions(
             });
             if ok.is_ok() && !envs.is_empty() {
                 for e in envs {
-                    split_actions(spec, body, &e, name.clone(), out);
+                    split_actions_op(spec, body, &e, name.clone(), opdef, out);
                 }
                 return;
             }
@@ -190,7 +247,7 @@ pub fn split_actions(
         IrKind::Let(defs, body) => {
             // The action's env outlives a single state: LET slots must not cache.
             let e2 = crate::eval::push_let_nocache(env, defs);
-            split_actions(spec, body, &e2, name, out);
+            split_actions_op(spec, body, &e2, name, opdef, out);
             return;
         }
         _ => {}
@@ -1569,8 +1626,47 @@ impl Checker {
         eval_pred(&self.m.spec, ir, env, s0, s1)
     }
 
+    /// `Tool.isValid(Action, ...)`: with coverage, the predicate (the body
+    /// of a named property) is evaluated in the property's cost model.
+    fn holds_cov(
+        &self,
+        root: Option<u32>,
+        ir: &IrRef,
+        env: &Env,
+        s0: &[Value],
+        s1: Option<&[Value]>,
+    ) -> VResult<bool> {
+        match root {
+            Some(r) => {
+                let (p, e) = match crate::coverage::root_pred(r) {
+                    Some(p) if Arc::ptr_eq(&p, ir) => (p, env.clone()),
+                    Some(p) => (p, Env::empty()),
+                    None => (ir.clone(), env.clone()),
+                };
+                crate::coverage::with_cur(r, || self.holds_in(&p, &e, s0, s1))
+            }
+            None => self.holds_in(ir, env, s0, s1),
+        }
+    }
+
     fn in_model(&self, s: &[Value]) -> VResult<bool> {
-        for c in &self.m.constraints {
+        for (i, c) in self.m.constraints.iter().enumerate() {
+            if crate::coverage::on() {
+                // Tool.isInModel(ExprNode, TLCState)
+                let r = crate::coverage::with_model(|m| m.constraints[i]);
+                let ok = self.holds_cov(r, c, &Env::empty(), s, None)?;
+                if let Some(r) = r {
+                    if ok {
+                        crate::coverage::inc_secondary(r, 1);
+                    } else {
+                        crate::coverage::inc(r);
+                    }
+                }
+                if !ok {
+                    return Ok(false);
+                }
+                continue;
+            }
             if !self.holds(c, s, None)? {
                 return Ok(false);
             }
@@ -1590,7 +1686,22 @@ impl Checker {
     }
 
     fn in_actions(&self, s0: &[Value], s1: &[Value]) -> VResult<bool> {
-        for c in &self.m.action_constraints {
+        for (i, c) in self.m.action_constraints.iter().enumerate() {
+            if crate::coverage::on() {
+                let r = crate::coverage::with_model(|m| m.action_constraints[i]);
+                let ok = self.holds_cov(r, c, &Env::empty(), s0, Some(s1))?;
+                if let Some(r) = r {
+                    if ok {
+                        crate::coverage::inc_secondary(r, 1);
+                    } else {
+                        crate::coverage::inc(r);
+                    }
+                }
+                if !ok {
+                    return Ok(false);
+                }
+                continue;
+            }
             if !self.holds(c, s0, Some(s1))? {
                 return Ok(false);
             }
@@ -1662,6 +1773,8 @@ impl Checker {
 
     fn run_inner(&mut self) -> Result<Outcome, EvalError> {
         let spec = self.m.spec.clone();
+        self.update_runtime();
+        crate::modules::INITIAL_STATES.store(0, std::sync::atomic::Ordering::Relaxed);
         mp::print_message(ec::TLC_COMPUTING_INIT, &[]);
         // ---- initial states (ModelChecker.doInit / DoInitFunctor)
         let mut violation: Option<Outcome> = None;
@@ -1682,7 +1795,13 @@ impl Checker {
                 }
             };
             crate::modules::set_current_state_fp(None);
-            if let Err(e) = init_states(&spec, &init, &mut sink) {
+            let r = if crate::coverage::on() {
+                let preds = cov_init_preds(&init);
+                crate::enumerate::init_states_cov(&spec, &preds, &mut sink)
+            } else {
+                init_states(&spec, &init, &mut sink)
+            };
+            if let Err(e) = r {
                 // ModelChecker.modelCheck: report, then re-run the initial
                 // predicate with CallStackTool (TLC_NESTED_EXPRESSION).
                 // Init failures print the plain message (EC.GENERAL, e.getMessage()).
@@ -1789,6 +1908,7 @@ impl Checker {
             return Ok(Outcome::Error(code));
         }
         let n = self.stats.generated;
+        crate::modules::INITIAL_STATES.store(n as i64, std::sync::atomic::Ordering::Relaxed);
         let plural = if n == 1 { "" } else { "s" };
         if n == self.seen.len() as u64 {
             mp::print_message(ec::TLC_INIT_GENERATED1, &[n.to_string(), plural.into()]);
@@ -1834,6 +1954,10 @@ impl Checker {
                 self.queue.push_front((cur, cur_idx, level));
                 break;
             }
+            runtime().queue.store(
+                self.queue.len() as i64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             crate::modules::set_current_state_fp(Some(self.trace[cur_idx as usize].fp));
             trace_set_cur(Some((cur_idx, true)));
             runtime()
@@ -1873,14 +1997,23 @@ impl Checker {
                             }
                         }
                     };
-                    crate::enumerate::next_states_counted(
-                        &spec,
-                        &action.ir,
-                        &action.env,
-                        &cur,
-                        &mut sink,
-                        &mut extra,
-                    )
+                    let root = if crate::coverage::on() {
+                        crate::coverage::clear_values();
+                        crate::coverage::with_model(|m| m.actions[ai])
+                            .unwrap_or(crate::coverage::NONE)
+                    } else {
+                        crate::coverage::NONE
+                    };
+                    crate::coverage::with_cur(root, || {
+                        crate::enumerate::next_states_counted(
+                            &spec,
+                            &action.ir,
+                            &action.env,
+                            &cur,
+                            &mut sink,
+                            &mut extra,
+                        )
+                    })
                 };
                 // Tool.getNextStates (OPCODE_cdot) counts intermediate states
                 // as generated before the composed successors are processed.
@@ -2020,6 +2153,19 @@ impl Checker {
         st: &[Option<Value>],
         replay: bool,
     ) -> Result<Option<Outcome>, (EvalError, Option<Vec<Value>>)> {
+        if crate::coverage::on() {
+            return crate::coverage::with_cur(crate::coverage::NONE, || {
+                self.do_init_state1(st, replay)
+            });
+        }
+        self.do_init_state1(st, replay)
+    }
+
+    fn do_init_state1(
+        &mut self,
+        st: &[Option<Value>],
+        replay: bool,
+    ) -> Result<Option<Outcome>, (EvalError, Option<Vec<Value>>)> {
         let spec = self.m.spec.clone();
         if !replay {
             // DoInitFunctor.addElement: progress at powers of two.
@@ -2083,9 +2229,10 @@ impl Checker {
             return Ok(None);
         }
         let cont = features().cont;
-        for (name, inv, ienv) in &self.m.invariants {
+        for (ii, (name, inv, ienv)) in self.m.invariants.iter().enumerate() {
+            let root = cov_root(|m| m.invariants.get(ii).copied());
             let ok = self
-                .holds_in(inv, ienv, &s, None)
+                .holds_cov(root, inv, ienv, &s, None)
                 .map_err(|e| fail(e, &s))?;
             if !ok {
                 let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
@@ -2098,8 +2245,11 @@ impl Checker {
                 }
             }
         }
-        for (name, p, penv) in &self.m.implied_inits {
-            let ok = self.holds_in(p, penv, &s, None).map_err(|e| fail(e, &s))?;
+        for (ii, (name, p, penv)) in self.m.implied_inits.iter().enumerate() {
+            let root = cov_root(|m| m.implied_inits.get(ii).copied());
+            let ok = self
+                .holds_cov(root, p, penv, &s, None)
+                .map_err(|e| fail(e, &s))?;
             if !ok {
                 let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
                 mp::print_error(
@@ -2129,7 +2279,13 @@ impl Checker {
         use std::sync::atomic::Ordering::Relaxed;
         runtime().level.store(level as i64 + 1, Relaxed);
         trace_set_cur(Some((cur_idx, false)));
-        let r = self.add_successor_inner(st, ai, cur, cur_idx, level, unseen_succ, live_set);
+        let r = if crate::coverage::on() {
+            crate::coverage::with_cur(crate::coverage::NONE, || {
+                self.add_successor_inner(st, ai, cur, cur_idx, level, unseen_succ, live_set)
+            })
+        } else {
+            self.add_successor_inner(st, ai, cur, cur_idx, level, unseen_succ, live_set)
+        };
         trace_set_cur(Some((cur_idx, true)));
         runtime().level.store(level as i64, Relaxed);
         r
@@ -2150,6 +2306,10 @@ impl Checker {
         let actions = &self.m.actions;
         let action = actions[ai].clone();
         let _ = &action;
+        let action_root = cov_root(|m| m.actions.get(ai).copied());
+        if let Some(r) = action_root {
+            crate::coverage::inc(r);
+        }
         self.stats.generated += 1;
         let s = match complete(st) {
             Some(s) => s,
@@ -2211,6 +2371,11 @@ impl Checker {
             // A state marked explored by TLCExt!PickSuccessor is already in
             // Java's fingerprint set.
             unseen = self.seen.insert(fp) && !pick_explored(fp);
+            if unseen {
+                if let Some(r) = action_root {
+                    crate::coverage::inc_secondary(r, 1);
+                }
+            }
             if let Some(ls) = live_set.as_mut() {
                 ls.put(fp, s.clone());
             }
@@ -2227,8 +2392,9 @@ impl Checker {
         }
         let succ_idx = self.trace.len() as u64 - 1;
         if unseen {
-            for (name, inv, ienv) in &self.m.invariants {
-                let ok = match self.holds_in(inv, ienv, &s, None) {
+            for (ii, (name, inv, ienv)) in self.m.invariants.iter().enumerate() {
+                let root = cov_root(|m| m.invariants.get(ii).copied());
+                let ok = match self.holds_cov(root, inv, ienv, &s, None) {
                     Ok(b) => b,
                     Err(e) => {
                         mp::print_error(
@@ -2261,9 +2427,10 @@ impl Checker {
                 }
             }
         }
-        for (name, act, aenv) in &self.m.implied_actions {
+        for (ii, (name, act, aenv)) in self.m.implied_actions.iter().enumerate() {
+            let root = cov_root(|m| m.implied_actions.get(ii).copied());
             // tool.isValid(act, curState, succState): curState's level.
-            let ok = match self.at_level(level, |me| me.holds_in(act, aenv, cur, Some(&s))) {
+            let ok = match self.at_level(level, |me| me.holds_cov(root, act, aenv, cur, Some(&s))) {
                 Ok(b) => b,
                 Err(e) => {
                     mp::print_error(
@@ -2298,6 +2465,15 @@ impl Checker {
             }
         }
         if in_model && unseen {
+            if crate::coverage::on() {
+                // Worker.addElement: the variables' distinct values.
+                let fp64 = &self.m.fp;
+                let fps: Vec<u64> = s
+                    .iter()
+                    .map(|v| v.fingerprint(fp64, fp64.new_fp()).unwrap_or(0))
+                    .collect();
+                crate::coverage::count_state(&fps);
+            }
             self.queue.push_back((s, succ_idx, level + 1));
         }
         Ok(None)
@@ -2557,6 +2733,7 @@ impl Checker {
     }
 
     fn print_summary(&self, success: bool) {
+        crate::coverage::report_now();
         mp::print_message(
             ec::TLC_STATS,
             &[

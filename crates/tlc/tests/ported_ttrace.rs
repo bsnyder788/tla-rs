@@ -61,7 +61,7 @@ fn rab_test_t_trace_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -123,7 +123,7 @@ fn sbb_test_t_trace_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -379,7 +379,7 @@ fn bugzilla_bug279_test_t_trace_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -447,7 +447,7 @@ fn depth_first_die_hard_test_t_trace_test() {
         &expected_trace,
         Some(&expected_actions),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -507,7 +507,7 @@ fn depth_first_error_trace_test_t_trace_test() {
         &expected_trace,
         Some(&expected_actions),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -518,11 +518,13 @@ fn eval_exception_liveness_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("DistBakery3aAuxMC")
             .args(&["-config", "DistBakery3aAuxMC.tla"])
+            .coverage(false)
             .name("eval_exception_liveness_test"),
         "EvalExceptionLivenessTest",
         "",
         &[],
     )
+    .coverage(false)
     .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -564,11 +566,13 @@ fn eval_exception_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("DistBakery")
             .args(&["-config", "DistBakery.tla"])
+            .coverage(false)
             .name("eval_exception_test"),
         "EvalExceptionTest",
         "",
         &[],
     )
+    .coverage(false)
     .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -619,7 +623,7 @@ fn github461_test_t_trace_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -630,12 +634,14 @@ fn github597_test_t_trace_test() {
         Setup::new("dekker")
             .args(&["-config", "dekker.tla"])
             .random_fp_and_seed()
+            .coverage(false)
             .name("github597_test"),
         "Github597Test",
         "",
         &[],
     )
     .random_fp_and_seed()
+    .coverage(false)
     .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -724,7 +730,7 @@ fn incomplete_next_multiple_actions_test_t_trace_test() {
         (records[0][2]).as_str(),
         "assertEquals(\"y, z\", ((String[])records.get(0))[2]);",
     );
-    t.assert_uncovered("line 8, col 16 to line 8, col 21 of module IncompleteNextMultipleActions: 0\nline 8, col 26 to line 8, col 31 of module IncompleteNextMultipleActions: 0\nline 8, col 7 to line 8, col 11 of module IncompleteNextMultipleActions: 0\n"); // TODO(coverage)
+    t.assert_uncovered("line 8, col 16 to line 8, col 21 of module IncompleteNextMultipleActions: 0\nline 8, col 26 to line 8, col 31 of module IncompleteNextMultipleActions: 0\nline 8, col 7 to line 8, col 11 of module IncompleteNextMultipleActions: 0\n");
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -794,7 +800,7 @@ fn incomplete_next_test_t_trace_test() {
         (records[0][1]).as_str(),
         "assertEquals(\"y\", ((String[])records.get(0))[1]);",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -893,7 +899,7 @@ fn random_element_simulation_test_t_trace_test() {
     );
     expected_actions.extend((vec!["<_next line 30, col 5 to line 36, col 29 of module RandomElementSimulationTestTTrace>".to_string(); expected_trace.len() - (1)]).iter().cloned());
     t.assert_trace_with(&actual_trace, &expected_trace, Some(&expected_actions));
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -987,7 +993,7 @@ fn random_element_test_t_trace_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1024,7 +1030,7 @@ fn random_element_xand_y_test_t_trace_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1221,7 +1227,7 @@ fn random_subset_next_test_t_trace_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1300,7 +1306,7 @@ fn random_subset_test_t_trace_test() {
     // TODO port (unknown identifier `firstP`): assertEquals(firstP, secondState.get(UniqueString.uniqueStringOf("p")));
     // TODO port (unknown identifier `firstQ`): assertEquals(firstQ, secondState.get(UniqueString.uniqueStringOf("q")));
     // TODO port (field access ('field', ('name', 'BoolValue'), 'ValFalse')): assertEquals(BoolValue.ValFalse, (IBoolValue)secondState.get(UniqueString.uniqueStringOf("z")));
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1392,7 +1398,7 @@ fn trace_with_large_set_of_initial_states_test_t_trace_test() {
         &expected_trace,
         Some(&expected_actions),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1485,7 +1491,7 @@ fn checkpoint_on_violation_test_t_trace_test() {
         t.recorder.get_records(ec::TLC_STATE_PRINT2).len(),
         "assertEquals(7, recorder.getRecords(EC.TLC_STATE_PRINT2).size());",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1772,7 +1778,7 @@ fn choose_tableau_symmetry_test_a_t_trace_test() {
             "<_next line 27, col 5 to line 33, col 33 of module ChooseTableauSymmetryTestATTrace>",
         ),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1834,7 +1840,7 @@ fn code_plex_bug08_agent_ring_test_t_trace_test() {
         None,
     );
     t.assert_back_to_state(Some(10), None);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1899,7 +1905,7 @@ fn code_plex_bug08_ewd840_fl1_test_t_trace_test() {
         None,
     );
     t.assert_back_to_state(Some(1), None);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2014,7 +2020,7 @@ fn code_plex_bug08_ewd840_fl3_test_t_trace_test() {
         None,
     );
     t.assert_back_to_state(Some(1), None);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2065,7 +2071,7 @@ fn code_plex_bug08_ewd840_fl4_test_t_trace_test() {
         None,
     );
     t.assert_stuttering(3);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2120,7 +2126,7 @@ fn code_plex_bug08_test_t_trace_test() {
         None,
     );
     t.assert_stuttering(7);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2177,7 +2183,7 @@ fn code_plex_bug08a_test_t_trace_test() {
         None,
     );
     t.assert_stuttering(9);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2239,7 +2245,7 @@ fn error_trace_construction_test_t_trace_test() {
             "<_next line 32, col 5 to line 40, col 29 of module ErrorTraceConstructionTestTTrace>",
         ),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2349,7 +2355,7 @@ fn loop_test_t_trace_test() {
         None,
     );
     t.assert_stuttering(4);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2457,7 +2463,7 @@ fn test3_t_trace_test() {
         None,
     );
     t.assert_back_to_state(Some(1), None);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 

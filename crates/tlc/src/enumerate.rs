@@ -32,6 +32,17 @@ pub enum ContKind<'c> {
 pub struct Cont<'c> {
     kind: ContKind<'c>,
     next: Option<&'c Cont<'c>>,
+    /// `ActionItemList.cm` (coverage).
+    cm: u32,
+}
+
+#[inline]
+fn cov_cur() -> u32 {
+    if crate::coverage::on() {
+        crate::coverage::cur()
+    } else {
+        crate::coverage::NONE
+    }
 }
 
 /// Callback receiving each generated (possibly partial) state. Return
@@ -56,6 +67,8 @@ pub struct Gen<'a, 's> {
     /// LazyValue evaluated in its call-site context): substituted instance
     /// variables resolve to the substituted expressions, not by name.
     no_byname: bool,
+    /// Number of states passed to the sink (TLC's `copy != s1`).
+    emitted: u64,
 }
 
 impl<'a, 's> Gen<'a, 's> {
@@ -71,6 +84,7 @@ impl<'a, 's> Gen<'a, 's> {
             extra_generated: 0,
             enabled_mode: false,
             no_byname: false,
+            emitted: 0,
         }
     }
 
@@ -183,11 +197,19 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     fn resume(&mut self, cont: Option<&Cont>) -> VResult<()> {
+        if crate::coverage::on() && !crate::eval::callstack::enabled() {
+            return self.resume_cov(cont);
+        }
+        self.resume0(cont)
+    }
+
+    fn resume0(&mut self, cont: Option<&Cont>) -> VResult<()> {
         if self.stopped {
             return Ok(());
         }
         match cont {
             None => {
+                self.emitted += 1;
                 if !(self.sink)(&self.st)? {
                     self.stopped = true;
                 }
@@ -252,6 +274,7 @@ impl<'a, 's> Gen<'a, 's> {
                     cur = node.next;
                 }
                 self.no_byname = saved;
+                self.emitted += 1;
                 if !(self.sink)(&self.st)? {
                     self.stopped = true;
                 }
@@ -301,6 +324,7 @@ impl<'a, 's> Gen<'a, 's> {
         let c = Cont {
             kind: ContKind::Items(&items[1..], env),
             next: cont,
+            cm: cov_cur(),
         };
         self.gen(&items[0], env, Some(&c))
     }
@@ -315,11 +339,15 @@ impl<'a, 's> Gen<'a, 's> {
         let c = Cont {
             kind: ContKind::Forall(body, &envs[1..]),
             next: cont,
+            cm: cov_cur(),
         };
         self.gen(body, &envs[0], Some(&c))
     }
 
     fn assign(&mut self, i: usize, v: Value, cont: Option<&Cont>) -> VResult<()> {
+        if crate::coverage::on() {
+            crate::eval::cov_normalize_cost(&v);
+        }
         // Java keeps the value as computed; a set TLC cannot normalize only
         // fails later, when the state is fingerprinted (outside evaluation).
         let v = match state_value(v.clone()) {
@@ -333,6 +361,16 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     pub fn gen(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        if crate::coverage::on()
+            && !crate::eval::callstack::enabled()
+            && crate::coverage::cur() != crate::coverage::NONE
+        {
+            return self.gen_cov(ir, env, cont);
+        }
+        self.gen_nocov(ir, env, cont)
+    }
+
+    fn gen_nocov(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
         if crate::eval::callstack::enabled() {
             crate::eval::callstack::push(ir);
             let r = self.gen_inner(ir, env, cont);
@@ -488,6 +526,7 @@ impl<'a, 's> Gen<'a, 's> {
                         let c = Cont {
                             kind: ContKind::Flag(false),
                             next: cont,
+                            cm: cov_cur(),
                         };
                         let r = self.gen(&tir, &tenv, Some(&c));
                         self.no_byname = false;
@@ -685,6 +724,7 @@ impl<'a, 's> Gen<'a, 's> {
                 let c = Cont {
                     kind: ContKind::Changed(v, env),
                     next: cont,
+                    cm: cov_cur(),
                 };
                 self.gen(a, env, Some(&c))
             }
@@ -875,6 +915,472 @@ impl<'a, 's> Gen<'a, 's> {
     }
 }
 
+// ------------------------------------------------------------ coverage
+
+impl<'a, 's> Gen<'a, 's> {
+    /// `Tool.getInitStates*` / `getNextStates*` with coverage: the current
+    /// cost model is the wrapper of the expression being processed
+    /// (`cm = cm.get(pred)`).
+    fn gen_cov(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        use crate::coverage as cov;
+        let saved = cov::cur();
+        if saved != cov::NONE && cov::is_appl(ir) {
+            cov::set_cur(cov::get(saved, ir));
+        }
+        let r = self.gen_cov_inner(ir, env, cont);
+        cov::set_cur(saved);
+        r
+    }
+
+    fn gen_cov_inner(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        use crate::coverage as cov;
+        use IrKind::*;
+        if self.stopped {
+            return Ok(());
+        }
+        match &ir.kind {
+            // A LazyValue is processed in its own cost model.
+            Local(k) if !self.enabled_mode => match env.resolved(*k) {
+                Slot::Thunk(t) => {
+                    let (tir, tenv, tcm) = (t.ir.clone(), t.env.clone(), t.cm);
+                    cov::with_cur(tcm, || self.gen(&tir, &tenv, cont))
+                }
+                Slot::Let(defs, j, c) if defs[*j].fcn.is_none() && defs[*j].arity == 0 => {
+                    let n = defs.len();
+                    let e = env.drop_n(*k - (n - 1 - j));
+                    let body = defs[*j].body.clone();
+                    let lcm = cov::lazy_cm(c.cm, &body);
+                    cov::with_cur(lcm, || self.gen(&body, &e, cont))
+                }
+                _ => self.gen_nocov(ir, env, cont),
+            },
+            Unchanged(e) if self.mode == Mode::Next && !self.enabled_mode => {
+                self.unchanged_cov(e, env, cont)
+            }
+            // A standard-module operator (MethodValue) or a constant
+            // definition: OpValue.eval / the value, the node is not counted.
+            Builtin(b, _) if !keyword_op(*b) && !self.enabled_mode => {
+                let v = {
+                    let ctx = self.ctx();
+                    crate::eval::eval_uncounted(&ctx, ir, env)?
+                };
+                match v {
+                    Value::Bool(true) => self.resume(cont),
+                    Value::Bool(false) => Ok(()),
+                    _ => self.gen_nocov(ir, env, cont),
+                }
+            }
+            Call(id, _) if self.spec.ops[*id].constant && !self.enabled_mode => {
+                let v = {
+                    let ctx = self.ctx();
+                    crate::eval::eval_uncounted(&ctx, ir, env)?
+                };
+                match v {
+                    Value::Bool(true) => self.resume(cont),
+                    Value::Bool(false) => Ok(()),
+                    _ => self.gen_nocov(ir, env, cont),
+                }
+            }
+            // OPCODE_fa: a FcnLambdaValue's body is processed in its cost model.
+            FunApp(f, a) if !self.enabled_mode => {
+                let fv = self.eval_v(f, env)?;
+                if matches!(fv, Value::FcnLambda(_)) {
+                    let arg = self.eval_v(a, env)?;
+                    if let Some((body, env2)) = crate::eval::lambda_body_env(&fv, &arg)? {
+                        let lcm = crate::eval::lambda_cm(&fv);
+                        return cov::with_cur(lcm, || self.gen(&body, &env2, cont));
+                    }
+                }
+                let arg = self.eval_v(a, env)?;
+                match fv.apply(&arg)? {
+                    Value::Bool(true) => self.resume(cont),
+                    Value::Bool(false) => Ok(()),
+                    _ => self.gen_nocov(ir, env, cont),
+                }
+            }
+            BoxAction(a, v) if self.mode == Mode::Next && !self.enabled_mode => {
+                self.gen(a, env, cont)?;
+                if self.stopped {
+                    return Ok(());
+                }
+                self.unchanged_cov(v, env, cont)
+            }
+            Case(arms, other) => {
+                let cm = cov::cur();
+                let next = self.mode == Mode::Next;
+                for (c, r) in arms {
+                    let p = if next {
+                        cov::get_tagged(cm, c, cov::TAG_PAIR)
+                    } else {
+                        cm
+                    };
+                    if cov::with_cur(p, || self.eval_b(c, env))? {
+                        return cov::with_cur(p, || self.gen(r, env, cont));
+                    }
+                }
+                match other {
+                    Some(o) => {
+                        let p = if next {
+                            cov::get_tagged(cm, o, cov::TAG_PAIR)
+                        } else {
+                            cm
+                        };
+                        cov::with_cur(p, || self.gen(o, env, cont))
+                    }
+                    None => Err(EvalError::new(
+                        "Attempted to evaluate a CASE with no conditions true.",
+                    )),
+                }
+            }
+            Exists(bounds, body)
+                if bounds.len() == 1 && matches!(bounds[0], crate::ir::BoundIr::Names(1, _)) =>
+            {
+                let (set, elems) = {
+                    let ctx = self.ctx();
+                    let set = eval(&ctx, bounds[0].set(), env)?;
+                    let elems = crate::eval::bound_set_elems(&ctx, &bounds[0], &set)?;
+                    cov::elements_created(&set, &elems);
+                    (set, elems)
+                };
+                let mut n = 0u64;
+                for e in elems.iter() {
+                    n += 1;
+                    let env2 = env.push(e.clone());
+                    self.gen(body, &env2, cont)?;
+                    if self.stopped {
+                        break;
+                    }
+                }
+                cov::enumerated(&set, n, !self.stopped, true);
+                Ok(())
+            }
+            In(lhs, rhs) if !self.enabled_mode => {
+                if let Some(i) = self.target(lhs, env) {
+                    if self.st[i].is_none() {
+                        let s = self.eval_v(rhs, env)?;
+                        if !s.is_set() {
+                            return self.gen_nocov(ir, env, cont);
+                        }
+                        let elems = s.elements()?;
+                        cov::elements_created(&s, &elems);
+                        let mut n = 0u64;
+                        for v in elems.iter() {
+                            n += 1;
+                            self.assign(i, v.clone(), cont)?;
+                            if self.stopped {
+                                break;
+                            }
+                        }
+                        cov::enumerated(&s, n, !self.stopped, false);
+                        return Ok(());
+                    }
+                }
+                self.gen_nocov(ir, env, cont)
+            }
+            _ => self.gen_nocov(ir, env, cont),
+        }
+    }
+
+    /// `Tool.processUnchanged`: each variable of the (possibly nested) tuple
+    /// is processed with the cost model of its own expression, and counted if
+    /// the remainder of the action generates a state.
+    fn unchanged_cov(&mut self, e: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        use crate::coverage as cov;
+        let mut items: Vec<(Option<usize>, IrRef, Env, u32)> = vec![];
+        self.collect_unchanged_cov(e, env, cov::cur(), &mut items, 0);
+        let mut assigned = vec![];
+        let mut ok = true;
+        for (var, x, xenv, cm) in &items {
+            match var {
+                Some(i) => match &self.st[*i] {
+                    None => {
+                        self.st[*i] = Some(self.s0[*i].clone());
+                        assigned.push(*i);
+                    }
+                    Some(v) => {
+                        if !v.equals(&self.s0[*i])? {
+                            let _ = crate::mp::print_warning(
+                                crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
+                                &[
+                                    self.spec.vars[*i].to_string(),
+                                    crate::checker::location(self.spec, x),
+                                ],
+                            );
+                            ok = false;
+                            break;
+                        }
+                    }
+                },
+                None => {
+                    // verifyUnchanged
+                    let ctx = self.ctx();
+                    let before = cov::with_cur(*cm, || eval(&ctx, x, xenv))?;
+                    let c2 = Ctx {
+                        spec: ctx.spec,
+                        s0: ctx.s1,
+                        s1: StateView::None,
+                        primed: true,
+                    };
+                    let after = {
+                        let _g = crate::eval::PrimedControl::set(self.enabled_mode);
+                        cov::with_cur(*cm, || eval(&c2, x, xenv))?
+                    };
+                    if !before.equals(&after)? {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        let before = self.emitted;
+        // Each variable's cost model counts (below); the UNCHANGED itself not.
+        let last = items.last().map(|x| x.3).unwrap_or(cov::cur());
+        let r = if ok {
+            self.resume_cov0(cont, last)
+        } else {
+            Ok(())
+        };
+        if ok && self.emitted > before {
+            for (_, _, _, cm) in &items {
+                cov::inc(*cm);
+            }
+        }
+        for a in assigned {
+            self.st[a] = None;
+        }
+        r
+    }
+
+    fn collect_unchanged_cov(
+        &self,
+        e: &IrRef,
+        env: &Env,
+        parent: u32,
+        out: &mut Vec<(Option<usize>, IrRef, Env, u32)>,
+        depth: usize,
+    ) {
+        use crate::coverage as cov;
+        let cm = if cov::is_appl(e) {
+            cov::get(parent, e)
+        } else {
+            parent
+        };
+        if depth > 64 {
+            out.push((None, e.clone(), env.clone(), cm));
+            return;
+        }
+        match &e.kind {
+            IrKind::Var(i) => out.push((Some(*i), e.clone(), env.clone(), cm)),
+            IrKind::SubstRef(_, inner) => {
+                self.collect_unchanged_cov(inner, env, cm, out, depth + 1)
+            }
+            IrKind::Tuple(items) => {
+                for it in items {
+                    self.collect_unchanged_cov(it, env, cm, out, depth + 1);
+                }
+            }
+            IrKind::Call(id, args) if args.is_empty() && self.spec.ops[*id].body.is_some() => {
+                let b = self.spec.ops[*id].body.clone().unwrap();
+                self.collect_unchanged_cov(&b, &Env::empty(), cm, out, depth + 1);
+            }
+            IrKind::Local(k) => match env.resolved(*k) {
+                Slot::Thunk(t) => {
+                    let (tir, tenv) = (t.ir.clone(), t.env.clone());
+                    self.collect_unchanged_cov(&tir, &tenv, cm, out, depth + 1)
+                }
+                _ => out.push((None, e.clone(), env.clone(), cm)),
+            },
+            _ => out.push((None, e.clone(), env.clone(), cm)),
+        }
+    }
+
+    /// `getInitStates(acts, ...)` / `getNextStates(action, acts, ...)` with
+    /// coverage.
+    fn resume_cov(&mut self, cont: Option<&Cont>) -> VResult<()> {
+        use crate::coverage as cov;
+        if self.stopped {
+            return Ok(());
+        }
+        let cm = cov::cur();
+        if self.mode == Mode::Next {
+            // TLC counts the expression iff the remainder generated a state.
+            let before = self.emitted;
+            let r = self.resume_cov0(cont, cm);
+            if self.emitted > before {
+                cov::inc(cm);
+            }
+            return r;
+        }
+        self.resume_cov0(cont, cm)
+    }
+
+    fn resume_cov0(&mut self, cont: Option<&Cont>, cm: u32) -> VResult<()> {
+        use crate::coverage as cov;
+        let init = self.mode == Mode::Init;
+        match cont {
+            None => {
+                if init {
+                    cov::inc(cm);
+                    cov::inc(cov::root(cm));
+                }
+                self.emitted += 1;
+                if !(self.sink)(&self.st)? {
+                    self.stopped = true;
+                }
+                Ok(())
+            }
+            Some(c)
+                if self.st.iter().all(|v| v.is_some())
+                    && (init || crate::mp::is_warn())
+                    && !self.enabled_mode =>
+            {
+                let saved = self.no_byname;
+                let mut cur = Some(c);
+                while let Some(node) = cur {
+                    let ok = cov::with_cur(node.cm, || -> VResult<bool> {
+                        Ok(match &node.kind {
+                            ContKind::Flag(old) => {
+                                self.no_byname = *old;
+                                true
+                            }
+                            ContKind::Items(items, env) => {
+                                let mut all = true;
+                                for it in items.iter() {
+                                    if !self.eval_b(it, env)? {
+                                        all = false;
+                                        break;
+                                    }
+                                }
+                                all
+                            }
+                            ContKind::Forall(body, envs) => {
+                                let mut all = true;
+                                for e in envs.iter() {
+                                    if !self.eval_b(body, e)? {
+                                        all = false;
+                                        break;
+                                    }
+                                }
+                                all
+                            }
+                            ContKind::Changed(v, env) => {
+                                let ctx = self.ctx();
+                                let c2 = Ctx {
+                                    spec: ctx.spec,
+                                    s0: ctx.s1,
+                                    s1: StateView::None,
+                                    primed: true,
+                                };
+                                let before = eval(&ctx, v, env)?;
+                                let after = {
+                                    let _g = crate::eval::PrimedControl::set(self.enabled_mode);
+                                    eval(&c2, v, env)?
+                                };
+                                !before.equals(&after)?
+                            }
+                        })
+                    })?;
+                    if !ok {
+                        self.no_byname = saved;
+                        if init {
+                            // Increase "states found".
+                            cov::inc_secondary(cov::root(cm), 1);
+                        }
+                        return Ok(());
+                    }
+                    cur = node.next;
+                }
+                self.no_byname = saved;
+                if init {
+                    cov::inc(cm);
+                    cov::inc(cov::root(cm));
+                }
+                self.emitted += 1;
+                if !(self.sink)(&self.st)? {
+                    self.stopped = true;
+                }
+                Ok(())
+            }
+            Some(c) => {
+                let ccm = c.cm;
+                cov::with_cur(ccm, || match &c.kind {
+                    ContKind::Flag(old) => {
+                        let inner = self.no_byname;
+                        self.no_byname = *old;
+                        let r = self.resume(c.next);
+                        self.no_byname = inner;
+                        r
+                    }
+                    ContKind::Items(items, env) => self.items(items, env, c.next),
+                    ContKind::Forall(body, envs) => self.forall(body, envs, c.next),
+                    ContKind::Changed(v, env) => {
+                        let ctx = self.ctx();
+                        let c2 = Ctx {
+                            spec: ctx.spec,
+                            s0: ctx.s1,
+                            s1: StateView::None,
+                            primed: true,
+                        };
+                        let before = eval(&ctx, v, env)?;
+                        let after = {
+                            let _g = crate::eval::PrimedControl::set(self.enabled_mode);
+                            eval(&c2, v, env)?
+                        };
+                        if !before.equals(&after)? {
+                            self.resume(c.next)
+                        } else {
+                            Ok(())
+                        }
+                    }
+                })
+            }
+        }
+    }
+}
+
+/// TLA+ keyword operators (a non-zero `BuiltInOPs` opcode).
+fn keyword_op(b: crate::builtins::Bi) -> bool {
+    use crate::builtins::Bi::*;
+    matches!(
+        b,
+        Boolean | StringSet | Subset | Union | Domain | Cup | Cap | SetMinus | Subseteq
+    )
+}
+
+/// Generate the initial states of the initial predicates `preds` (TLC's
+/// `getInitStates(IStateFunctor)`: one action, and cost model, per
+/// predicate).
+pub fn init_states_cov(
+    spec: &Arc<Spec>,
+    preds: &[(IrRef, Env, u32)],
+    sink: &mut Sink,
+) -> VResult<()> {
+    let empty: Vec<Value> = vec![];
+    let mut g = Gen::new(spec, Mode::Init, &empty, sink);
+    if preds.is_empty() {
+        return Ok(());
+    }
+    let irs: Vec<IrRef> = preds.iter().map(|p| p.0.clone()).collect();
+    fn chain(
+        g: &mut Gen,
+        irs: &[IrRef],
+        preds: &[(IrRef, Env, u32)],
+        k: usize,
+        next: Option<&Cont>,
+    ) -> VResult<()> {
+        if k == 0 {
+            return crate::coverage::with_cur(preds[0].2, || g.gen(&irs[0], &preds[0].1, next));
+        }
+        let c = Cont {
+            kind: ContKind::Items(std::slice::from_ref(&irs[k]), &preds[k].1),
+            next,
+            cm: preds[k].2,
+        };
+        chain(g, irs, preds, k - 1, Some(&c))
+    }
+    chain(&mut g, &irs, preds, preds.len() - 1, None)
+}
+
 /// Generate all initial states.
 pub fn init_states(spec: &Arc<Spec>, init: &IrRef, sink: &mut Sink) -> VResult<()> {
     let empty: Vec<Value> = vec![];
@@ -922,7 +1428,7 @@ pub fn next_states_enabled(
 ) -> VResult<()> {
     let mut g = Gen::new(spec, Mode::Next, s0, sink);
     g.enabled_mode = true;
-    g.gen(action, env, None)
+    crate::coverage::with_cur(crate::coverage::NONE, || g.gen(action, env, None))
 }
 
 /// ENABLED: does `action` have any successor from `s0`?

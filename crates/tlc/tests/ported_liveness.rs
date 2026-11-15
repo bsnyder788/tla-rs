@@ -442,7 +442,7 @@ fn bidirectional_transitions1_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "2"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"2\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -564,7 +564,7 @@ fn bidirectional_transitions2_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "3"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"3\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -683,7 +683,7 @@ fn choose_tableau_symmetry_test_a() {
         Some(3),
         Some("<Ready(a) line 7, col 13 to line 8, col 47 of module ChooseTableauSymmetry>"),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -693,6 +693,7 @@ fn code_plex_bug08_agent_ring790_test() {
     let t = Setup::new("AgentRingMC")
         .path("CodePlexBug08")
         .args(&["-config", "AgentRing790MC.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -787,7 +788,7 @@ fn code_plex_bug08_agent_ring_test() {
         Some(&expected_actions),
     );
     t.assert_back_to_state(Some(10), None);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",
@@ -829,7 +830,7 @@ fn code_plex_bug08_ewd840_fl1_test() {
         "assertTrue(recorder.recorded(EC.TLC_COUNTER_EXAMPLE));",
     );
     t.assert_node_and_ptr_sizes(7560068, 279616); // Java disk-graph internals: no-op
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.check(
         t.recorder.recorded(ec::TLC_STATE_PRINT2),
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
@@ -1076,7 +1077,7 @@ fn code_plex_bug08_ewd840_fl3_test() {
         None,
     );
     t.assert_back_to_state(Some(1), None);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1120,7 +1121,7 @@ fn code_plex_bug08_ewd840_fl4_test() {
         None,
     );
     t.assert_stuttering(3);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1168,7 +1169,7 @@ fn code_plex_bug08_test() {
         None,
     );
     t.assert_stuttering(7);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1232,7 +1233,7 @@ fn code_plex_bug08a_test() {
         Some(&expected_actions),
     );
     t.assert_stuttering(9);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",
@@ -1309,7 +1310,7 @@ fn error_trace_construction_test() {
         Some(4),
         Some("<N7 line 32, col 7 to line 34, col 15 of module ErrorTraceConstruction>"),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1320,6 +1321,7 @@ fn examples_acpnbtlc_test() {
         .path("examples/acp")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1348,6 +1350,7 @@ fn examples_aba_asyn_byz_test() {
         .path("examples/aba-asyn-byz")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1376,6 +1379,7 @@ fn examples_async_termination_detection_test() {
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1404,6 +1408,7 @@ fn examples_bcast_byz_test() {
         .path("examples/bcastByz")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1427,6 +1432,7 @@ fn examples_bcast_folklore_test() {
         .path("examples/bcastFolklore")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1455,6 +1461,7 @@ fn examples_blocking_queue_poison_apple_test() {
         .path("examples/BlockingQueue")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1483,6 +1490,7 @@ fn examples_buffered_random_access_file_test() {
         .path("examples/braf")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1511,6 +1519,7 @@ fn examples_cf1s_folklore_test() {
         .path("examples/cf1s-folklore")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1534,6 +1543,7 @@ fn examples_coffee_can100_beans_test() {
         .path("examples/CoffeeCan")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1557,6 +1567,7 @@ fn examples_ewd840_test() {
         .path("examples/ewd840")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1585,6 +1596,7 @@ fn examples_ewd998_chan_id_test() {
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1613,6 +1625,7 @@ fn examples_ewd998_test() {
         .path("examples/ewd998")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1641,6 +1654,7 @@ fn examples_environment_controller_test() {
         .path("examples/detector_chan96")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1664,6 +1678,7 @@ fn examples_huang_test() {
         .path("examples/Huang")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1687,6 +1702,7 @@ fn examples_live_hour_clock_test() {
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1715,6 +1731,7 @@ fn examples_lock_hs_test() {
         .path("examples/locks_auxiliary_vars")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1738,6 +1755,7 @@ fn examples_mc_alternating_bit_test() {
         .path("examples/SpecifyingSystems/TLC")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1766,6 +1784,7 @@ fn examples_mc_distributed_replicated_log_test() {
         .path("examples/FiniteMonotonic")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1825,6 +1844,7 @@ fn examples_mcewd687a_test() {
         .path("examples/ewd687a")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1853,6 +1873,7 @@ fn examples_mc_live_internal_memory_test() {
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1881,6 +1902,7 @@ fn examples_mc_live_write_through_cache_test() {
         .path("examples/SpecifyingSystems/Liveness")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1909,6 +1931,7 @@ fn examples_mc_write_through_cache_test() {
         .path("examples/SpecifyingSystems/CachingMemory")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1937,6 +1960,7 @@ fn examples_mc_yo_yo_no_pruning_test() {
         .path("examples/YoYo")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1965,6 +1989,7 @@ fn examples_nbacg_guer01_test() {
         .path("examples/nbacg_guer01")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1993,6 +2018,7 @@ fn examples_prisoners_test() {
         .path("examples/Prisoners")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2021,6 +2047,7 @@ fn examples_sdp_attack_new_solution_test() {
         .path("examples/SDP_Verification/SDP_Attack_New_Solution_Spec")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2050,6 +2077,7 @@ fn examples_sdp_attack_test() {
         .path("examples/SDP_Verification/SDP_Attack_Spec")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2099,6 +2127,7 @@ fn examples_scheduling_allocator_test() {
         .path("examples/allocator")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2127,6 +2156,7 @@ fn examples_simple_allocator_test() {
         .path("examples/allocator")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2155,6 +2185,7 @@ fn examples_single_lane_bridge_test() {
         .path("examples/SingleLaneBridge")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2178,6 +2209,7 @@ fn examples_span_tree_random_test() {
         .path("examples/SpanningTree")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2206,6 +2238,7 @@ fn examples_span_tree_test() {
         .path("examples/SpanningTree")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2234,6 +2267,7 @@ fn examples_sync_termination_detection_test() {
         .path("examples/ewd840")
         .args(&["-lncheck", "final"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2258,7 +2292,10 @@ fn examples_sync_termination_detection_test() {
 /// Java: `tlc2.tool.liveness.Github1037Test#testSpec`
 #[test]
 fn github1037_test() {
-    let t = Setup::new("Github1037").no_generate_spec().run();
+    let t = Setup::new("Github1037")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2359,6 +2396,7 @@ fn github317a_test() {
 fn github604_test() {
     let t = Setup::new("Github604")
         .args(&["-config", "Github604.tla"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2387,6 +2425,7 @@ fn github604_test() {
 fn github607_test() {
     let t = Setup::new("Github607")
         .args(&["-config", "Github607.tla"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2414,6 +2453,7 @@ fn github607_test() {
 fn github702_test() {
     let t = Setup::new("Github702")
         .args(&["-config", "Github702.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_SUCCESS),
@@ -2427,6 +2467,7 @@ fn github702_test() {
 fn github710a_test() {
     let t = Setup::new("Github710a")
         .args(&["-config", "Github710.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder
@@ -2480,6 +2521,7 @@ fn github710a_test() {
 fn github710b_test() {
     let t = Setup::new("Github710b")
         .args(&["-config", "Github710.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder
@@ -2531,6 +2573,7 @@ fn github710b_test() {
 fn github710c_test() {
     let t = Setup::new("Github710a")
         .args(&["-config", "Github710c.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2579,6 +2622,7 @@ fn github710c_test() {
 fn github710d_fair_test() {
     let t = Setup::new("Github710d")
         .args(&["-config", "Github710dFair.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2627,7 +2671,7 @@ fn github710d_fair_test() {
 /// Java: `tlc2.tool.liveness.Github710dTest#testSpec`
 #[test]
 fn github710d_test() {
-    let t = Setup::new("Github710d").run();
+    let t = Setup::new("Github710d").coverage(false).run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2680,6 +2724,7 @@ fn github710d_test() {
 fn github710e_fair_test() {
     let t = Setup::new("Github710e")
         .args(&["-config", "Github710eFair.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2727,7 +2772,7 @@ fn github710e_fair_test() {
 /// Java: `tlc2.tool.liveness.Github710eTest#testSpec`
 #[test]
 fn github710e_test() {
-    let t = Setup::new("Github710e").run();
+    let t = Setup::new("Github710e").coverage(false).run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2773,7 +2818,10 @@ fn github710e_test() {
 /// Java: `tlc2.tool.liveness.Github790Test#testSpec`
 #[test]
 fn github790_test() {
-    let t = Setup::new("Github790").no_generate_spec().run();
+    let t = Setup::new("Github790")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2822,6 +2870,7 @@ fn incompatible_types_live_test() {
 fn initial_liveness_evaluation_error_invariant_only_test() {
     let t = Setup::new("InitialLivenessEvaluationError")
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2841,6 +2890,7 @@ fn initial_liveness_evaluation_error_invariant_only_test() {
 fn initial_liveness_evaluation_error_test() {
     let t = Setup::new("InitialLivenessEvaluationError")
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2921,7 +2971,7 @@ fn loop_test() {
         None,
     );
     t.assert_stuttering(4);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2971,7 +3021,7 @@ fn loop_test_forced_partial() {
         None,
     );
     t.assert_stuttering(2);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3006,7 +3056,7 @@ fn loop_test_weak_fair() {
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
     t.check(t.recorder.recorded_with_string_values(ec::TLC_CHECKING_TEMPORAL_PROPS, &["complete", "4"]), "assertTrue(recorder.recordedWithStringValues(EC.TLC_CHECKING_TEMPORAL_PROPS, \"complete\", \"4\"));");
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3173,7 +3223,7 @@ fn no_symmetry_tableau_model_checker_test() {
         !t.recorder.recorded(ec::TLC_STATE_PRINT2),
         "assertFalse(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3210,7 +3260,7 @@ fn one_bit_mutex_no_symmetry_test() {
         t.recorder.recorded(ec::TLC_STATE_PRINT2),
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
-    t.assert_uncovered("line 80, col 38 to line 80, col 69 of module OneBitMutex: 0\nline 96, col 16 to line 96, col 47 of module OneBitMutex: 0\nline 97, col 16 to line 97, col 50 of module OneBitMutex: 0"); // TODO(coverage)
+    t.assert_uncovered("line 80, col 38 to line 80, col 69 of module OneBitMutex: 0\nline 96, col 16 to line 96, col 47 of module OneBitMutex: 0\nline 97, col 16 to line 97, col 50 of module OneBitMutex: 0");
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",
@@ -3583,6 +3633,7 @@ fn temporal_double_negation_always_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationAlwaysDoubleNegation"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3608,6 +3659,7 @@ fn temporal_double_negation_always_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationAlwaysDual"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3633,6 +3685,7 @@ fn temporal_double_negation_eventually_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationEventuallyDoubleNegation"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3661,6 +3714,7 @@ fn temporal_double_negation_fair_eventually_double_negation_test_valid_property(
             "TemporalDoubleNegationFairEventuallyDoubleNegation",
         ])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3686,6 +3740,7 @@ fn temporal_double_negation_fair_leads_to_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationFairLeadsToDual"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3711,6 +3766,7 @@ fn temporal_double_negation_implication_double_negation_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationImplicationDoubleNegation"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3736,6 +3792,7 @@ fn temporal_double_negation_implication_tautology_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationImplicationTautology"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3761,6 +3818,7 @@ fn temporal_double_negation_leads_to_dual_test_valid_property() {
     let t = Setup::new("TemporalDoubleNegation")
         .args(&["-config", "TemporalDoubleNegationLeadsToDual"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3820,7 +3878,7 @@ fn test3() {
         None,
     );
     t.assert_back_to_state(Some(1), None);
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",
@@ -3843,7 +3901,7 @@ fn two_phase_commit_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3900,7 +3958,7 @@ fn unsymmetric_model_checker_test_a() {
         Some(&expected_actions),
     );
     t.assert_back_to_state(Some(1), None);
-    t.assert_uncovered("line 19, col 31 to line 19, col 36 of module Unsymmetric: 0"); // TODO(coverage)
+    t.assert_uncovered("line 19, col 31 to line 19, col 36 of module Unsymmetric: 0");
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3928,7 +3986,7 @@ fn unsymmetric_model_checker_test_b() {
             .recorded_with_string_values(ec::TLC_STATS, &["5", "2", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"5\", \"2\", \"0\"));",
     );
-    t.assert_uncovered("line 37, col 31 to line 37, col 36 of module Unsymmetric: 0"); // TODO(coverage)
+    t.assert_uncovered("line 37, col 31 to line 37, col 36 of module Unsymmetric: 0");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 

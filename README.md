@@ -4,10 +4,11 @@ A Rust port of the [TLA+ tools](https://github.com/tlaplus/tlaplus) (SANY parser
 the TLC model checker and the PlusCal translator), aiming for behaviour identical to the Java implementation:
 same accepted language, state counts, messages, counterexamples and exit codes.
 
-**Status: work in progress.** 853 of the ported Java tests pass, 22 fail and 151
-are ignored (each with a reason); single-worker model checking, liveness,
-simulation, DFID, SpecTE generation and the PlusCal translator are ported, while
-coverage, multiple workers and the debugger are not. See [docs/PORTING.md](docs/PORTING.md) for the
+**Status: work in progress.** 887 of the ported Java tests pass, 5 fail and 141
+are ignored (each with a reason); single-worker model checking, liveness (incl.
+periodic checks), simulation, DFID, coverage, SpecTE generation, the Json module
+and the PlusCal translator are ported, while multiple workers and the debugger
+are not. See [docs/PORTING.md](docs/PORTING.md) for the
 architecture, the Java→Rust mapping, parity rules and roadmap, and
 [docs/TEST_PORTING.md](docs/TEST_PORTING.md) for the state of the ported test suite.
 
@@ -21,9 +22,9 @@ cargo build --release
 
 Supported TLC options include `-config`, `-deadlock`, `-fp`, `-seed`, `-simulate`,
 `-depth`, `-dfid`, `-difftrace`, `-continue`, `-view`, `-terse`, `-checkpoint`,
-`-tool`, `-noTimestamps`, `-nowarning` and the SpecTE options (`-generateSpecTE`,
+`-tool`, `-noTimestamps`, `-nowarning`, `-coverage`, `-lncheck` and the SpecTE options (`-generateSpecTE`,
 `-noGenerateSpecTE`, `-teSpecOutDir`). `-workers` is accepted but only 1 worker is
-implemented; `-coverage`, `-dump`, `-dumpTrace`, `-recover` and a few others are
+implemented; `-dump`, `-dumpTrace`, `-recover` and a few others are
 accepted and ignored.
 
 ## Tests

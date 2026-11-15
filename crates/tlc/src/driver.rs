@@ -53,6 +53,8 @@ pub struct Options {
     pub metadir: Option<String>,
     /// `-generateSpecTE`, `-noGenerateSpecTE`, `-noGenerateSpecTEBin`, `-teSpecOutDir`.
     pub te: crate::spec_te::TeArgs,
+    /// `-coverage n`: coverage report interval in minutes (-1: disabled).
+    pub coverage: i64,
 }
 
 /// Simulation / DFID command-line parameters (see `TLC.handleParameters`).
@@ -110,6 +112,7 @@ impl Options {
             checkpoint: None,
             metadir: None,
             te: crate::spec_te::TeArgs::default(),
+            coverage: -1,
         }
     }
 }
@@ -288,8 +291,24 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                     })?);
             }
             "-metadir" => opts.metadir = Some(next(&mut i)?),
-            "-fpmem" | "-fpbits" | "-coverage" | "-maxSetSize" | "-userFile" | "-gzip"
-            | "-suppressMessages" | "-messagesAsErrors" => {
+            "-coverage" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| "Error: coverage report interval required.".to_string())?;
+                i += 1;
+                let n = v.parse::<i32>().map_err(|_| {
+                    format!(
+                        "Error: An integer for coverage report interval required. But encountered {}",
+                        v
+                    )
+                })?;
+                if n.checked_mul(60 * 1000).map_or(true, |x| x < 0) {
+                    return Err("Error: expect a nonnegative integer for -coverage option.".into());
+                }
+                opts.coverage = n as i64;
+            }
+            "-fpmem" | "-fpbits" | "-maxSetSize" | "-userFile" | "-gzip" | "-suppressMessages"
+            | "-messagesAsErrors" => {
                 next(&mut i)?;
             }
             "-recover" => {
@@ -1135,6 +1154,135 @@ fn action_record(spec: &Spec, name: Option<&str>, ir: &Ir) -> Value {
     ])
 }
 
+/// `RecordValue(Action, COVERAGE, coverage)` (TLCGetSet.action2Value &
+/// co.): the action record with its coverage counts.
+fn with_coverage(rec: Value, fields: Vec<(&str, u64)>) -> Value {
+    let Value::Record(r) = &rec else { return rec };
+    let mut fs: Vec<(crate::value::IStr, Value)> = r
+        .names
+        .iter()
+        .cloned()
+        .zip(r.values.iter().cloned())
+        .collect();
+    let cov = Value::record(
+        fields
+            .into_iter()
+            .map(|(n, v)| {
+                (
+                    crate::value::intern(n),
+                    Value::Int(v.min(i32::MAX as u64) as i32),
+                )
+            })
+            .collect(),
+    );
+    fs.push((crate::value::intern("coverage"), cov));
+    Value::record(fs)
+}
+
+/// Build TLC's cost model (`CostModelCreator.create`).
+fn create_cost_model(built: &Built, opts: &Options) {
+    let m = &built.model;
+    let spec = &m.spec;
+    // Source texts (left-hand sides of definitions, `$Pair` locations) and
+    // the variables' declarations.
+    let mut sources: Vec<Option<String>> = vec![None; spec.module_names.len()];
+    let mut display_names = spec.module_names.clone();
+    let mut var_decls: std::collections::HashMap<String, (tla_front::ast::Span, u32)> =
+        Default::default();
+    if let Ok(ms) = tla_front::load(&opts.spec, &opts.extra_paths) {
+        for (i, n) in spec.module_names.iter().enumerate() {
+            if let Some(md) = ms.get(n) {
+                sources[i] = std::fs::read_to_string(&*md.file).ok();
+                // Locations in an inner module name the enclosing module.
+                for (outer, om) in &ms.modules {
+                    if om
+                        .units
+                        .iter()
+                        .any(|u| matches!(u, tla_front::ast::Unit::Module(im) if im.name == *n))
+                    {
+                        display_names[i] = outer.clone();
+                    }
+                }
+                for u in &md.units {
+                    if let tla_front::ast::Unit::Variables(vs) = u {
+                        for (v, sp) in vs {
+                            var_decls.entry(v.clone()).or_insert((*sp, i as u32));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let inits = match &m.init.kind {
+        IrKind::And(items) if items.len() > 1 && items[0].span == m.init.span => items.clone(),
+        IrKind::Lit(Value::Bool(false)) if m.init.span == Default::default() => vec![],
+        _ => vec![m.init.clone()],
+    };
+    // (predicate, operator) of a named property: the definition's body.
+    let named = |name: &str, ir: &IrRef| -> (IrRef, Option<OpId>) {
+        if let Some(&id) = spec.root_ops.get(name) {
+            if let Some(b) = &spec.ops[id].body {
+                if std::sync::Arc::ptr_eq(b, ir) {
+                    return (ir.clone(), Some(id));
+                }
+            }
+        }
+        crate::coverage::unwrap_pred(spec, ir)
+    };
+    let firsts = |v: &[(String, IrRef, Env)]| v.iter().map(|x| named(&x.0, &x.1)).collect();
+    // An implied property from a module instantiated with substitutions is
+    // a SubstInNode, located at the INSTANCE.
+    let mut pred_locs = std::collections::HashMap::new();
+    for x in m.implied_inits.iter().chain(&m.implied_actions) {
+        let p = named(&x.0, &x.1).0;
+        let insts: std::collections::HashSet<(tla_front::ast::Span, u32)> = spec
+            .ops
+            .iter()
+            .filter(|o| o.module == p.module)
+            .filter_map(|o| o.inst_action.as_ref().map(|(_, s, md)| (*s, *md)))
+            .collect();
+        if insts.len() == 1 && p.module != 0 {
+            let (s, md) = insts.into_iter().next().unwrap();
+            pred_locs.insert(std::sync::Arc::as_ptr(&p) as *const u8 as usize, (s, md));
+        }
+    }
+    let unwrap = |v: &[IrRef]| {
+        v.iter()
+            .map(|x| crate::coverage::unwrap_pred(spec, x))
+            .collect()
+    };
+    crate::coverage::create(crate::coverage::Actions {
+        spec,
+        inits,
+        actions: m.actions.iter().map(|a| (a.ir.clone(), a.op)).collect(),
+        invariants: firsts(&m.invariants),
+        action_constraints: unwrap(&m.action_constraints),
+        constraints: unwrap(&m.constraints),
+        // Implied properties are actions without a declaration.
+        implied_inits: m
+            .implied_inits
+            .iter()
+            .map(|x| (named(&x.0, &x.1).0, None))
+            .collect(),
+        implied_actions: m
+            .implied_actions
+            .iter()
+            .map(|x| (named(&x.0, &x.1).0, None))
+            .collect(),
+        vars: spec
+            .vars
+            .iter()
+            .map(|v| {
+                let (sp, md) = var_decls.get(v.as_str()).copied().unwrap_or_default();
+                (v.to_string(), sp, md)
+            })
+            .collect(),
+        sources,
+        display_names,
+        pred_locs,
+    });
+}
+
 /// The `TLCGet("spec")` record (TLCGetSet.TLCGetStringValue).
 fn spec_info_value(built: &Built) -> Value {
     let m = &built.model;
@@ -1148,10 +1296,26 @@ fn spec_info_value(built: &Built) -> Value {
             _ => ir.clone(),
         }
     };
-    let named = |v: &[(String, IrRef, Env)]| {
+    use crate::coverage as cov;
+    let covm = |f: &dyn Fn(&cov::Model) -> Vec<u32>| -> Vec<u32> {
+        if cov::on() {
+            cov::with_model(|m| f(m)).unwrap_or_default()
+        } else {
+            vec![]
+        }
+    };
+    // TLCGetSet.property2Value: [count |-> getChild().getPrimary()].
+    let prop = |rec: Value, roots: &[u32], i: usize| -> Value {
+        match roots.get(i) {
+            Some(r) => with_coverage(rec, vec![("count", cov::counts(cov::first_child(*r)).0)]),
+            None => rec,
+        }
+    };
+    let named = |v: &[(String, IrRef, Env)], roots: Vec<u32>| {
         set(v
             .iter()
-            .map(|(n, ir, _)| action_record(spec, Some(n), &body(ir)))
+            .enumerate()
+            .map(|(i, (n, ir, _))| prop(action_record(spec, Some(n), &body(ir)), &roots, i))
             .collect())
     };
     let temporal = |v: &[TemporalPred], named: bool| {
@@ -1170,11 +1334,22 @@ fn spec_info_value(built: &Built) -> Value {
             k("inits"),
             set(inits
                 .iter()
-                .map(|ir| match &ir.kind {
-                    IrKind::Call(id, a) if a.is_empty() => {
-                        action_record(spec, Some(&spec.ops[*id].name), &body(ir))
+                .enumerate()
+                .map(|(i, ir)| {
+                    let rec = match &ir.kind {
+                        IrKind::Call(id, a) if a.is_empty() => {
+                            action_record(spec, Some(&spec.ops[*id].name), &body(ir))
+                        }
+                        _ => action_record(spec, None, ir),
+                    };
+                    // TLCGetSet.init2Value
+                    match covm(&|m| m.inits.clone()).get(i) {
+                        Some(r) => {
+                            let (p, s) = cov::counts(*r);
+                            with_coverage(rec, vec![("generated", p + s), ("distinct", p)])
+                        }
+                        None => rec,
                     }
-                    _ => action_record(spec, None, ir),
                 })
                 .collect()),
         ),
@@ -1183,12 +1358,29 @@ fn spec_info_value(built: &Built) -> Value {
             set(m
                 .actions
                 .iter()
-                .map(|a| action_record(spec, a.name.as_deref(), &a.ir))
+                .enumerate()
+                .map(|(i, a)| {
+                    let rec = action_record(spec, a.name.as_deref(), &a.ir);
+                    // TLCGetSet.action2Value
+                    match covm(&|m| m.actions.clone()).get(i) {
+                        Some(r) => {
+                            let (p, s) = cov::counts(*r);
+                            with_coverage(rec, vec![("generated", p), ("distinct", s)])
+                        }
+                        None => rec,
+                    }
+                })
                 .collect()),
         ),
         (k("temporals"), temporal(&built.temporals, false)),
-        (k("invariants"), named(&m.invariants)),
-        (k("impliedinits"), named(&m.implied_inits)),
+        (
+            k("invariants"),
+            named(&m.invariants, covm(&|m| m.invariants.clone())),
+        ),
+        (
+            k("impliedinits"),
+            named(&m.implied_inits, covm(&|m| m.implied_inits.clone())),
+        ),
         (
             k("impliedtemporals"),
             temporal(&built.implied_temporals, true),
@@ -1198,7 +1390,15 @@ fn spec_info_value(built: &Built) -> Value {
             set(spec
                 .vars
                 .iter()
-                .map(|v| Value::record(vec![(k("name"), Value::str(v.as_str()))]))
+                .enumerate()
+                .map(|(i, v)| {
+                    let rec = Value::record(vec![(k("name"), Value::str(v.as_str()))]);
+                    // TLCGetSet.variable2Value
+                    match cov::var_distinct(i).filter(|_| cov::on()) {
+                        Some(d) => with_coverage(rec, vec![("distinct", d.max(0) as u64)]),
+                        None => rec,
+                    }
+                })
                 .collect()),
         ),
         (
@@ -1217,7 +1417,10 @@ fn spec_info_value(built: &Built) -> Value {
                 .map(|c| action_record(spec, None, &body(c)))
                 .collect()),
         ),
-        (k("impliedactions"), named(&m.implied_actions)),
+        (
+            k("impliedactions"),
+            named(&m.implied_actions, covm(&|m| m.implied_actions.clone())),
+        ),
     ])
 }
 
@@ -1380,6 +1583,9 @@ fn run_tlc(opts: &Options) -> i32 {
     crate::eval::runtime()
         .level
         .store(0, std::sync::atomic::Ordering::Relaxed);
+    crate::coverage::reset();
+    crate::coverage::set_interval(opts.coverage);
+    crate::eval::reset_tlceval_cache();
     crate::checker::set_diff_trace(opts.diff_trace);
     let seed = opts.seed.unwrap_or_else(|| {
         let t = std::time::SystemTime::now()
@@ -1509,6 +1715,9 @@ fn run_tlc(opts: &Options) -> i32 {
         }
     };
     crate::spec_te::set_spec(&built.model.spec, &built.cfg);
+    if crate::coverage::on() {
+        create_cost_model(&built, opts);
+    }
     if let Err((code, params)) = setup_features(&built, opts) {
         mp::print_error(code, &params);
         finish(start);

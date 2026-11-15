@@ -14,11 +14,11 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 138 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 130 |
 | Unit tests ported by hand | 22 | 232 | 232 | 10 |
 | Ported in `crates/tla-front/tests` (data-driven) | 20 | 29 | see below | see below |
 | Not yet ported | 142 | 914 | 0 | - |
-| **All** | 890 | 1883 | 940 | 148 |
+| **All** | 890 | 1883 | 940 | 140 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -27,7 +27,6 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | Tests | Reason (first) |
 |---:|---|
 | 19 | ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking. |
-| 16 | coverage not implemented |
 | 13 | port: requires the TLC debugger (DAP), not ported |
 | 7 | port: local of type Map<UniqueString,IValue> |
 | 5 | port: uses the Java Tool API on the generated TE spec |
@@ -39,6 +38,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 3 | ignored in Java: FP64 only uses the low byte of each char |
 | 2 | ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC also writes the TE spec assertNoTE |
 | 2 | port: unknown identifier `Values` |
+| 2 | port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported |
 | 2 | ignored in Java: https://github.com/tlaplus/tlaplus/pull/588#issuecomment-821745313 |
 | 2 | port: anonymous class |
 | 2 | port: overrides setUp() in TLCServerTestCase |
@@ -321,8 +321,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github525Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github597Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github597Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.Github648Test` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github648wNTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.Github648Test` | `ported_tool.rs` | 1 | ignored: port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported |
+| `tlc2.tool.Github648wNTest` | `ported_tool.rs` | 1 | ignored: port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported |
 | `tlc2.tool.Github652Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github680aTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github680bTest` | `ported_tool.rs` | 1 | ported |
@@ -471,25 +471,25 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.checkpoint.CheckpointOnViolationTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.checkpoint.CheckpointOnViolationTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.checkpoint.CheckpointWhenTimeBoundTest` | `ported_misc.rs` | 1 | ignored: port: overrides setUp() in CheckpointWhenTimeBoundTest |
-| `tlc2.tool.coverage.ACoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.BCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.CCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.CoverageStatisticsTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.DCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.ECoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.FCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.GCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
+| `tlc2.tool.coverage.ACoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.BCoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.CCoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.CoverageStatisticsTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.DCoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.ECoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.FCoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.GCoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.coverage.Github314CoverageTest` | `ported_coverage.rs` | 1 | ported |
-| `tlc2.tool.coverage.Github377CoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.Github649CoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.HCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.ICoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.ImpliedCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.JCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
+| `tlc2.tool.coverage.Github377CoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.Github649CoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.HCoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.ICoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.ImpliedCoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.JCoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.coverage.KCoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.coverage.LCoverageTest` | `ported_coverage.rs` | 1 | ported |
-| `tlc2.tool.coverage.MCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
-| `tlc2.tool.coverage.OCoverageTest` | `ported_coverage.rs` | 1 | ignored: coverage not implemented |
+| `tlc2.tool.coverage.MCoverageTest` | `ported_coverage.rs` | 1 | ported |
+| `tlc2.tool.coverage.OCoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.distributed.DistributedDoInitFunctorEvalExceptionTest` | `ported_misc.rs` | 1 | ignored: port: overrides setUp() in TLCServerTestCase |
 | `tlc2.tool.distributed.DistributedDoInitFunctorInvariantContinueTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.distributed.DistributedDoInitFunctorInvariantTest` | `ported_misc.rs` | 1 | ported |
@@ -668,7 +668,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.suite.ETest3` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.ETest4` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.ETest5` | `ported_suite.rs` | 1 | ported |
-| `tlc2.tool.suite.ETest6` | `ported_suite.rs` | 1 | ported |
+| `tlc2.tool.suite.ETest6` | `ported_suite.rs` | 1 | ignored: port: coverage: TLC also counts the evaluations of the CallStackTool replay after an error |
 | `tlc2.tool.suite.ETest7` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.ETest8` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.ETest9` | `ported_suite.rs` | 1 | ported |
@@ -680,7 +680,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.suite.Test14` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test15` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test16` | `ported_suite.rs` | 1 | ported |
-| `tlc2.tool.suite.Test17` | `ported_suite.rs` | 1 | ported |
+| `tlc2.tool.suite.Test17` | `ported_suite.rs` | 1 | ignored: port: coverage: counts of LET / CASE / function constructs differ from TLC |
 | `tlc2.tool.suite.Test18` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test19` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test2` | `ported_suite.rs` | 1 | ported |
@@ -700,7 +700,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.suite.Test213` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test214` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test215` | `ported_suite.rs` | 1 | ported |
-| `tlc2.tool.suite.Test216` | `ported_suite.rs` | 1 | ported |
+| `tlc2.tool.suite.Test216` | `ported_suite.rs` | 1 | ignored: port: coverage: actions/properties of INSTANCEs with substitutions in invariants differ from TLC |
 | `tlc2.tool.suite.Test217` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test219` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test22` | `ported_suite.rs` | 1 | ported |
@@ -737,11 +737,11 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.suite.Test5` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test50` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test51` | `ported_suite.rs` | 1 | ported |
-| `tlc2.tool.suite.Test52` | `ported_suite.rs` | 1 | ported |
+| `tlc2.tool.suite.Test52` | `ported_suite.rs` | 1 | ignored: port: coverage: costs of lazy set values normalized in states (SetCupValue) not ported |
 | `tlc2.tool.suite.Test53` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test54` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test55` | `ported_suite.rs` | 1 | ported |
-| `tlc2.tool.suite.Test56` | `ported_suite.rs` | 1 | ported |
+| `tlc2.tool.suite.Test56` | `ported_suite.rs` | 1 | ignored: port: coverage: ENABLED of an INSTANCE'd operator in an implied action is not counted |
 | `tlc2.tool.suite.Test57` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test58` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test59` | `ported_suite.rs` | 1 | ported |
@@ -749,7 +749,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.suite.Test60` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test61` | `ported_suite.rs` | 1 | ignored: ignored in Java: known bug, it Handles JSpec but not ISpec |
 | `tlc2.tool.suite.Test62` | `ported_suite.rs` | 1 | ported |
-| `tlc2.tool.suite.Test63` | `ported_suite.rs` | 1 | ported |
+| `tlc2.tool.suite.Test63` | `ported_suite.rs` | 1 | ignored: port: coverage: counts of INSTANCE'd operators with parameters differ from TLC |
 | `tlc2.tool.suite.Test63a` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test64` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test64a` | `ported_suite.rs` | 1 | ported |

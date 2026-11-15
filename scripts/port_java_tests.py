@@ -1674,15 +1674,11 @@ def tr_simple(ctx, toks, em, ind, java):
             em.emit(ind, "t.assert_stuttering(%s);" % to_i64(c, t))
             return
         if name == "assertZeroUncovered" and not args:
-            if ctx.coverage_purpose:
-                ctx.reasons.append("COVERAGE")
-            em.emit(ind, "t.assert_zero_uncovered(); // TODO(coverage)")
+            em.emit(ind, "t.assert_zero_uncovered();")
             return
         if name in ("assertUncovered", "assertCoverage") and len(args) == 1:
             c, t = tr(ctx, args[0])
-            if ctx.coverage_purpose:
-                ctx.reasons.append("COVERAGE")
-            em.emit(ind, "t.%s(%s); // TODO(coverage)" % (snake(name), sref(c, t)))
+            em.emit(ind, "t.%s(%s);" % (snake(name), sref(c, t)))
             return
         if name == "assertNodeAndPtrSizes" and len(args) == 2:
             a = [to_i64(*tr(ctx, x)) for x in args]
@@ -2081,7 +2077,7 @@ def mctc_setup(args):
 # ---------------------------------------------------------------------------
 
 HARMLESS_OVERRIDES = {"runWithDebugger", "doDump", "doDumpTrace", "getTESpecOutDir",
-                      "doCoverage", "getLivenessThreshold", "doCheckpoint", "getMetaDir"}
+                      "getLivenessThreshold", "doCheckpoint", "getMetaDir"}
 
 # intermediate bases whose setUp/beforeSetUp is understood by this converter
 HANDLED_BASE_SETUP = {"SuiteTestCase", "SuiteETestCase", "DiffTraceTestCase", "Github1445TestCase"}
@@ -2102,6 +2098,19 @@ JAVA_BUILD_EXCLUDED = {
 }
 
 # base class -> reason all descendants get ignored
+
+# Tests whose coverage assertions depend on parts of TLC's cost model that are
+# not ported yet (reported counts/costs differ from Java TLC).
+COVERAGE_GAPS = {
+    "Github648Test": "coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported",
+    "Github648wNTest": "coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported",
+    "ETest6": "coverage: TLC also counts the evaluations of the CallStackTool replay after an error",
+    "Test17": "coverage: counts of LET / CASE / function constructs differ from TLC",
+    "Test216": "coverage: actions/properties of INSTANCEs with substitutions in invariants differ from TLC",
+    "Test52": "coverage: costs of lazy set values normalized in states (SetCupValue) not ported",
+    "Test56": "coverage: ENABLED of an INSTANCE'd operator in an implied action is not counted",
+    "Test63": "coverage: counts of INSTANCE'd operators with parameters differ from TLC",
+}
 
 IGNORED_BASES = {
     "TLCDebuggerTestCase": "requires the TLC debugger (DAP), not ported",
@@ -2187,6 +2196,8 @@ def convert_class(classes, cls):
                 java_ignored = ann_text(arg) or "no reason given"
     if java_ignored is None and cls.name in JAVA_BUILD_EXCLUDED:
         java_ignored = JAVA_BUILD_EXCLUDED[cls.name]
+    if cls.name in COVERAGE_GAPS:
+        class_reasons.append(COVERAGE_GAPS[cls.name])
     if "SuiteTestCase" in names or "SuiteETestCase" in names:
         if setup is not None:
             setup.spec = ("str", cls.name.lower())
@@ -2252,6 +2263,17 @@ def class_builder(chain, notes, class_reasons):
                     builder.append(("noGenerateSpec", ""))
                 else:
                     class_reasons.append("overrides noGenerateSpec() in %s" % c.name)
+                continue
+            if m.name == "doCoverage":
+                # ModelCheckerTestCase.doCoverage() (default true: -coverage 1)
+                if any(x[0] == "doCoverage" for x in builder):
+                    continue
+                if re.match(r"^return false\s*;$", body.strip()):
+                    builder.append(("doCoverage", ".coverage(false)"))
+                elif re.match(r"^return true\s*;$", body.strip()):
+                    builder.append(("doCoverage", ""))
+                else:
+                    class_reasons.append("overrides doCoverage() in %s" % c.name)
                 continue
             if m.name in HARMLESS_OVERRIDES:
                 continue

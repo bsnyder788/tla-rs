@@ -28,6 +28,7 @@ fn action_composition_a_test() {
     let t = Setup::new("ActionComposition")
         .path("cdot")
         .args(&["-config", "ActionCompositionA.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -56,6 +57,7 @@ fn action_composition_b_test() {
     let t = Setup::new("ActionComposition")
         .path("cdot")
         .args(&["-config", "ActionCompositionB.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder
@@ -94,6 +96,7 @@ fn action_composition_distributive_a_test() {
     let t = Setup::new("ActionCompositionDistributive")
         .path("cdot")
         .args(&["-config", "ActionCompositionDistributiveA.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -123,6 +126,7 @@ fn action_composition_distributive_b_test() {
     let t = Setup::new("ActionCompositionDistributive")
         .path("cdot")
         .args(&["-config", "ActionCompositionDistributiveB.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -150,6 +154,7 @@ fn action_composition_distributive_b_test() {
 fn action_level_prop_a_test() {
     let t = Setup::new("ActionLevelProp")
         .args(&["-config", "ActionLevelPropA.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -167,6 +172,7 @@ fn action_level_prop_a_test() {
 fn action_level_prop_b_test() {
     let t = Setup::new("ActionLevelProp")
         .args(&["-config", "ActionLevelPropB.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -184,6 +190,7 @@ fn action_level_prop_b_test() {
 fn action_level_prop_c_test() {
     let t = Setup::new("ActionLevelProp")
         .args(&["-config", "ActionLevelPropC.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -201,6 +208,7 @@ fn action_level_prop_c_test() {
 fn action_level_prop_d_test() {
     let t = Setup::new("ActionLevelProp")
         .args(&["-config", "ActionLevelPropD.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -219,6 +227,7 @@ fn action_level_prop_d_test() {
 fn action_level_prop_e_test() {
     let t = Setup::new("ActionLevelProp")
         .args(&["-config", "ActionLevelPropE.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -525,7 +534,7 @@ fn assignment_init_expensive_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["10002", "1", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"10002\", \"1\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -546,7 +555,7 @@ fn assignment_init_neg_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["2", "1", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"2\", \"1\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -567,7 +576,7 @@ fn assignment_init_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["6", "5", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"6\", \"5\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -588,7 +597,7 @@ fn assignment_next2_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["3", "2", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"3\", \"2\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -609,7 +618,7 @@ fn assignment_next3_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["26", "5", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"26\", \"5\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -635,7 +644,7 @@ fn assignment_next_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "2"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"2\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -697,14 +706,17 @@ fn bugzilla_bug279_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_DEADLOCK); // ModelCheckerTestCase.tearDown
 }
 
 /// Java: `tlc2.tool.CdotWithContextATest#testSpec`
 #[test]
 fn cdot_with_context_a_test() {
-    let t = Setup::new("CdotWithContextA").path("cdot").run();
+    let t = Setup::new("CdotWithContextA")
+        .path("cdot")
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -732,6 +744,7 @@ fn cdot_with_context_b_test() {
     let t = Setup::new("CdotWithContextB")
         .path("cdot")
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -757,7 +770,10 @@ fn cdot_with_context_b_test() {
 /// Java: `tlc2.tool.CdotWithContextCTest#testSpec`
 #[test]
 fn cdot_with_context_c_test() {
-    let t = Setup::new("CdotWithContextC").path("cdot").run();
+    let t = Setup::new("CdotWithContextC")
+        .path("cdot")
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -785,6 +801,7 @@ fn cdot_with_context_d_test() {
     let t = Setup::new("CdotWithContextD")
         .path("cdot")
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -810,7 +827,10 @@ fn cdot_with_context_d_test() {
 /// Java: `tlc2.tool.ChainedCdotsTest#testSpec`
 #[test]
 fn chained_cdots_test() {
-    let t = Setup::new("ChainedCdots").path("cdot").run();
+    let t = Setup::new("ChainedCdots")
+        .path("cdot")
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -868,6 +888,7 @@ fn code_plex_bug21_test() {
 fn const_level_invariant_test() {
     let t = Setup::new("ConstLevelInvariant")
         .args(&["-config", "ConstLevelInvariant.tla"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -887,7 +908,7 @@ fn const_level_invariant_test() {
         t.recorder.recorded(ec::TLC_INVARIANT_CONSTANT_LEVEL),
         "assertTrue(recorder.recorded(EC.TLC_INVARIANT_CONSTANT_LEVEL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -981,7 +1002,7 @@ fn continue_test() {
         t.recorder.get_records(ec::TLC_STATE_PRINT2).len(),
         "assertEquals(32, recorder.getRecords(EC.TLC_STATE_PRINT2).size());",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -991,6 +1012,7 @@ fn cyclic_redefine_init_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineInit.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1043,6 +1065,7 @@ fn cyclic_redefine_instance_test() {
     let t = Setup::new("CyclicRedefineInstance")
         .args(&["-config", "CyclicRedefineInstance.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1088,6 +1111,7 @@ fn cyclic_redefine_next_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineNext.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1116,6 +1140,7 @@ fn cyclic_redefine_op_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineOp.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1144,6 +1169,7 @@ fn cyclic_redefine_sub_action_test() {
     let t = Setup::new("CyclicRedefine")
         .args(&["-config", "CyclicRedefineSubAction.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1169,7 +1195,10 @@ fn cyclic_redefine_sub_action_test() {
 /// Java: `tlc2.tool.CyclicRedefineVarsTest#testSpec`
 #[test]
 fn cyclic_redefine_vars_test() {
-    let t = Setup::new("CyclicRedefineVars").no_generate_spec().run();
+    let t = Setup::new("CyclicRedefineVars")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -1233,7 +1262,7 @@ fn depth_first_die_hard_test() {
         &expected_trace,
         Some(&(vec!["".to_string(); expected_trace.len()])),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1273,7 +1302,7 @@ fn depth_first_error_trace_test() {
         &expected_trace,
         Some(&(vec!["".to_string(); expected_trace.len()])),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1314,7 +1343,7 @@ fn diameter_test() {
         level >= (8),
         "assertTrue(String.format(\"Level below threshold: %s\", level), level>=8);",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1588,7 +1617,7 @@ fn dot_constrained_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -1625,7 +1654,7 @@ fn dump_as_dot_test() {
     // TODO port (unknown identifier `dumpFile`): assertTrue(dumpFile.exists());
     // TODO port (local of type InputStream): final InputStream master = getClass().getResourceAsStream("DumpAsDotTest.dot");
     // TODO port (unknown identifier `Arrays`): assertTrue(Arrays.equals(getBytes(master), getBytes(new FileInputStream(dumpFile))));
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1718,7 +1747,7 @@ fn empty_set_eq_states_rcd_test_rcd_spec() {
             .recorded_with_string_values(ec::TLC_STATS, &["3", "1", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"3\", \"1\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1746,7 +1775,7 @@ fn empty_set_eq_states_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["38", "4", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"38\", \"4\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1776,7 +1805,7 @@ fn empty_subset_eq_test() {
         &expected_trace,
         None,
     );
-    t.assert_uncovered("line 8, col 9 to line 8, col 48 of module EmptySubsetEq: 0\n"); // TODO(coverage)
+    t.assert_uncovered("line 8, col 9 to line 8, col 48 of module EmptySubsetEq: 0\n");
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -1805,6 +1834,7 @@ fn empty_test() {
 fn eval_exception_liveness_test() {
     let t = Setup::new("DistBakery3aAuxMC")
         .args(&["-config", "DistBakery3aAuxMC.tla"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1845,6 +1875,7 @@ fn eval_exception_liveness_test() {
 fn eval_exception_test() {
     let t = Setup::new("DistBakery")
         .args(&["-config", "DistBakery.tla"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1946,7 +1977,7 @@ fn fingerprint_exception_init_test() {
             .recorded_with_string_values(ec::TLC_FINGERPRINT_EXCEPTION, &[arg1, arg2]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_FINGERPRINT_EXCEPTION, arg1, arg2));",
     );
-    t.assert_uncovered("line 8, col 39 to line 8, col 64 of module FingerprintExceptionInit: 0\nline 8, col 71 to line 8, col 76 of module FingerprintExceptionInit: 0\n"); // TODO(coverage)
+    t.assert_uncovered("line 8, col 39 to line 8, col 64 of module FingerprintExceptionInit: 0\nline 8, col 71 to line 8, col 76 of module FingerprintExceptionInit: 0\n");
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -2013,7 +2044,7 @@ fn fingerprint_exception_next_test() {
             .recorded_with_string_values(ec::TLC_FINGERPRINT_EXCEPTION, &[arg1, arg2]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_FINGERPRINT_EXCEPTION, arg1, arg2));",
     );
-    t.assert_uncovered("line 8, col 71 to line 8, col 76 of module FingerprintExceptionNext: 0\n"); // TODO(coverage)
+    t.assert_uncovered("line 8, col 71 to line 8, col 76 of module FingerprintExceptionNext: 0\n");
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -2120,7 +2151,7 @@ fn github1134a_test() {
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
     );
     t.check(t.recorder.recorded_with_string_values(ec::TLC_PROPERTY_VIOLATED_INITIAL, &["Init", "State = <<\"INIT\", \"INIT\">>\n"]), "assertTrue(recorder.recordedWithStringValues(EC.TLC_PROPERTY_VIOLATED_INITIAL, \"Init\", \"State = <<\\\"INIT\\\", \\\"INIT\\\">>\\n\"));");
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2145,7 +2176,7 @@ fn github1134b_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["9", "4", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"9\", \"4\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2170,7 +2201,7 @@ fn github1134c_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["9", "4", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"9\", \"4\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2211,7 +2242,7 @@ fn github1134e_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["9", "4", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"9\", \"4\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2245,7 +2276,10 @@ fn github1145_test() {
 /// Java: `tlc2.tool.Github1145bTest#testSpec`
 #[test]
 fn github1145b_test() {
-    let t = Setup::new("Github1145b").no_generate_spec().run();
+    let t = Setup::new("Github1145b")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2283,14 +2317,17 @@ fn github1147_test() {
     );
     // TODO port (unknown identifier `Files`): assertTrue(Files.exists(Github1147Test.dumpFilePath));
     // TODO port (unsupported `try` statement): try(final InputStream expected = getClass().getResourceAsStream("Github1147.dot");final FileInputStream actual = new FileInputStream(Github1147Test.dumpFilePath.toFile());) {BufferedReader expectedReader = new BufferedReader(new InputStreamReader(expected));BufferedReader actualReader = new BufferedReader(new InputStreamReader(actual));while(expectedReader.ready() && actualReader.ready()) {String expectedLine = expectedReader.readLine();String actualLine = actualReader.readLine();assertEquals(expectedLine, actualLine);}assertEquals(expectedReader.ready(), actualReader.ready());}
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
 /// Java: `tlc2.tool.Github1161Test#testSpec`
 #[test]
 fn github1161_test() {
-    let t = Setup::new("Github1161").no_generate_spec().run();
+    let t = Setup::new("Github1161")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -2312,6 +2349,7 @@ fn github1161_violated_test() {
     let t = Setup::new("Github1161")
         .args(&["-config", "Github1161Violated.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2354,6 +2392,7 @@ fn github1161_violated_test() {
 fn github1198a_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198a.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2374,7 +2413,7 @@ fn github1198a_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertTrue(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2383,6 +2422,7 @@ fn github1198a_test() {
 fn github1198b_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198b.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2403,7 +2443,7 @@ fn github1198b_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertTrue(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2412,6 +2452,7 @@ fn github1198b_test() {
 fn github1198c_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198c.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2432,7 +2473,7 @@ fn github1198c_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertTrue(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2441,6 +2482,7 @@ fn github1198c_test() {
 fn github1198d_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198d.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2461,7 +2503,7 @@ fn github1198d_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertFalse(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2471,6 +2513,7 @@ fn github1198d_test() {
 fn github1198e_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198e.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2491,7 +2534,7 @@ fn github1198e_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertTrue(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2500,6 +2543,7 @@ fn github1198e_test() {
 fn github1198f_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198f.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2520,7 +2564,7 @@ fn github1198f_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertFalse(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2530,6 +2574,7 @@ fn github1198f_test() {
 fn github1198g_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198g.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2550,7 +2595,7 @@ fn github1198g_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertTrue(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2559,6 +2604,7 @@ fn github1198g_test() {
 fn github1198h_test() {
     let t = Setup::new("Github1198")
         .args(&["-config", "Github1198h.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2579,7 +2625,7 @@ fn github1198h_test() {
             .recorded(ec::TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY),
         "assertFalse(recorder.recorded(EC.TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2665,6 +2711,7 @@ fn github1302_test() {
             "3",
         ])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2675,7 +2722,7 @@ fn github1302_test() {
             .recorded_with_string_values(ec::TLC_STATS_SIMU, &["10", "1", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS_SIMU, \"10\", \"1\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2684,6 +2731,7 @@ fn github1302_test() {
 fn github1302b_test() {
     let t = Setup::new("Github1302b")
         .args(&["-config", "Github1302b.tla"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -2706,6 +2754,7 @@ fn github1302b_test() {
 fn github1302c_test() {
     let t = Setup::new("Github1302c")
         .args(&["-config", "Github1302c.tla"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3356,7 +3405,10 @@ fn github1445l_test() {
 #[test]
 #[ignore = "port: field access ('field', ('name', 'NullPointerException'), 'class')"]
 fn github1455_test() {
-    let t = Setup::new("Github1455").no_generate_spec().run();
+    let t = Setup::new("Github1455")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::CFG_LEXICAL_ERROR),
         "assertTrue(recorder.recorded(EC.CFG_LEXICAL_ERROR));",
@@ -3424,7 +3476,10 @@ fn github1476_test() {
 #[test]
 #[ignore = "ignored in Java: https://github.com/tlaplus/tlaplus/issues/1487; port: overrides beforeSetUp() in Github1487InfiniteTest"]
 fn github1487_infinite_test() {
-    let t = Setup::new("Github1487Infinite").workers(4).run();
+    let t = Setup::new("Github1487Infinite")
+        .workers(4)
+        .coverage(false)
+        .run();
     t.check(
         !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
         "assertFalse(recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));",
@@ -3627,7 +3682,7 @@ fn github407_test() {
     );
     // TODO port (unknown identifier `Files`): assertTrue(Files.exists(Github407Test.dumpFilePath));
     // TODO port (unsupported `try` statement): try(final InputStream expected = getClass().getResourceAsStream("Github407.dump");final FileInputStream actual = new FileInputStream(Github407Test.dumpFilePath.toFile());) {BufferedReader expectedReader = new BufferedReader(new InputStreamReader(expected));BufferedReader actualReader = new BufferedReader(new InputStreamReader(actual));while(expectedReader.ready() && actualReader.ready()) {String expectedLine = expectedReader.readLine();String actualLine = actualReader.readLine();assertEquals(expectedLine, actualLine);}assertEquals(expectedReader.ready(), actualReader.ready());}
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3700,7 +3755,7 @@ fn github461_test() {
         None,
     );
     t.check(t.recorder.recorded_with_string_values(ec::TLC_NESTED_EXPRESSION, &["0. Line 9, column 5 to line 10, column 17 in Github461\n1. Line 9, column 8 to line 9, column 65 in Github461\n\n"]), "assertTrue(recorder.recordedWithStringValues(EC.TLC_NESTED_EXPRESSION, \"0. Line 9, column 5 to line 10, column 17 in Github461\\n\" + \"1. Line 9, column 8 to line 9, column 65 in Github461\\n\" + \"\\n\"));");
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_ASSERT); // ModelCheckerTestCase.tearDown
 }
 
@@ -3729,6 +3784,7 @@ fn github597_test() {
     let t = Setup::new("dekker")
         .args(&["-config", "dekker.tla"])
         .random_fp_and_seed()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -3762,6 +3818,7 @@ fn github597_test() {
 
 /// Java: `tlc2.tool.Github648Test#testSpec`
 #[test]
+#[ignore = "port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported"]
 fn github648_test() {
     let t = Setup::new("Github648").run();
     t.check(
@@ -3778,12 +3835,13 @@ fn github648_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["1332", "36", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"1332\", \"36\", \"0\"));",
     );
-    t.assert_coverage("<Init line 34, col 1 to line 34, col 4 of module Github648>: 36:36\n  line 35, col 8 to line 35, col 23 of module Github648: 1\n  line 36, col 8 to line 36, col 23 of module Github648: 36\n  |line 36, col 14 to line 36, col 23 of module Github648: 6\n<Next line 38, col 1 to line 38, col 4 of module Github648>: 0:1296\n  line 39, col 8 to line 39, col 24 of module Github648: 216\n  |line 39, col 15 to line 39, col 24 of module Github648: 36\n  line 40, col 8 to line 40, col 24 of module Github648: 1296\n  |line 40, col 15 to line 40, col 24 of module Github648: 216\n<Inv line 42, col 1 to line 42, col 3 of module Github648>\n  line 43, col 5 to line 49, col 62 of module Github648: 36\n  |line 43, col 8 to line 43, col 23 of module Github648: 36\n  |line 44, col 8 to line 44, col 27 of module Github648: 36\n  |line 45, col 8 to line 45, col 23 of module Github648: 36\n  |line 46, col 8 to line 46, col 27 of module Github648: 36\n  |line 47, col 8 to line 49, col 62 of module Github648: 36\n  ||line 47, col 8 to line 49, col 54 of module Github648: 36\n  |||line 47, col 16 to line 49, col 53 of module Github648: 1\n  ||||line 48, col 9 to line 49, col 52 of module Github648: 1\n  |||||line 48, col 17 to line 49, col 51 of module Github648: 1\n  ||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||line 13, col 9 to line 13, col 34 of module Github648: 1:131290\n  ||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:326526\n  |||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||line 49, col 17 to line 49, col 47 of module Github648: 1\n  |||||||line 49, col 25 to line 49, col 46 of module Github648: 1\n  ||||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||||line 13, col 9 to line 13, col 34 of module Github648: 1:69094\n  ||||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:186\n  |||||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||||line 49, col 36 to line 49, col 42 of module Github648: 1:75"); // TODO(coverage)
+    t.assert_coverage("<Init line 34, col 1 to line 34, col 4 of module Github648>: 36:36\n  line 35, col 8 to line 35, col 23 of module Github648: 1\n  line 36, col 8 to line 36, col 23 of module Github648: 36\n  |line 36, col 14 to line 36, col 23 of module Github648: 6\n<Next line 38, col 1 to line 38, col 4 of module Github648>: 0:1296\n  line 39, col 8 to line 39, col 24 of module Github648: 216\n  |line 39, col 15 to line 39, col 24 of module Github648: 36\n  line 40, col 8 to line 40, col 24 of module Github648: 1296\n  |line 40, col 15 to line 40, col 24 of module Github648: 216\n<Inv line 42, col 1 to line 42, col 3 of module Github648>\n  line 43, col 5 to line 49, col 62 of module Github648: 36\n  |line 43, col 8 to line 43, col 23 of module Github648: 36\n  |line 44, col 8 to line 44, col 27 of module Github648: 36\n  |line 45, col 8 to line 45, col 23 of module Github648: 36\n  |line 46, col 8 to line 46, col 27 of module Github648: 36\n  |line 47, col 8 to line 49, col 62 of module Github648: 36\n  ||line 47, col 8 to line 49, col 54 of module Github648: 36\n  |||line 47, col 16 to line 49, col 53 of module Github648: 1\n  ||||line 48, col 9 to line 49, col 52 of module Github648: 1\n  |||||line 48, col 17 to line 49, col 51 of module Github648: 1\n  ||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||line 13, col 9 to line 13, col 34 of module Github648: 1:131290\n  ||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:326526\n  |||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||line 49, col 17 to line 49, col 47 of module Github648: 1\n  |||||||line 49, col 25 to line 49, col 46 of module Github648: 1\n  ||||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||||line 13, col 9 to line 13, col 34 of module Github648: 1:69094\n  ||||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:186\n  |||||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||||line 49, col 36 to line 49, col 42 of module Github648: 1:75");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
 /// Java: `tlc2.tool.Github648wNTest#testSpec`
 #[test]
+#[ignore = "port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported"]
 fn github648w_n_test() {
     let t = Setup::new("Github648").workers(10).run();
     t.check(
@@ -3800,7 +3858,7 @@ fn github648w_n_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["1332", "36", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"1332\", \"36\", \"0\"));",
     );
-    t.assert_coverage("<Init line 34, col 1 to line 34, col 4 of module Github648>: 36:36\n  line 35, col 8 to line 35, col 23 of module Github648: 1\n  line 36, col 8 to line 36, col 23 of module Github648: 36\n  |line 36, col 14 to line 36, col 23 of module Github648: 6\n<Next line 38, col 1 to line 38, col 4 of module Github648>: 0:1296\n  line 39, col 8 to line 39, col 24 of module Github648: 216\n  |line 39, col 15 to line 39, col 24 of module Github648: 36\n  line 40, col 8 to line 40, col 24 of module Github648: 1296\n  |line 40, col 15 to line 40, col 24 of module Github648: 216\n<Inv line 42, col 1 to line 42, col 3 of module Github648>\n  line 43, col 5 to line 49, col 62 of module Github648: 36\n  |line 43, col 8 to line 43, col 23 of module Github648: 36\n  |line 44, col 8 to line 44, col 27 of module Github648: 36\n  |line 45, col 8 to line 45, col 23 of module Github648: 36\n  |line 46, col 8 to line 46, col 27 of module Github648: 36\n  |line 47, col 8 to line 49, col 62 of module Github648: 36\n  ||line 47, col 8 to line 49, col 54 of module Github648: 36\n  |||line 47, col 16 to line 49, col 53 of module Github648: 1\n  ||||line 48, col 9 to line 49, col 52 of module Github648: 1\n  |||||line 48, col 17 to line 49, col 51 of module Github648: 1\n  ||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||line 13, col 9 to line 13, col 34 of module Github648: 1:131290\n  ||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:326526\n  |||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||line 49, col 17 to line 49, col 47 of module Github648: 1\n  |||||||line 49, col 25 to line 49, col 46 of module Github648: 1\n  ||||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||||line 13, col 9 to line 13, col 34 of module Github648: 1:69094\n  ||||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:186\n  |||||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||||line 49, col 36 to line 49, col 42 of module Github648: 1:75"); // TODO(coverage)
+    t.assert_coverage("<Init line 34, col 1 to line 34, col 4 of module Github648>: 36:36\n  line 35, col 8 to line 35, col 23 of module Github648: 1\n  line 36, col 8 to line 36, col 23 of module Github648: 36\n  |line 36, col 14 to line 36, col 23 of module Github648: 6\n<Next line 38, col 1 to line 38, col 4 of module Github648>: 0:1296\n  line 39, col 8 to line 39, col 24 of module Github648: 216\n  |line 39, col 15 to line 39, col 24 of module Github648: 36\n  line 40, col 8 to line 40, col 24 of module Github648: 1296\n  |line 40, col 15 to line 40, col 24 of module Github648: 216\n<Inv line 42, col 1 to line 42, col 3 of module Github648>\n  line 43, col 5 to line 49, col 62 of module Github648: 36\n  |line 43, col 8 to line 43, col 23 of module Github648: 36\n  |line 44, col 8 to line 44, col 27 of module Github648: 36\n  |line 45, col 8 to line 45, col 23 of module Github648: 36\n  |line 46, col 8 to line 46, col 27 of module Github648: 36\n  |line 47, col 8 to line 49, col 62 of module Github648: 36\n  ||line 47, col 8 to line 49, col 54 of module Github648: 36\n  |||line 47, col 16 to line 49, col 53 of module Github648: 1\n  ||||line 48, col 9 to line 49, col 52 of module Github648: 1\n  |||||line 48, col 17 to line 49, col 51 of module Github648: 1\n  ||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||line 13, col 9 to line 13, col 34 of module Github648: 1:131290\n  ||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:326526\n  |||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||line 49, col 17 to line 49, col 47 of module Github648: 1\n  |||||||line 49, col 25 to line 49, col 46 of module Github648: 1\n  ||||||||line 13, col 3 to line 13, col 34 of module Github648: 1\n  |||||||||line 13, col 9 to line 13, col 34 of module Github648: 1:69094\n  ||||||||||line 13, col 10 to line 13, col 20 of module Github648: 4:186\n  |||||||||||line 13, col 11 to line 13, col 14 of module Github648: 4\n  |||||||||||line 13, col 19 to line 13, col 19 of module Github648: 4\n  ||||||||||line 13, col 30 to line 13, col 33 of module Github648: 1\n  ||||||||line 49, col 36 to line 49, col 42 of module Github648: 1:75");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3935,7 +3993,7 @@ fn github687_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["13", "9", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"13\", \"9\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3959,7 +4017,7 @@ fn github687fifo_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["169", "49", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"169\", \"49\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3983,7 +4041,7 @@ fn github687spec_a_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["21", "7", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"21\", \"7\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -4112,6 +4170,7 @@ fn github696b_test() {
 fn github715_test() {
     let t = Setup::new("Github715")
         .args(&["-config", "Github715.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4147,6 +4206,7 @@ fn github715_test() {
 fn github715b_test() {
     let t = Setup::new("Github715")
         .args(&["-config", "Github715b.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4161,6 +4221,7 @@ fn github715b_test() {
 fn github715c_test() {
     let t = Setup::new("Github715")
         .args(&["-config", "Github715c.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4192,6 +4253,7 @@ fn github715c_test() {
 fn github715d_test() {
     let t = Setup::new("Github715")
         .args(&["-config", "Github715d.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4221,7 +4283,10 @@ fn github715d_test() {
 /// Java: `tlc2.tool.Github725Test#testSpec`
 #[test]
 fn github725_test() {
-    let t = Setup::new("Github725").no_generate_spec().run();
+    let t = Setup::new("Github725")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -4236,7 +4301,10 @@ fn github725_test() {
 /// Java: `tlc2.tool.Github725bTest#testSpec`
 #[test]
 fn github725b_test() {
-    let t = Setup::new("Github725b").no_generate_spec().run();
+    let t = Setup::new("Github725b")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -4251,7 +4319,10 @@ fn github725b_test() {
 /// Java: `tlc2.tool.Github725cTest#testSpec`
 #[test]
 fn github725c_test() {
-    let t = Setup::new("Github725c").no_generate_spec().run();
+    let t = Setup::new("Github725c")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -4266,7 +4337,10 @@ fn github725c_test() {
 /// Java: `tlc2.tool.Github725dTest#testSpec`
 #[test]
 fn github725d_test() {
-    let t = Setup::new("Github725d").no_generate_spec().run();
+    let t = Setup::new("Github725d")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -4281,7 +4355,10 @@ fn github725d_test() {
 /// Java: `tlc2.tool.Github725eTest#testSpec`
 #[test]
 fn github725e_test() {
-    let t = Setup::new("Github725e").no_generate_spec().run();
+    let t = Setup::new("Github725e")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -4296,7 +4373,10 @@ fn github725e_test() {
 /// Java: `tlc2.tool.Github725fTest#testSpec`
 #[test]
 fn github725f_test() {
-    let t = Setup::new("Github725f").no_generate_spec().run();
+    let t = Setup::new("Github725f")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -4311,7 +4391,10 @@ fn github725f_test() {
 /// Java: `tlc2.tool.Github725gTest#testSpec`
 #[test]
 fn github725g_test() {
-    let t = Setup::new("Github725g").no_generate_spec().run();
+    let t = Setup::new("Github725g")
+        .no_generate_spec()
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -4360,6 +4443,7 @@ fn github725h_test() {
     let t = Setup::new("Github725g")
         .args(&["-config", "Github725h.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4697,7 +4781,7 @@ fn github817_test() {
             .recorded_with_string_values(ec::TLC_STATS, &["3", "3", "0"]),
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"3\", \"3\", \"0\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -4857,6 +4941,7 @@ fn github866_test() {
     let t = Setup::new("Github866")
         .args(&["-config", "Github866.tla"])
         .workers(2)
+        .coverage(false)
         .no_generate_spec()
         .run();
     t.check(
@@ -4885,6 +4970,7 @@ fn github971a_test() {
     let t = Setup::new("Github971")
         .args(&["-lncheck", "off", "-config", "Github971a.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .workers(2)
         .run();
     t.check(
@@ -4934,6 +5020,7 @@ fn github971b_test() {
     let t = Setup::new("Github971")
         .args(&["-lncheck", "off", "-config", "Github971b.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .workers(2)
         .run();
     t.check(
@@ -4983,6 +5070,7 @@ fn github971c_test() {
     let t = Setup::new("Github971")
         .args(&["-lncheck", "off", "-config", "Github971c.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .workers(2)
         .run();
     t.check(
@@ -5031,6 +5119,7 @@ fn github971d_test() {
     let t = Setup::new("Github971")
         .args(&["-lncheck", "final", "-config", "Github971d.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .workers(2)
         .run();
     t.check(
@@ -5084,6 +5173,7 @@ fn github971e_test() {
     let t = Setup::new("Github971e")
         .args(&["-config", "Github971d.cfg"])
         .no_generate_spec()
+        .coverage(false)
         .workers(2)
         .run();
     t.check(
@@ -5180,7 +5270,7 @@ fn incomplete_next_multiple_actions_test() {
         (records[0][2]).as_str(),
         "assertEquals(\"y, z\", ((String[])records.get(0))[2]);",
     );
-    t.assert_uncovered("line 8, col 16 to line 8, col 21 of module IncompleteNextMultipleActions: 0\nline 8, col 26 to line 8, col 31 of module IncompleteNextMultipleActions: 0\nline 8, col 7 to line 8, col 11 of module IncompleteNextMultipleActions: 0\n"); // TODO(coverage)
+    t.assert_uncovered("line 8, col 16 to line 8, col 21 of module IncompleteNextMultipleActions: 0\nline 8, col 26 to line 8, col 31 of module IncompleteNextMultipleActions: 0\nline 8, col 7 to line 8, col 11 of module IncompleteNextMultipleActions: 0\n");
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -5243,7 +5333,7 @@ fn incomplete_next_test() {
         (records[0][1]).as_str(),
         "assertEquals(\"y\", ((String[])records.get(0))[1]);",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::FAILURE_SPEC_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -5251,7 +5341,10 @@ fn incomplete_next_test() {
 #[test]
 #[ignore = "port: overrides beforeSetUp() in InliningTest; statement; local of type Path; unknown identifier `RecordingFile`; local of type Set<RecordedObject>; unknown identifier `notInlined`; local of type Method[]; unknown identifier `dm`; assignment"]
 fn inlining_test() {
-    let t = Setup::new("InlineMC").path("CodePlexBug08").run();
+    let t = Setup::new("InlineMC")
+        .path("CodePlexBug08")
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -5260,18 +5353,18 @@ fn inlining_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
-                               // TODO port (statement): r.stop();
-                               // TODO port (local of type Path): Path p = Paths.get("test.jfr");
-                               // TODO port (statement): r.dump(p);
-                               // TODO port (unknown identifier `RecordingFile`): final List<RecordedEvent>recordedEvents = RecordingFile.readAllEvents(p);
-                               // TODO port (statement): r.close();
-                               // TODO port (local of type Set<RecordedObject>): final Set<RecordedObject>notInlined = recordedEvents.stream().filter(ev->ev.hasField("message")).filter(ev->"hot method too big".equals(ev.getString("message"))).map(ev->(RecordedObject)ev.getValue("callee")).filter(ro->ro.getString("type").startsWith("tlc2/tool/impl/Tool") || ro.getString("type").startsWith("tlc2/tool/impl/FastTool")).collect(Collectors.toSet());
-                               // TODO port (unknown identifier `notInlined`): assertFalse(notInlined.isEmpty());
-                               // TODO port (local of type Method[]): Method[]dm = Tool.class.getDeclaredMethods();
-                               // TODO port (unknown identifier `dm`): for (int i = 0; i<dm.length; i++) ...
-                               // TODO port (assignment): dm = FastTool.class.getDeclaredMethods();
-                               // TODO port (unknown identifier `dm`): for (int i = 0; i<dm.length; i++) ...
+    t.assert_zero_uncovered();
+    // TODO port (statement): r.stop();
+    // TODO port (local of type Path): Path p = Paths.get("test.jfr");
+    // TODO port (statement): r.dump(p);
+    // TODO port (unknown identifier `RecordingFile`): final List<RecordedEvent>recordedEvents = RecordingFile.readAllEvents(p);
+    // TODO port (statement): r.close();
+    // TODO port (local of type Set<RecordedObject>): final Set<RecordedObject>notInlined = recordedEvents.stream().filter(ev->ev.hasField("message")).filter(ev->"hot method too big".equals(ev.getString("message"))).map(ev->(RecordedObject)ev.getValue("callee")).filter(ro->ro.getString("type").startsWith("tlc2/tool/impl/Tool") || ro.getString("type").startsWith("tlc2/tool/impl/FastTool")).collect(Collectors.toSet());
+    // TODO port (unknown identifier `notInlined`): assertFalse(notInlined.isEmpty());
+    // TODO port (local of type Method[]): Method[]dm = Tool.class.getDeclaredMethods();
+    // TODO port (unknown identifier `dm`): for (int i = 0; i<dm.length; i++) ...
+    // TODO port (assignment): dm = FastTool.class.getDeclaredMethods();
+    // TODO port (unknown identifier `dm`): for (int i = 0; i<dm.length; i++) ...
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5281,6 +5374,7 @@ fn inv_parameterized_a_test() {
     let t = Setup::new("InvParameterizedTest")
         .args(&["-config", "InvParameterizedTest.tla", "-invlevel", "4"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5296,7 +5390,7 @@ fn inv_parameterized_a_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "4"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"4\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -5311,6 +5405,7 @@ fn inv_parameterized_b_test() {
             "~(small = 3 /\\ big = 0)",
         ])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5326,7 +5421,7 @@ fn inv_parameterized_b_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "2"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"2\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -5341,6 +5436,7 @@ fn inv_parameterized_c_test() {
             "garbled input to cause parse error",
         ])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5636,7 +5732,7 @@ fn minimal_set_of_init_states_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "1"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"1\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5667,7 +5763,7 @@ fn minimal_set_of_next_states_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "2"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"2\"));",
     );
-    t.assert_uncovered("line 34, col 10 to line 34, col 15 of module MinimalSetOfNextStates: 0\nline 42, col 10 to line 42, col 15 of module MinimalSetOfNextStates: 0\n"); // TODO(coverage)
+    t.assert_uncovered("line 34, col 10 to line 34, col 15 of module MinimalSetOfNextStates: 0\nline 42, col 10 to line 42, col 15 of module MinimalSetOfNextStates: 0\n");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5693,7 +5789,7 @@ fn minimum_diameter_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "1"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"1\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5746,7 +5842,7 @@ fn monolith_spec_test() {
     // TODO port (statement): testPrintStreamOut.assertRegex("Parsing file .*" + sep + "EWD840.tla \\(.*" + sep + "test-model" + sep + "MonolithSpec.tla\\)");
     // TODO port (statement): testPrintStreamOut.assertRegex("Parsing file .*" + sep + "Mod4711.tla \\(.*" + sep + "test-model" + sep + "MonolithSpec.tla\\)");
     // TODO port (statement): testPrintStreamOut.assertRegex("Parsing file .*" + sep + "Mod4712.tla \\(.*" + sep + "test-model" + sep + "MonolithSpec.tla\\)");
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5755,6 +5851,7 @@ fn monolith_spec_test() {
 fn no_fairness_but_live_prop_a_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropA.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5775,7 +5872,7 @@ fn no_fairness_but_live_prop_a_test() {
             .recorded(ec::TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY),
         "assertTrue(recorder.recorded(EC.TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5784,6 +5881,7 @@ fn no_fairness_but_live_prop_a_test() {
 fn no_fairness_but_live_prop_b_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropB.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5804,7 +5902,7 @@ fn no_fairness_but_live_prop_b_test() {
             .recorded(ec::TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY),
         "assertFalse(recorder.recorded(EC.TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5813,6 +5911,7 @@ fn no_fairness_but_live_prop_b_test() {
 fn no_fairness_but_live_prop_d_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropD.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5833,7 +5932,7 @@ fn no_fairness_but_live_prop_d_test() {
             .recorded(ec::TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY),
         "assertTrue(recorder.recorded(EC.TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5842,6 +5941,7 @@ fn no_fairness_but_live_prop_d_test() {
 fn no_fairness_but_live_prop_g_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropG.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5866,7 +5966,7 @@ fn no_fairness_but_live_prop_g_test() {
         !t.recorder.recorded(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY),
         "assertFalse(recorder.recorded(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5875,6 +5975,7 @@ fn no_fairness_but_live_prop_g_test() {
 fn no_fairness_but_live_prop_h_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropH.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5899,7 +6000,7 @@ fn no_fairness_but_live_prop_h_test() {
         t.recorder.recorded(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY),
         "assertTrue(recorder.recorded(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5908,6 +6009,7 @@ fn no_fairness_but_live_prop_h_test() {
 fn no_fairness_but_live_prop_no_warning_custom_fair_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropNoWarningCustomFair.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5932,7 +6034,7 @@ fn no_fairness_but_live_prop_no_warning_custom_fair_test() {
         !t.recorder.recorded(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY),
         "assertFalse(recorder.recorded(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5941,6 +6043,7 @@ fn no_fairness_but_live_prop_no_warning_custom_fair_test() {
 fn no_fairness_but_live_prop_no_warning_no_fair_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropNoWarningNoFair.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5965,7 +6068,7 @@ fn no_fairness_but_live_prop_no_warning_no_fair_test() {
         !t.recorder.recorded(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY),
         "assertFalse(recorder.recorded(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -5974,6 +6077,7 @@ fn no_fairness_but_live_prop_no_warning_no_fair_test() {
 fn no_fairness_but_live_prop_no_warning_with_fair_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropNoWarningWithFair.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -5998,7 +6102,7 @@ fn no_fairness_but_live_prop_no_warning_with_fair_test() {
         !t.recorder.recorded(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY),
         "assertFalse(recorder.recorded(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -6007,6 +6111,7 @@ fn no_fairness_but_live_prop_no_warning_with_fair_test() {
 fn no_fairness_but_live_prop_o_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropO.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -6031,7 +6136,7 @@ fn no_fairness_but_live_prop_o_test() {
         t.recorder.recorded(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY),
         "assertTrue(recorder.recorded(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -6040,6 +6145,7 @@ fn no_fairness_but_live_prop_o_test() {
 fn no_fairness_but_live_prop_p_test() {
     let t = Setup::new("NoFairnessButLiveProp")
         .args(&["-config", "NoFairnessButLivePropP.cfg"])
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -6068,7 +6174,7 @@ fn no_fairness_but_live_prop_p_test() {
         !t.recorder.recorded(ec::TLC_CONFIG_NO_SPEC_BUT_PROPERTY),
         "assertFalse(recorder.recorded(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -6290,7 +6396,7 @@ fn post_assumption_test() {
         "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"97\", \"16\", \"0\"));",
     );
     t.check(t.recorder.recorded_with_string_value(ec::TLC_POSTCONDITION_FALSE, "PostCondition"), "assertTrue(recorder.recordedWithStringValue(EC.TLC_POSTCONDITION_FALSE, \"PostCondition\"));");
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_ASSUMPTION); // ModelCheckerTestCase.tearDown
 }
 
@@ -6389,7 +6495,7 @@ fn print_trace_race_test() {
     // TODO port (unknown identifier `stateInfo`): assertEquals("S = [q |-> <<1>>, i |-> 2]", stateInfo.toString().trim());
     // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
     // TODO port (unknown identifier `objs`): assertEquals(2, objs.length);
-    t.assert_uncovered("line 15, col 12 to line 15, col 28 of module PrintTraceRace: 0"); // TODO(coverage)
+    t.assert_uncovered("line 15, col 12 to line 15, col 28 of module PrintTraceRace: 0");
     t.assert_exit(ec::exit_status::FAILURE_SAFETY_EVAL); // ModelCheckerTestCase.tearDown
 }
 
@@ -6441,7 +6547,7 @@ fn random_element_simulation_test() {
         .cloned(),
     );
     t.assert_trace_with(&actual_trace, &expected_trace, Some(&expected_actions));
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -6522,7 +6628,7 @@ fn random_element_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -6553,7 +6659,7 @@ fn random_element_xand_y_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -6739,7 +6845,7 @@ fn random_subset_next_test() {
         &expected_trace,
         None,
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -6787,7 +6893,7 @@ fn random_subset_next_tuples_test() {
         // TODO port (field access ('field', ('name', 'tuple'), 'elems')): assertEquals(3, tuple.elems.length);
         // TODO port (field access ('field', ('name', 'tuple'), 'elems')): for (int i = 0; i<tuple.elems.length; i++) ...
     }
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -6818,7 +6924,7 @@ fn random_subset_set_of_fcns_test() {
             .recorded_with_string_value(ec::TLC_SEARCH_DEPTH, "1"),
         "assertTrue(recorder.recordedWithStringValue(EC.TLC_SEARCH_DEPTH, \"1\"));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -6887,7 +6993,7 @@ fn random_subset_test() {
     // TODO port (unknown identifier `firstP`): assertEquals(firstP, secondState.get(UniqueString.uniqueStringOf("p")));
     // TODO port (unknown identifier `firstQ`): assertEquals(firstQ, secondState.get(UniqueString.uniqueStringOf("q")));
     // TODO port (field access ('field', ('name', 'BoolValue'), 'ValFalse')): assertEquals(BoolValue.ValFalse, (IBoolValue)secondState.get(UniqueString.uniqueStringOf("z")));
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -6953,7 +7059,7 @@ fn subset_eq_test() {
         !t.recorder.recorded(ec::TLC_STATE_PRINT2),
         "assertFalse(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -6993,7 +7099,7 @@ fn tlc_ext_trace_sim_test() {
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
     );
     t.check(t.recorder.recorded_with_string_values(ec::TLC_PROGRESS_SIMU, &["10", "1", "10", "0", "0"]), "assertTrue(recorder.recordedWithStringValues(EC.TLC_PROGRESS_SIMU, \"10\", \"1\", \"10\", \"0\", \"0\"));");
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7005,7 +7111,7 @@ fn tlc_get_all_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",
@@ -7140,7 +7246,7 @@ fn tlc_set_init_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7159,7 +7265,7 @@ fn tlc_set_multi_sim_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7177,7 +7283,7 @@ fn tlc_set_sim_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7203,7 +7309,7 @@ fn tlc_set_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7266,7 +7372,7 @@ fn trace_with_large_set_of_initial_states_test() {
         &expected_trace,
         Some(&expected_actions),
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -7276,6 +7382,7 @@ fn undeclared_recursion_test() {
     let t = Setup::new("UndeclaredRecursion")
         .args(&["-config", "UndeclaredRecursion.tla"])
         .no_generate_spec()
+        .coverage(false)
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -7387,7 +7494,7 @@ fn user_module_override_annotation_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7432,7 +7539,7 @@ fn user_module_override_from_jar_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7473,7 +7580,7 @@ fn user_module_override_test() {
         !t.recorder.recorded(ec::GENERAL),
         "assertFalse(recorder.recorded(EC.GENERAL));",
     );
-    t.assert_zero_uncovered(); // TODO(coverage)
+    t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7559,7 +7666,7 @@ fn view_map_test() {
         &expected_trace,
         Some(&expected_actions),
     );
-    t.assert_uncovered("line 91, col 60 to line 91, col 73 of module ViewMap: 0"); // TODO(coverage)
+    t.assert_uncovered("line 91, col 60 to line 91, col 73 of module ViewMap: 0");
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",

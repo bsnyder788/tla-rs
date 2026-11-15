@@ -549,8 +549,9 @@ pub fn fresh_env(env: &Env) -> Env {
                 ir: t.ir.clone(),
                 env: fresh_env(&t.env),
                 cache: OnceLock::new(),
+                cm: crate::coverage::NONE,
             }),
-            Slot::Let(defs, j, _) => Slot::Let(defs.clone(), *j, OnceLock::new()),
+            Slot::Let(defs, j, _) => Slot::Let(defs.clone(), *j, Default::default()),
         });
     }
     let mut e = Env::empty();
