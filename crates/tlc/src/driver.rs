@@ -56,10 +56,16 @@ pub struct Options {
     pub cli_view: Option<ParamOp>,
     /// `-dump [dot[,options]] file` (`StateWriter` / `DotStateWriter`).
     pub dump: Option<crate::dump::DumpArgs>,
-    /// `-checkpoint n` (minutes).
+    /// `-checkpoint n`: the checkpoint interval in ms (`TLCGlobals.chkptDuration`,
+    /// n minutes; 0 disables checkpoints). None: Java's default (30 minutes).
     pub checkpoint: Option<i64>,
     /// `-metadir dir`.
     pub metadir: Option<String>,
+    /// `-recover dir`: the checkpoint directory (with a trailing separator,
+    /// like Java's `fromChkpt`).
+    pub recover: Option<String>,
+    /// `-gzip` (`TLCGlobals.useGZIP`).
+    pub gzip: bool,
     /// `-generateSpecTE`, `-noGenerateSpecTE`, `-noGenerateSpecTEBin`, `-teSpecOutDir`.
     pub te: crate::spec_te::TeArgs,
     /// `-coverage n`: coverage report interval in minutes (-1: disabled).
@@ -204,6 +210,8 @@ impl Options {
             dump: None,
             checkpoint: None,
             metadir: None,
+            recover: None,
+            gzip: false,
             te: crate::spec_te::TeArgs::default(),
             coverage: -1,
         }
@@ -365,19 +373,25 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 });
             }
             "-checkpoint" => {
-                let v = next(&mut i)?;
-                let n = v.parse::<i64>().map_err(|_| {
+                let v = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or_else(|| "Error: checkpoint interval required.".to_string())?;
+                i += 1;
+                let n = v.parse::<i32>().map_err(|_| {
                     format!(
                         "Error: An integer for checkpoint interval is required. But encountered {}",
                         v
                     )
                 })?;
-                if n < 0 {
+                // Integer.parseInt(arg) * 1000 * 60 (int arithmetic).
+                let ms = n.wrapping_mul(1000).wrapping_mul(60);
+                if ms < 0 {
                     return Err(
                         "Error: expect a nonnegative integer for -checkpoint option.".into(),
                     );
                 }
-                opts.checkpoint = Some(n);
+                opts.checkpoint = Some(ms as i64);
             }
             "-dump" => {
                 let n = args
@@ -473,7 +487,14 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                         format!("Error: seed must be a number. But encountered {}", v)
                     })?);
             }
-            "-metadir" => opts.metadir = Some(next(&mut i)?),
+            "-metadir" => {
+                let v = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or_else(|| "Error: need to specify the metadata directory.".to_string())?;
+                i += 1;
+                opts.metadir = Some(v);
+            }
             "-coverage" => {
                 let v = args
                     .get(i + 1)
@@ -490,12 +511,18 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 opts.coverage = n as i64;
             }
-            "-fpmem" | "-fpbits" | "-maxSetSize" | "-userFile" | "-gzip" | "-suppressMessages"
+            "-fpmem" | "-fpbits" | "-maxSetSize" | "-userFile" | "-suppressMessages"
             | "-messagesAsErrors" => {
                 next(&mut i)?;
             }
+            "-gzip" => opts.gzip = true,
             "-recover" => {
-                next(&mut i)?;
+                let v = args.get(i + 1).cloned().ok_or_else(|| {
+                    "Error: need to specify the metadata directory for recovery.".to_string()
+                })?;
+                i += 1;
+                // fromChkpt = args[index++] + FileUtil.separator
+                opts.recover = Some(format!("{}{}", v, std::path::MAIN_SEPARATOR));
                 // AbstractChecker.isRecovery(): no TE spec when starting from
                 // a checkpoint.
                 opts.te.recover = true;
@@ -1760,8 +1787,6 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         debugger: opts.debugger.is_some(),
         init_label: Some(built.init_label.clone()),
         use_view: opts.use_view,
-        checkpoint: opts.checkpoint.unwrap_or(0) > 0,
-        metadir: opts.metadir.clone(),
         ..Default::default()
     };
     for (n, ir) in &ex.post_conditions {
@@ -1923,13 +1948,25 @@ pub fn run(opts: &Options) -> i32 {
         opts.fp_index,
         start_secs,
     );
-    let code = run_tlc(opts);
+    // TLCGlobals.useGZIP, TLCGlobals.chkptDuration
+    crate::vos::set_use_gzip(opts.gzip);
+    crate::checkpoint::set_duration(
+        opts.checkpoint
+            .unwrap_or_else(crate::checkpoint::default_duration),
+    );
+    // TLC.process: "We must recover the intern var table as early as possible".
+    let intern_err = opts
+        .recover
+        .as_ref()
+        .and_then(|d| crate::checkpoint::intern_recover(Path::new(d)).err());
+    let code = run_tlc(opts, intern_err);
     crate::dump::close();
     crate::spec_te::finish();
     code
 }
 
-fn run_tlc(opts: &Options) -> i32 {
+fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
+    let start_time = std::time::SystemTime::now();
     pre_intern_model_values(opts);
     mp::set_tool(opts.tool);
     // TLCGet("level") is 0 while the spec is processed and ASSUMEs are checked
@@ -1973,6 +2010,11 @@ fn run_tlc(opts: &Options) -> i32 {
     crate::modules::EXIT_REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
     let start = std::time::Instant::now();
     mp::print_message(ec::TLC_VERSION, &[VERSION.to_string()]);
+    if let Some(e) = &intern_err {
+        let code = crate::checker::report_io_error(e);
+        finish(start);
+        return ec::error_constant_to_exit_status(code);
+    }
     // TLC.handleParameters: the state writer of -dump.
     if let Some(d) = &opts.dump {
         let mut d = d.clone();
@@ -2138,21 +2180,48 @@ fn run_tlc(opts: &Options) -> i32 {
         finish(start);
         return ec::error_constant_to_exit_status(code);
     }
-    if let Some(l) = &live {
-        if l.num_checkers() == 0 {
-            let code = mp::print_error(ec::TLC_LIVE_FORMULA_TAUTOLOGY, &[]);
+    // ModelChecker.modelCheckImpl: when recovering from a checkpoint, the
+    // tautology check, the assumptions and the initial states are skipped.
+    if opts.recover.is_none() {
+        if let Some(l) = &live {
+            if l.num_checkers() == 0 {
+                let code = mp::print_error(ec::TLC_LIVE_FORMULA_TAUTOLOGY, &[]);
+                finish(start);
+                return ec::error_constant_to_exit_status(code);
+            }
+        }
+        let spec = built.model.spec.clone();
+        if let Some(code) = check_assumptions(&spec) {
             finish(start);
             return ec::error_constant_to_exit_status(code);
         }
     }
-    let spec = built.model.spec.clone();
-    if let Some(code) = check_assumptions(&spec) {
-        finish(start);
-        return ec::error_constant_to_exit_status(code);
-    }
+    // FileUtil.makeMetaDir: the checkpoint directory, or a new directory
+    // named after the start time (created when a checkpoint is taken).
+    let meta = match &opts.recover {
+        Some(d) => crate::checkpoint::MetaDir::recovered(d.clone()),
+        None => {
+            let spec_dir = if opts.spec.is_absolute() {
+                spec_dir(&opts.spec)
+            } else {
+                PathBuf::new()
+            };
+            crate::checkpoint::MetaDir::new(crate::checkpoint::meta_dir_name(
+                start_time,
+                &spec_dir,
+                opts.metadir.as_deref(),
+            ))
+        }
+    };
+    let root = built.model.spec.root_module.clone();
     let mut checker = Checker::new(built.model);
     checker.set_workers(opts.workers);
     checker.live = live;
+    checker.ckpt = Some(Box::new(crate::checkpoint::Run::new(
+        meta,
+        root,
+        opts.recover.clone(),
+    )));
     let outcome = checker.run();
     finish(start);
     match outcome {

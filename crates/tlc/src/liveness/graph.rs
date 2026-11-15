@@ -172,6 +172,49 @@ impl BGraph {
         e.tidxs.clone()
     }
 
+    // ------------------------------------------------------------ checkpoints
+
+    /// The written nodes `(fp, tidx, arena index)` in the order they were
+    /// first written (the order of the node-pointer file `ptrs_N`).
+    pub fn written_nodes(&self) -> Vec<(u64, i32, usize)> {
+        let mut v: Vec<(u64, i32, usize)> = self
+            .nodes
+            .iter()
+            .filter_map(|(k, i)| i.map(|i| (k.0, k.1, i)))
+            .collect();
+        v.sort_unstable_by_key(|x| x.2);
+        v
+    }
+
+    /// `AbstractDiskGraph.recover` (`makeNodePtrTbl` from the node-pointer
+    /// file): add the recovered nodes in file order. Java's node-pointer
+    /// table then reports a state as done iff the first tableau node
+    /// recorded for it has been written (its pointer replaced `UNDONE`).
+    pub fn recover_nodes(&mut self, nodes: Vec<(u64, i32, GNode)>) {
+        for (fp, tidx, n) in nodes {
+            self.add_node(fp, tidx, n);
+        }
+        if self.tableau {
+            let done: Vec<(u64, bool)> = self
+                .states
+                .iter()
+                .map(|(fp, e)| {
+                    (
+                        *fp,
+                        e.tidxs
+                            .first()
+                            .is_some_and(|t| matches!(self.nodes.get(&(*fp, *t)), Some(Some(_)))),
+                    )
+                })
+                .collect();
+            for (fp, d) in done {
+                if let Some(e) = self.states.get_mut(&fp) {
+                    e.done = d;
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------ SCC links
 
     pub fn make_node_ptr_tbl(&mut self) {

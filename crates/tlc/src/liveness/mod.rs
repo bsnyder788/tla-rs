@@ -20,7 +20,7 @@ use crate::fp64::Fp64;
 use crate::ir::IrRef;
 use crate::mp;
 use crate::value::{EvalError, VResult, Value};
-use graph::BGraph;
+use graph::{BGraph, GNode};
 pub use solution::{OrderOfSolution, TemporalPred};
 use std::sync::Arc;
 
@@ -518,6 +518,68 @@ impl LiveCheck {
         }
         if num_succ < node.succ_size() {
             self.graphs[i].add_node(fp, tidx, node);
+        }
+        Ok(())
+    }
+
+    /// `LiveCheck.beginChkpt`: write the behavior graphs (`nodes_<i>`,
+    /// `ptrs_<i>`, `dgraph_<i>.chkpt.tmp`).
+    pub fn begin_chkpt(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        for (i, g) in self.graphs.iter().enumerate() {
+            let slen = self.oss[i].check_state.len();
+            let alen = self.oss[i].check_action.len();
+            let nodes = g.written_nodes().into_iter().map(|(fp, tidx, ai)| {
+                let n = &g.arena[ai];
+                let mut checks = vec![false; slen + alen * n.succ.len()];
+                for (j, c) in checks.iter_mut().enumerate().take(slen) {
+                    *c = n.get_check_state(j);
+                }
+                for k in 0..n.succ.len() {
+                    for j in 0..alen {
+                        checks[slen + alen * k + j] = n.check_action(k, j);
+                    }
+                }
+                crate::checkpoint::DiskNode {
+                    fp,
+                    tidx,
+                    succ: n.succ.clone(),
+                    checks,
+                }
+            });
+            crate::checkpoint::graph_begin_chkpt(dir, i, nodes)?;
+        }
+        Ok(())
+    }
+
+    /// `LiveCheck.commitChkpt`.
+    pub fn commit_chkpt(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        for i in 0..self.graphs.len() {
+            crate::checkpoint::graph_commit_chkpt(dir, i)?;
+        }
+        Ok(())
+    }
+
+    /// `LiveCheck.recover`: read the behavior graphs of a checkpoint (after
+    /// the initial states were added again).
+    pub fn recover(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
+        for i in 0..self.graphs.len() {
+            mp::print_message(ec::TLC_AAAAAAA, &[]);
+            let slen = self.oss[i].check_state.len();
+            let alen = self.oss[i].check_action.len();
+            let nodes = crate::checkpoint::graph_recover(dir, i)?
+                .into_iter()
+                .map(|d| {
+                    let bit = |k: usize| d.checks.get(k).copied().unwrap_or(false);
+                    let mut n = GNode::new(alen);
+                    n.check_state = (0..slen).map(bit).collect();
+                    for k in 0..d.succ.len() {
+                        n.acts.extend((0..alen).map(|j| bit(slen + alen * k + j)));
+                    }
+                    n.succ = d.succ;
+                    (d.fp, d.tidx, n)
+                })
+                .collect();
+            self.graphs[i].recover_nodes(nodes);
         }
         Ok(())
     }

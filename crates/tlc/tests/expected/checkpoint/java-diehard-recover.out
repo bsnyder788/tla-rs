@@ -1,0 +1,59 @@
+Recovery completed. 54 states examined. 11 states on queue.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ action = "nondet"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 0
+
+State 2: <FixWater line 64, col 16 to line 66, col 56 of module DieHard>
+/\ action = "fill small"
+/\ smallBucket = 3
+/\ bigBucket = 0
+/\ water_to_pour = 0
+
+State 3: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 3
+/\ water_to_pour = 3
+
+State 4: <FixWater line 64, col 16 to line 66, col 56 of module DieHard>
+/\ action = "fill small"
+/\ smallBucket = 3
+/\ bigBucket = 3
+/\ water_to_pour = 3
+
+State 5: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 1
+/\ bigBucket = 5
+/\ water_to_pour = 2
+
+State 6: <FixWater line 61, col 16 to line 63, col 58 of module DieHard>
+/\ action = "empty big"
+/\ smallBucket = 1
+/\ bigBucket = 0
+/\ water_to_pour = 2
+
+State 7: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 1
+/\ water_to_pour = 1
+
+State 8: <FixWater line 64, col 16 to line 66, col 56 of module DieHard>
+/\ action = "fill small"
+/\ smallBucket = 3
+/\ bigBucket = 1
+/\ water_to_pour = 1
+
+State 9: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 4
+/\ water_to_pour = 3
+
+228 states generated, 83 distinct states found, 10 states left on queue.
+The depth of the complete state graph search is 9.

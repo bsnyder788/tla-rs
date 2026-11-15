@@ -1008,6 +1008,11 @@ def tr(ctx, e):
         raise Untranslatable("floating point")
     if k == "name":
         r = resolve_name(ctx, e[1])
+        if r is None and e[1] == "BASE_DIR":
+            # CommonTestCase.BASE_DIR (the harness resolves the placeholder)
+            return '"${BASE_DIR}"', STR
+        if r is None and e[1] == "TEST_MODEL":
+            return '"test-model/"', STR
         if r is None:
             raise Untranslatable("unknown identifier `%s`" % e[1])
         if r[0] == "local":
@@ -2077,7 +2082,7 @@ def mctc_setup(args):
 # ---------------------------------------------------------------------------
 
 HARMLESS_OVERRIDES = {"runWithDebugger", "getTESpecOutDir",
-                      "getLivenessThreshold", "doCheckpoint", "getMetaDir"}
+                      "getLivenessThreshold", "getMetaDir"}
 
 # intermediate bases whose setUp/beforeSetUp is understood by this converter
 HANDLED_BASE_SETUP = {"SuiteTestCase", "SuiteETestCase", "DiffTraceTestCase", "Github1445TestCase"}
@@ -2314,6 +2319,25 @@ def class_builder(chain, notes, class_reasons):
                 else:
                     class_reasons.append("overrides doDumpTrace() in %s" % c.name)
                 continue
+            if m.name == "doCheckpoint":
+                # ModelCheckerTestCase.doCheckpoint() (default 0: -checkpoint 0)
+                if any(x[0] == "doCheckpoint" for x in builder):
+                    continue
+                b = re.sub(r"\s+", "", body)
+                mm = re.match(r"^return\(?(\d+)\)?;$", b)
+                if mm:
+                    builder.append(("doCheckpoint", ".checkpoint(%s)" % mm.group(1)))
+                elif re.match(r"^return\(?Integer\.MAX_VALUE/60000\)?;$", b):
+                    builder.append(("doCheckpoint", ".checkpoint(%d)" % ((2**31 - 1) // 60000)))
+                else:
+                    class_reasons.append("overrides doCheckpoint() in %s" % c.name)
+                continue
+            if m.name == "setUp" and c is chain[0]:
+                setup_b = setup_override_builder(body)
+                if setup_b is not None:
+                    if not any(x[0] == "setUp" for x in builder):
+                        builder.append(("setUp", setup_b))
+                    continue
             if m.name in HARMLESS_OVERRIDES:
                 continue
             if "BASE_IGNORED" in notes:
@@ -2324,6 +2348,22 @@ def class_builder(chain, notes, class_reasons):
                 continue
             # other (helper) methods: fine, used through inlining
     return builder
+
+
+def setup_override_builder(body):
+    """Builder call for a `setUp()` override the harness understands, or None:
+    `System.setProperty(TLC.class.getName() + ".stopAfter", "n"); super.setUp();`
+    (time-bound model checking) or the extraction of a pre-made checkpoint
+    from `<test-model>/<dir>/checkpoint.zip` before `super.setUp()`."""
+    b = re.sub(r"\s+", "", body)
+    mm = re.match(r'^System\.setProperty\(TLC\.class\.getName\(\)\+"\.stopAfter","(\d+)"\);super\.setUp\(\);$', b)
+    if mm:
+        return ".stop_after(%s)" % mm.group(1)
+    mm = re.match(r'^try\{Stringprefix=BASE_DIR\+File\.separator\+TEST_MODEL\+"(\w+)"\+File\.separator;'
+                  r'ZipFilezipFile=newZipFile\(prefix\+"([\w.]+)"\);.*\}super\.setUp\(\);$', b)
+    if mm:
+        return ".unzip_checkpoint(%s, %s)" % (rust_str_lit(mm.group(1)), rust_str_lit(mm.group(2)))
+    return None
 
 
 def original_setup_code(classes, name):
@@ -2645,7 +2685,7 @@ PKG_NOTES = OrderedDict([
     ("tlc2.tool.distributed", "distributed TLC (RMI): out of scope"),
     ("tlc2.tool.fp", "FPSet implementations (Java off-heap/disk data structures): no Rust counterpart"),
     ("tlc2.tool.queue", "disk state queue implementations: no Rust counterpart"),
-    ("tlc2.tool.checkpoint", "checkpointing: not implemented"),
+    ("tlc2.tool.checkpoint", "checkpointing: ported (crates/tlc/src/checkpoint.rs)"),
     ("tlc2.tool.liveness", "liveness internals (disk graph, tableau) unit tests: not ported"),
     ("tlc2.tool.simulation", "simulation internals: not ported"),
     ("tlc2.tool.impl", "Tool internals: not ported"),
@@ -2664,6 +2704,14 @@ PKG_NOTES = OrderedDict([
 # fqcn -> (Rust location, status).
 _FS = "crates/tla-front/tests/"
 PORTED_ELSEWHERE = OrderedDict([
+    ("tlc2.tool.checkpoint.CheckpointSettingsTest", ("crates/tlc/tests/checkpoint.rs",
+        "hand-ported against tlc::checkpoint::CheckpointSettings")),
+    ("tlc2.tool.checkpoint.CheckpointRecoverySettingsTest", ("crates/tlc/tests/checkpoint.rs",
+        "hand-ported (TLC runs through tlc::driver)")),
+    ("tlc2.tool.queue.DiskStateQueueCheckpointTest", ("crates/tlc/tests/checkpoint.rs",
+        "hand-ported against the queue checkpoint files (tlc::checkpoint::queue_*)")),
+    ("util.FileUtilTest", ("crates/tlc/tests/checkpoint.rs",
+        "hand-ported against tlc::checkpoint::MetaDir (FileUtil.makeMetaDir)")),
     ("tla2sany.parser.TlaPlusSyntaxCorpusTests", (_FS + "corpus.rs", "ported: all 355 corpus cases")),
     ("tla2sany.parser.OperatorPrecedenceTests", (_FS + "precedence.rs", "ported")),
     ("tla2sany.parser.OperatorAssociativityTests", (_FS + "precedence.rs", "ported")),

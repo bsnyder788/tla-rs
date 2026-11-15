@@ -1467,11 +1467,14 @@ fn view_map_test_t_trace_test() {
 #[test]
 fn checkpoint_on_violation_test_t_trace_test() {
     let t = Setup::ttrace(
-        Setup::new("DieHard").name("checkpoint_on_violation_test"),
+        Setup::new("DieHard")
+            .checkpoint(35791)
+            .name("checkpoint_on_violation_test"),
         "CheckpointOnViolationTest",
         "",
         &[],
     )
+    .checkpoint(35791)
     .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),

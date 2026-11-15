@@ -112,7 +112,13 @@ impl Mv {
             .or_insert_with(|| {
                 let b = name.as_str().as_bytes();
                 let typ = if b.len() > 2 && b[1] == b'_' { b[0] } else { 0 };
-                Box::leak(Box::new(ModelValue { name, typ }))
+                let m: &'static ModelValue = Box::leak(Box::new(ModelValue { name, typ }));
+                // ModelValue.index: model values are numbered in creation
+                // order (the port's internal sentinels start with NUL).
+                if !name.as_str().starts_with('\u{0}') {
+                    crate::vos::register_model_value(Value::Model(Mv(m)));
+                }
+                m
             });
         Mv(m)
     }

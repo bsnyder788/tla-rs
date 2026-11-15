@@ -3,6 +3,7 @@
 pub mod builtins;
 pub mod ce;
 pub mod checker;
+pub mod checkpoint;
 pub mod compile;
 pub mod config;
 pub mod coverage;

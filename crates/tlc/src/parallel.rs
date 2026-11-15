@@ -229,6 +229,13 @@ impl<T> StateQueue<T> {
         !g.finish
     }
 
+    /// Run `f` on the queued states (while the workers are suspended:
+    /// `DiskStateQueue.beginChkpt`).
+    pub fn with_items<R>(&self, f: impl FnOnce(&VecDeque<T>) -> R) -> R {
+        let g = lock(&self.inner);
+        f(&g.q)
+    }
+
     /// `resumeAll`.
     pub fn resume_all(&self) {
         let mut g = lock(&self.inner);

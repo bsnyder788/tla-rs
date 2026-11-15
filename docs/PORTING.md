@@ -38,6 +38,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/spec_te.rs` | `tlc2/output/SpecTraceExpressionWriter` & co. (trace-exploration spec generation) |
 | `crates/tlc/src/ce.rs` | `tlc2/value/impl/CounterExample.java`, `TLCExt.error`/`lassoOrdinal` (`TLCExt!CounterExample`, `ToTrace`) |
 | `crates/tlc/src/dump.rs` | `tlc2/util/StateWriter.java`, `DotStateWriter.java` (`-dump`) |
+| `crates/tlc/src/checkpoint.rs` | `ModelChecker.checkpoint`/`recover`, `CheckpointSettings`, `FileUtil.makeMetaDir`, the `beginChkpt`/`commitChkpt`/`recover` of `DiskStateQueue`, `Worker`/`ConcurrentTLCTrace`, `DiskFPSet`, `InternTable`, `AbstractDiskGraph` |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
@@ -140,15 +141,20 @@ Last updated 2026-11-15.
       `TLCGet("stats")` in model checking
 - [x] Multiple workers (`-workers N`, `-workers auto`) for BFS model checking, see
       "Multiple workers" below
-- [ ] Checkpoint/recover (`-recover`)
+- [x] Checkpoints and recovery (`-checkpoint`, `-recover`, `-gzip`), 1 and N
+      workers, with liveness; files compatible with Java TLC in both
+      directions, see "Checkpoints and recovery" below
 - [ ] TLC debugger (DAP), distributed TLC, SANY XML exporter
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**951 pass, 3 fail, 145 ignored** (including `crates/tlc/tests/workers.rs`, 7 tests of
-our own for multiple workers; `counterexample.rs`, 18 tests comparing
+**978 pass, 3 fail, 143 ignored** (including `crates/tlc/tests/workers.rs`, 7 tests of
+our own for multiple workers; `checkpoint.rs`, 25 tests: hand ports of
+`CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
+`DiskStateQueueCheckpointTest`, `FileUtilTest` and our checkpoint/recovery
+round trips and Java-interoperability tests; `counterexample.rs`, 18 tests comparing
 `CounterExample`/`ToTrace` and the `-dumpTrace` files with Java's output recorded in
 `tests/expected/ce`; `dump_states.rs`, the `-dump` tests; `dump_load_trace.rs`, the
 port of `DumpLoadTraceTest`). Every ignore has a reason; see
@@ -279,6 +285,77 @@ arguments
 `states/...` (Java's `TLCGlobals.metaRoot`) are redirected to a directory under
 the target directory.
 
+## Checkpoints and recovery
+
+`checkpoint.rs` ports `ModelChecker.checkpoint`/`recover` and
+`TLCGlobals.doCheckPoint`: `-checkpoint n` sets the interval to n minutes
+(`Integer.parseInt(n) * 60000` in int arithmetic, 0 disables); without
+`-checkpoint` the interval is Java's default of 30 minutes (+42 ms), or the
+system property `tlc2.TLCGlobals.chkpt` (ms). A checkpoint is taken by the
+periodic work (first after 3 s, then every 60 s) once the interval has passed,
+with the workers suspended (`suspendAll`; with one worker between two
+states), after the periodic liveness check, and by `ModelChecker.cleanup` when
+checkpoints are explicitly enabled, states are left and the run stopped
+because of an error (`errState`) or a time bound. Messages and their order are
+Java's: `Checkpointing of run <metadir>` / `Checkpointing completed at (...)`,
+`Starting recovery from checkpoint <dir>/`, `AAAAAA` per behavior graph
+(`LiveCheck.recover`), `Recovery completed. <fpset size> states examined.
+<queue size> states on queue.`, and the `CheckpointSettings` warnings
+(`TLC_CHECKPOINT_RECOVER_SETTINGS_MISMATCH`, `..._UNVERIFIABLE`,
+`..._REVISION_MISMATCH`; the port's revision is "development").
+
+The metadata directory is `FileUtil.makeMetaDir`'s:
+`<-metadir or specDir/states>/<yy-MM-dd-HH-mm-ss.SSS>` named after the start
+time, or the `-recover` directory (printed with Java's trailing separator).
+After a successful run it is deleted (`FileUtil.deleteDir(metadir, true)`),
+after a failed one only if empty, unless `tlc2.tool.ModelChecker.vetoCleanup`
+is true. Recovery follows `modelCheckImpl`: no ASSUME/tautology check and no
+initial states (they are regenerated only for the behavior graphs);
+"states generated" starts at the size of the recovered fingerprint set
+(`numberOfInitialStates = theFPSet.size()`), the depth counts the levels of the
+states explored after the recovery (the queued states keep their level), so
+the final distinct states, depth, violation and counterexample equal those of
+an uninterrupted run with one worker, while "states generated" is
+`distinct at the checkpoint + generated after it`.
+
+Files (Java's names and formats; Java and the port recover each other's
+checkpoints, see `tests/checkpoint.rs`):
+
+| File | Java | Interoperable |
+|---|---|---|
+| `vars.chkpt` | `InternTable.beginChkpt` (token counter, `UniqueString.write`) | yes; recovered first (`TLC.process`), so runtime-created strings keep their tokens. The port's tokens differ from Java's, and variable locations are written as -1 (Java assigns them again) |
+| `<root>-<w>.st`, `<root>-<w>.chkpt`, `<root>.st.chkpt` | `Worker.raf` trace files (`LongNat` predecessor pointer, `ShortNat` worker, fingerprint), `Worker.beginChkpt` | yes, byte-identical to Java's for the same run. The port keeps the trace in memory and appends the records added since the previous checkpoint (Java writes them as the states are found) |
+| `queue.chkpt`, pool files `<n>` | `DiskStateQueue` (`len`, `loPool`, `hiPool`, buffers; 8192 states per pool file; `TLCState.write` with Java pointers into the trace files, `.vos` values) | yes (also with `-gzip`). The port's queue is in memory: each checkpoint writes all queued states (the first 8192 in the dequeue buffer, full pool files numbered after the previous checkpoint's, the rest in the enqueue buffer) |
+| fingerprint set | `DiskFPSet.recover(TLCTrace)` | nothing is written; recovery re-inserts the trace's fingerprints (a duplicate is `SYSTEM_CHECKPOINT_RECOVERY_CORRUPT`) |
+| `nodes_<i>`, `ptrs_<i>`, `dgraph_<i>.chkpt` | `AbstractDiskGraph` (`GraphNode.write`, node-pointer file) | yes. Java appends nodes as they are added; the port rewrites the files from its in-memory graph at each checkpoint (one record per node, in first-write order). Recovery rebuilds the graph like `makeNodePtrTbl`, including Java's loss of the tableau nodes that were only recorded and its "done" flags |
+| `settings.chkpt` | `CheckpointSettings` | yes (revision `development`, so Java warns about a revision mismatch, and vice versa) |
+
+Model values are serialized as their creation index (`ModelValue.index`),
+like Java. Java system properties are read from environment variables of the
+same name: `tlc2.TLC.stopAfter` (seconds; time-bound model checking,
+`AbstractChecker.scheduleTermination`), `tlc2.TLCGlobals.chkpt`,
+`tlc2.tool.ModelChecker.vetoCleanup`.
+
+Determinism in tests: Java's tests force checkpoints with `-checkpoint
+35791` (`Integer.MAX_VALUE / 60000`, never reached) and an error or a time
+bound (`CheckpointOnViolationTest`, `CheckpointWhenTimeBoundTest` with
+`stopAfter`, translated by the generator to `.stop_after(5)`), or recover a
+pre-made checkpoint (`CodePlexBug08EWD840FL2FromCheckpointTest`, whose
+`setUp()` extracts `checkpoint.zip`: `.unzip_checkpoint(...)`). The port's own
+round-trip tests use test hooks (not Java settings):
+`checkpoint::set_test_stop_after_distinct(n, time_bound)` stops the search at
+a deterministic point (checked every 64 states) and
+`checkpoint::set_test_periodic_ms` shortens the periodic work's schedule.
+
+Not ported: checkpoints of DFID (`DFIDModelChecker`, `-dfid` ignores
+`-recover` apart from the intern table) and of distributed TLC; JMX-forced
+checkpoints (`checkpoint::force_checkpoint` is the port's equivalent). When
+recovering with fewer workers than the checkpoint, Java ignores the other
+workers' trace files; the port too, but it stops with
+`SYSTEM_CHECKPOINT_RECOVERY_CORRUPT` if a queued state's trace record is in
+one of them (Java fails later, when printing a trace). With more workers both
+fail with `FileNotFoundException` for the missing `<root>-<w>.chkpt`.
+
 ## Known divergences (not yet ported)
 
 * A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
@@ -289,8 +366,9 @@ the target directory.
   interned first, with tokens starting at 1; model values created otherwise
   (e.g. `TLCModelValue`), or a second TLC run in the same process, can still
   get tokens that differ from Java's.
-* `PERIODIC` (config) is parsed but not evaluated by the periodic work; no
-  checkpointing.
+* `PERIODIC` (config) is parsed but not evaluated by the periodic work.
+* Checkpoints: see "Checkpoints and recovery" for what differs from Java
+  (when files are written, intern tokens, DFID).
 * `.vos`: Rust de-duplicates by `Arc` pointer/interned string (Java by object
   identity), writes the variable-location field as -1, and its gzip output for
   larger data is valid but not zlib's exact encoding.

@@ -98,3 +98,36 @@ pub fn intern(s: &str) -> IStr {
     t.map.insert(leaked, d);
     IStr(d)
 }
+
+/// `InternTable.beginChkpt`: the token counter (`tokenCnt`) and every
+/// interned string with its token, in token order.
+pub fn snapshot() -> (u32, Vec<(u32, &'static str)>) {
+    let t = table().read().unwrap();
+    let mut v: Vec<(u32, &'static str)> = t.map.values().map(|d| (d.tok, d.s)).collect();
+    v.sort_unstable_by_key(|e| e.0);
+    (t.next - 1, v)
+}
+
+/// `InternTable.recover`: enter the strings of a checkpoint with their
+/// tokens and continue numbering after `token_cnt`. Java recovers the table
+/// before anything else is interned; strings that are already interned keep
+/// their token, and a token that is already taken by another string is not
+/// reused (the string then gets a fresh token when it is next interned).
+pub fn recover(token_cnt: u32, entries: &[(u32, String)]) {
+    let mut t = table().write().unwrap();
+    let mut used: std::collections::HashSet<u32> = t.map.values().map(|d| d.tok).collect();
+    for (tok, s) in entries {
+        if t.map.contains_key(s.as_str()) || *tok == 0 || used.contains(tok) {
+            continue;
+        }
+        let leaked: &'static str = Box::leak(s.clone().into_boxed_str());
+        let d: &'static IStrData = Box::leak(Box::new(IStrData {
+            tok: *tok,
+            s: leaked,
+        }));
+        used.insert(*tok);
+        t.map.insert(leaked, d);
+    }
+    let max_used = used.iter().copied().max().unwrap_or(0);
+    t.next = t.next.max(token_cnt.max(max_used) + 1);
+}

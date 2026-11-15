@@ -329,10 +329,6 @@ pub struct Features {
     pub init_action: Option<Value>,
     /// `-view`: states are printed through the VIEW.
     pub use_view: bool,
-    /// `-checkpoint n` with n > 0 (`TLCGlobals.chkptExplicitlyEnabled`).
-    pub checkpoint: bool,
-    /// `-metadir`.
-    pub metadir: Option<String>,
 }
 
 static FEATURES: std::sync::RwLock<Option<Arc<Features>>> = std::sync::RwLock::new(None);
@@ -1622,6 +1618,34 @@ pub fn error_text(e: &EvalError) -> String {
     }
 }
 
+/// A failed recovery: an I/O error (reported like Java's exceptions) or an
+/// evaluation error while the initial states are regenerated.
+enum RecoverError {
+    Io(std::io::Error),
+    Eval(EvalError),
+}
+
+impl From<std::io::Error> for RecoverError {
+    fn from(e: std::io::Error) -> Self {
+        RecoverError::Io(e)
+    }
+}
+
+/// The search was stopped by [`crate::checkpoint::set_test_stop_after_distinct`].
+static TEST_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `MP.printError(EC.GENERAL, e)` for an I/O error while checkpointing or
+/// recovering ("TLC threw an unexpected exception").
+pub fn report_io_error(e: &std::io::Error) -> i32 {
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        // Assert.fail(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, "")
+        return mp::print_error(ec::SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, &[String::new()]);
+    }
+    let (class, msg) = crate::checkpoint::java_exception(e);
+    mp::print_error(ec::GENERAL, &[mp::ec_general_msg("", class, Some(&msg))]);
+    ec::GENERAL
+}
+
 pub struct Stats {
     pub generated: u64,
     pub distinct: u64,
@@ -1637,11 +1661,8 @@ pub enum Outcome {
     Error(i32),
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct TraceRec {
-    parent: u64,
-    fp: u64,
-}
+/// A trace record (`Worker.writeState`).
+pub(crate) type TraceRec = crate::checkpoint::Rec;
 
 /// A state on the queue: the state, its trace record and its level.
 type QItem = (Arc<Vec<Value>>, u64, u32);
@@ -1689,6 +1710,8 @@ pub(crate) struct Shared {
     /// Number of workers that terminated.
     finished: std::sync::Mutex<usize>,
     finished_cv: std::sync::Condvar,
+    /// `AbstractChecker.errState != null` (a worker called `setErrState`).
+    err_state: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -1799,6 +1822,14 @@ pub struct Checker {
     init_err: Option<Arc<Vec<Value>>>,
     /// `-dump`: the states are written (`allStateWriter`).
     dump: bool,
+    /// Checkpoints and recovery (`ModelChecker.metadir`, `fromChkpt`); None
+    /// for the workers' views and runs without a metadata directory.
+    pub ckpt: Option<Box<crate::checkpoint::Run>>,
+    /// `AbstractChecker.errState != null`.
+    err_state: std::cell::Cell<bool>,
+    /// The trace records of workers 1.. recovered from a checkpoint (worker
+    /// 0's are in `trace`).
+    recovered_traces: Vec<Vec<TraceRec>>,
 }
 
 /// `TLCGlobals.progressInterval` (ms).
@@ -1865,6 +1896,9 @@ impl Checker {
             bfs_actions: Arc::default(),
             init_err: None,
             dump: crate::dump::on(),
+            ckpt: None,
+            err_state: std::cell::Cell::new(false),
+            recovered_traces: vec![],
         }
     }
 
@@ -2000,6 +2034,7 @@ impl Checker {
     /// stops the other workers (`printTraceAndStop` -> `finishAll`).
     fn claim_error(&self) -> bool {
         let Some(p) = self.par.as_ref() else {
+            self.err_state.set(true);
             return true;
         };
         if p.claimed.get() {
@@ -2011,15 +2046,20 @@ impl Checker {
             p.sh.unlock_errors(p.wid);
             return false;
         }
+        p.sh.err_state.store(true, SeqCst);
         p.sh.done.store(true, SeqCst);
         p.claimed.set(true);
         p.sh.queue.finish_all();
         true
     }
 
-    /// `synchronized (tlc)` around the report of a `-continue` violation.
+    /// `synchronized (tlc)` around the report of a `-continue` violation
+    /// (`setErrState` with `TLCGlobals.continuation`).
     fn lock_errors(&self) {
+        self.err_state.set(true);
         if let Some(p) = &self.par {
+            p.sh.err_state
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             p.sh.lock_errors(p.wid);
         }
     }
@@ -2040,21 +2080,42 @@ impl Checker {
             return false;
         }
         self.periodic.tick = 0;
+        if crate::checkpoint::test_stop_due(self.seen.len() as u64) {
+            self.test_stop();
+        }
         matches!(self.periodic.next, Some(t) if std::time::Instant::now() >= t)
+    }
+
+    /// [`crate::checkpoint::set_test_stop_after_distinct`] reached: stop
+    /// the search (`ModelChecker.stop()`) as if it was time-bound.
+    #[cold]
+    fn test_stop(&self) {
+        crate::modules::EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        if crate::checkpoint::take_test_stop() {
+            TEST_STOPPED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// `ModelChecker.doPeriodicWork` followed by the progress report of
     /// `runTLCContinueDoing`. Returns the outcome if a liveness violation (or
     /// an error) was found on the current behavior graph.
     fn do_periodic_work(&mut self) -> Option<Outcome> {
-        if self.has_live() {
-            let due = self.periodic.runtime_ratio < LIVENESS_RATIO
-                && self.with_live(|l| l.do_live_check()).unwrap_or(false);
-            if due {
-                // theStateQueue.suspendAll(): with several workers, check the
-                // graph once all of them wait for a state.
-                let suspended = self.par.as_ref().is_none_or(|p| p.sh.queue.suspend_all());
-                if suspended {
+        // Remember if a checkpoint should be taken (TLCGlobals.doCheckPoint
+        // restarts its interval).
+        let create = self.ckpt.is_some() && crate::checkpoint::do_checkpoint();
+        let live_due = self.has_live()
+            && self.periodic.runtime_ratio < LIVENESS_RATIO
+            && self.with_live(|l| l.do_live_check()).unwrap_or(false);
+        if !live_due && !create {
+            if self.has_live() {
+                self.update_runtime_ratio(0);
+            }
+        } else {
+            // theStateQueue.suspendAll(): with several workers, wait until
+            // all of them wait for a state.
+            let suspended = self.par.as_ref().is_none_or(|p| p.sh.queue.suspend_all());
+            if suspended {
+                if self.has_live() && self.periodic.runtime_ratio < LIVENESS_RATIO {
                     let t0 = std::time::Instant::now();
                     match self.with_live(|l| l.periodic_check()) {
                         Some(Ok(crate::liveness::LiveResult::Violated)) => {
@@ -2066,12 +2127,18 @@ impl Checker {
                         _ => {}
                     }
                     self.update_runtime_ratio(t0.elapsed().as_millis() as u64);
-                    if let Some(p) = &self.par {
-                        p.sh.queue.resume_all();
-                    }
+                } else if self.has_live() && self.periodic.runtime_ratio > LIVENESS_RATIO {
+                    self.update_runtime_ratio(0);
                 }
-            } else {
-                self.update_runtime_ratio(0);
+                if create {
+                    // checkpoint() resumes the workers once the files are
+                    // written.
+                    if let Err(e) = self.checkpoint() {
+                        return Some(Outcome::Error(report_io_error(&e)));
+                    }
+                } else if let Some(p) = &self.par {
+                    p.sh.queue.resume_all();
+                }
             }
         }
         if self.par.as_ref().is_some_and(|p| p.sh.queue.is_finished()) {
@@ -2099,9 +2166,124 @@ impl Checker {
             ],
         );
         self.periodic.next = Some(
-            std::time::Instant::now() + std::time::Duration::from_millis(PROGRESS_INTERVAL_MS),
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(
+                    crate::checkpoint::test_periodic_ms().unwrap_or(PROGRESS_INTERVAL_MS),
+                ),
         );
         None
+    }
+
+    /// `ModelChecker.checkpoint`: write the state queue, the trace, the
+    /// intern table, the behavior graphs and the settings sidecar, resume
+    /// the (suspended) workers and commit the files.
+    fn checkpoint(&mut self) -> std::io::Result<()> {
+        let mut ck = self.ckpt.take().expect("checkpointing without a metadir");
+        let r = self.checkpoint0(&mut ck);
+        self.ckpt = Some(ck);
+        if r.is_err() {
+            if let Some(p) = &self.par {
+                p.sh.queue.resume_all();
+            }
+        }
+        r
+    }
+
+    fn checkpoint0(&mut self, ck: &mut crate::checkpoint::Run) -> std::io::Result<()> {
+        use crate::checkpoint as cp;
+        ck.meta.ensure()?;
+        mp::print_message(
+            ec::TLC_CHECKPOINT_START,
+            std::slice::from_ref(&ck.meta.path),
+        );
+        let dir = ck.meta.dir();
+        // Trace (Worker.beginChkpt): first, the queue refers to its records.
+        match &self.par {
+            None => ck.trace.begin_chkpt(&dir, &ck.root, &[&self.trace[..]])?,
+            Some(p) => {
+                let guards: Vec<_> =
+                    p.sh.traces
+                        .iter()
+                        .map(|t| crate::parallel::lock(&t.0))
+                        .collect();
+                let slices: Vec<&[TraceRec]> = guards.iter().map(|g| &g[..]).collect();
+                ck.trace.begin_chkpt(&dir, &ck.root, &slices)?;
+            }
+        }
+        // DiskStateQueue.beginChkpt
+        let tf = &ck.trace;
+        fn item<'a>(
+            tf: &crate::checkpoint::TraceFiles,
+            q: &'a QItem,
+        ) -> (&'a [Value], i32, i64, i32) {
+            let (w, uid) = tf.java_ptr(q.1);
+            (&q.0[..], w, uid, q.2 as i32)
+        }
+        let pools = match &self.par {
+            None => cp::queue_begin_chkpt(
+                &dir,
+                self.queue.len() as i64,
+                self.queue.iter().map(|q| item(tf, q)),
+                self.queue.len(),
+                ck.pools,
+            )?,
+            Some(p) => p.sh.queue.with_items(|q| {
+                cp::queue_begin_chkpt(
+                    &dir,
+                    q.len() as i64,
+                    q.iter().map(|x| item(tf, x)),
+                    q.len(),
+                    ck.pools,
+                )
+            })?,
+        };
+        cp::intern_begin_chkpt(&dir)?;
+        if let Some(r) = self.with_live(|l| l.begin_chkpt(&dir)) {
+            r?;
+        }
+        let settings = ck.settings(self.workers);
+        settings.begin_chkpt()?;
+        // Resume the workers' exploration before committing.
+        if let Some(p) = &self.par {
+            p.sh.queue.resume_all();
+        }
+        cp::queue_commit_chkpt(&dir, ck.pools)?;
+        ck.pools = pools;
+        ck.trace.commit_chkpt(&dir, &ck.root)?;
+        cp::intern_commit_chkpt(&dir)?;
+        if let Some(r) = self.with_live(|l| l.commit_chkpt(&dir)) {
+            r?;
+        }
+        settings.commit_chkpt()?;
+        mp::print_message(ec::TLC_CHECKPOINT_END, &[]);
+        Ok(())
+    }
+
+    /// `ModelChecker.cleanup`: take a checkpoint if the search did not
+    /// finish because of an error or a time bound (and checkpoints are
+    /// explicitly enabled), then delete the metadata directory unless
+    /// vetoed.
+    fn cleanup(&mut self, success: bool) {
+        if self.ckpt.is_none() {
+            return;
+        }
+        let mut veto = crate::checkpoint::veto_cleanup();
+        let time_bound = crate::checkpoint::is_time_bound()
+            || TEST_STOPPED.load(std::sync::atomic::Ordering::SeqCst);
+        if crate::checkpoint::explicitly_enabled()
+            && self.queue_len() > 0
+            && (self.err_state.get() || time_bound)
+        {
+            if let Err(e) = self.checkpoint() {
+                report_io_error(&e);
+            }
+            veto = true;
+        }
+        if !veto {
+            if let Some(ck) = &self.ckpt {
+                ck.meta.cleanup(success);
+            }
+        }
     }
 
     /// `ModelChecker.updateRuntimeRatio`.
@@ -2213,6 +2395,13 @@ impl Checker {
     /// Run model checking; prints TLC messages and returns the outcome.
     pub fn run(&mut self) -> Outcome {
         let start = std::time::Instant::now();
+        TEST_STOPPED.store(false, std::sync::atomic::Ordering::SeqCst);
+        // AbstractChecker: scheduleTermination (tlc2.TLC.stopAfter).
+        let _timer = if self.ckpt.is_some() {
+            crate::checkpoint::StopTimer::start()
+        } else {
+            None
+        };
         if self.m.spec.module_names.iter().any(|m| m == "TLCExt") {
             TRACE_CTX.with(|t| {
                 *t.borrow_mut() = Some(TraceCtx {
@@ -2239,26 +2428,9 @@ impl Checker {
         };
         if !self.skip_summary {
             self.print_summary(outcome == Outcome::Success || self.summary_as_success);
-            // ModelChecker.cleanup: checkpoint if an error was found and states are left.
-            let f = features();
-            if f.checkpoint && outcome != Outcome::Success && self.queue_len() > 0 {
-                let now = mp::now();
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_millis())
-                    .unwrap_or(0);
-                let stamp = format!(
-                    "{}.{:03}",
-                    now.get(2..).unwrap_or("").replace([' ', ':'], "-"),
-                    ms
-                );
-                let dir = match &f.metadir {
-                    Some(d) => d.clone(),
-                    None => format!("states/{}", stamp),
-                };
-                mp::print_message(ec::TLC_CHECKPOINT_START, &[dir]);
-                mp::print_message(ec::TLC_CHECKPOINT_END, &[]);
-            }
+            // ModelChecker.cleanup: checkpoint if an error was found (or the
+            // search was time-bound) and states are left.
+            self.cleanup(outcome == Outcome::Success || self.summary_as_success);
         }
         let _ = start;
         outcome
@@ -2283,6 +2455,11 @@ impl Checker {
             p.tick.set(t);
             if t % 64 == 1 {
                 self.update_runtime_shared();
+                if crate::checkpoint::test_stop_armed()
+                    && crate::checkpoint::test_stop_due(p.sh.distinct())
+                {
+                    self.test_stop();
+                }
             }
             return;
         }
@@ -2302,10 +2479,94 @@ impl Checker {
         r.diameter.store(self.depth_total() as i64, Relaxed);
     }
 
-    fn run_inner(&mut self) -> Result<Outcome, EvalError> {
-        let spec = self.m.spec.clone();
-        self.update_runtime();
-        crate::modules::INITIAL_STATES.store(0, std::sync::atomic::Ordering::Relaxed);
+    /// `ModelChecker.recover`: restore the trace, the state queue, the
+    /// fingerprint set (from the trace) and the behavior graphs of the
+    /// checkpoint `fromChkpt`.
+    fn recover(&mut self) -> Result<(), RecoverError> {
+        use crate::checkpoint as cp;
+        let ck = self.ckpt.as_ref().expect("recovery without a checkpoint");
+        let from = ck.from.clone().expect("recovery without a checkpoint");
+        let root = ck.root.clone();
+        mp::print_message(
+            ec::TLC_CHECKPOINT_RECOVER_START,
+            std::slice::from_ref(&from),
+        );
+        let dir = std::path::PathBuf::from(&from);
+        // Warn before the trace, queue and fingerprints are restored.
+        ck.settings(self.workers).recover()?;
+        let (tf, mut recs) = cp::TraceFiles::recover(&dir, &root, self.workers)?;
+        let (len, states, pools) = cp::queue_recover(&dir, self.m.spec.vars.len())?;
+        // DiskFPSet.recover(TLCTrace): the fingerprints of the trace.
+        for t in &recs {
+            for r in t {
+                if !self.seen.insert(r.fp) {
+                    return Err(RecoverError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "",
+                    )));
+                }
+            }
+        }
+        for q in states {
+            let Some(idx) = tf.index_of(q.worker, q.uid) else {
+                return Err(RecoverError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "",
+                )));
+            };
+            self.queue
+                .push_back((Arc::new(q.values), idx, q.level.max(0) as u32));
+        }
+        let mut it = recs.drain(..);
+        self.trace = it.next().unwrap_or_default();
+        self.recovered_traces = it.collect();
+        TRACE_CTX.with(|t| {
+            if let Some(t) = t.borrow_mut().as_mut() {
+                t.recs = self.trace.iter().map(|r| (r.parent, r.fp)).collect();
+            }
+        });
+        if self.live.is_some() {
+            // Liveness checking needs the initial states, which are not part
+            // of the checkpoint (tool.getInitStates -> liveCheck.addInitState).
+            let spec = self.m.spec.clone();
+            let init = self.m.init.clone();
+            let mut inits: Vec<Vec<Value>> = vec![];
+            let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                if let Some(s) = complete(st) {
+                    inits.push(s);
+                }
+                Ok(true)
+            };
+            crate::modules::set_current_state_fp(None);
+            init_states(&spec, &init, &mut sink).map_err(RecoverError::Eval)?;
+            for s in inits {
+                let fp = self.fingerprint(&s).map_err(RecoverError::Eval)?;
+                let s = Arc::new(s);
+                let live = self.live.as_mut().expect("liveness");
+                live.add_init_state(&s, fp).map_err(RecoverError::Eval)?;
+            }
+            self.live.as_mut().expect("liveness").recover(&dir)?;
+        }
+        mp::print_message(
+            ec::TLC_CHECKPOINT_RECOVER_END,
+            &[self.seen.len().to_string(), len.to_string()],
+        );
+        // Not all states are true initial states, but who cares at this point?
+        self.stats.generated = self.seen.len() as u64;
+        crate::modules::INITIAL_STATES.store(
+            self.stats.generated as i64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let ck = self.ckpt.as_mut().expect("recovery without a checkpoint");
+        ck.trace = tf;
+        ck.pools = pools;
+        Ok(())
+    }
+
+    /// `ModelChecker.doInit` and the report of the initial states. Returns
+    /// the outcome if model checking stops.
+    fn init_phase(&mut self, spec: &Arc<Spec>) -> Result<Option<Outcome>, EvalError> {
+        let spec = spec.clone();
         mp::print_message(ec::TLC_COMPUTING_INIT, &[]);
         // ---- initial states (ModelChecker.doInit / DoInitFunctor)
         let mut violation: Option<Outcome> = None;
@@ -2352,9 +2613,9 @@ impl Checker {
                 if failed {
                     // result = MP.printError(EC.TLC_NESTED_EXPRESSION, ...)
                     mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
-                    return Ok(Outcome::Error(ec::TLC_NESTED_EXPRESSION));
+                    return Ok(Some(Outcome::Error(ec::TLC_NESTED_EXPRESSION)));
                 }
-                return Ok(Outcome::Error(code));
+                return Ok(Some(Outcome::Error(code)));
             }
         }
         if let Some(o) = violation {
@@ -2379,7 +2640,7 @@ impl Checker {
                     let _ = check_post_conditions(&spec);
                 }
             }
-            return Ok(o);
+            return Ok(Some(o));
         }
         if let Some((e, err_state)) = failure {
             // Initial state computation fails with an exception.
@@ -2395,7 +2656,7 @@ impl Checker {
                         };
                         report_failure(&e2);
                         self.skip_summary = true;
-                        return Ok(Outcome::Error(ec::GENERAL));
+                        return Ok(Some(Outcome::Error(ec::GENERAL)));
                     }
                     mp::print_error(
                         ec::TLC_INITIAL_STATE,
@@ -2447,14 +2708,14 @@ impl Checker {
                     .as_ref()
                     .filter(|s| state_fingerprint(&spec, &self.m.fp, s).is_err());
                 if let Some(c) = self.report_replay_fingerprint(re, fp_state.map(|v| &v[..])) {
-                    return Ok(Outcome::Error(c));
+                    return Ok(Some(Outcome::Error(c)));
                 }
             }
             let stack = crate::eval::callstack::take(&spec);
             if replay_failed {
                 code = mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
             }
-            return Ok(Outcome::Error(code));
+            return Ok(Some(Outcome::Error(code)));
         }
         let n = self.stats.generated;
         crate::modules::INITIAL_STATES.store(n as i64, std::sync::atomic::Ordering::Relaxed);
@@ -2466,6 +2727,30 @@ impl Checker {
                 ec::TLC_INIT_GENERATED2,
                 &[n.to_string(), plural.into(), self.seen.len().to_string()],
             );
+        }
+        Ok(None)
+    }
+
+    fn run_inner(&mut self) -> Result<Outcome, EvalError> {
+        let spec = self.m.spec.clone();
+        self.update_runtime();
+        crate::modules::INITIAL_STATES.store(0, std::sync::atomic::Ordering::Relaxed);
+        let recovering = self.ckpt.as_ref().is_some_and(|c| c.from.is_some());
+        if recovering {
+            // ModelChecker.recover()
+            match self.recover() {
+                Ok(()) => {}
+                Err(RecoverError::Io(e)) => {
+                    self.skip_summary = true;
+                    return Ok(Outcome::Error(report_io_error(&e)));
+                }
+                Err(RecoverError::Eval(e)) => {
+                    self.skip_summary = true;
+                    return Err(e);
+                }
+            }
+        } else if let Some(o) = self.init_phase(&spec)? {
+            return Ok(o);
         }
         self.update_runtime();
 
@@ -2487,8 +2772,12 @@ impl Checker {
 
         // ---- BFS
         self.bfs_actions = Arc::new(self.m.actions.clone());
-        self.periodic.next =
-            Some(std::time::Instant::now() + std::time::Duration::from_millis(FIRST_PERIODIC_MS));
+        self.periodic.next = Some(
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(
+                    crate::checkpoint::test_periodic_ms().unwrap_or(FIRST_PERIODIC_MS),
+                ),
+        );
         if self.workers > 1 {
             if let Some(o) = self.run_workers() {
                 return Ok(o);
@@ -2561,6 +2850,15 @@ impl Checker {
             .collect();
         // DoInitFunctor: the initial states are written to worker 0's trace.
         traces[0] = Padded(std::sync::Mutex::new(std::mem::take(&mut self.trace)));
+        // The other workers' records recovered from a checkpoint.
+        for (w, t) in std::mem::take(&mut self.recovered_traces)
+            .into_iter()
+            .enumerate()
+        {
+            if w + 1 < n {
+                traces[w + 1] = Padded(std::sync::Mutex::new(t));
+            }
+        }
         let sh = Arc::new(Shared {
             init_generated: self.stats.generated,
             init_distinct: self.seen.len() as u64,
@@ -2577,6 +2875,7 @@ impl Checker {
             live: std::sync::Mutex::new(self.live.take()),
             finished: std::sync::Mutex::new(0),
             finished_cv: std::sync::Condvar::new(),
+            err_state: std::sync::atomic::AtomicBool::new(false),
         });
         let view = |wid: usize, is_worker: bool| Par {
             sh: sh.clone(),
@@ -2671,8 +2970,11 @@ impl Checker {
                 }
                 let now = std::time::Instant::now();
                 if self.periodic.next.is_none_or(|t| t <= now) {
-                    self.periodic.next =
-                        Some(now + std::time::Duration::from_millis(PROGRESS_INTERVAL_MS));
+                    self.periodic.next = Some(
+                        now + std::time::Duration::from_millis(
+                            crate::checkpoint::test_periodic_ms().unwrap_or(PROGRESS_INTERVAL_MS),
+                        ),
+                    );
                 }
             }
             for h in handles {
@@ -2693,6 +2995,9 @@ impl Checker {
             }
         }
         self.stats.depth = self.stats.depth.max(sh.depth.load(Relaxed));
+        if sh.err_state.load(SeqCst) {
+            self.err_state.set(true);
+        }
         self.live = lock(&sh.live).take();
         self.update_runtime_shared();
         if let Some(o) = periodic_outcome {

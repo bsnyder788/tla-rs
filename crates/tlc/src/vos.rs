@@ -11,7 +11,7 @@
 //!   `StringValue` object), which can produce fewer back references.
 //! - A model value is written as its index in `ModelValue.mvs`; the port keeps
 //!   that table here ([`model_value_index`]) and numbers model values in the
-//!   order they are first serialized or registered.
+//!   order they are created (Java's `ModelValue.index`).
 //! - `UniqueString.getVarLoc()` is written as -1 (the port does not attach
 //!   variable locations to interned strings).
 //! - With compression (`TLCGlobals.useGZIP`), the output is a valid gzip
@@ -91,6 +91,12 @@ pub fn model_value_index(mv: &Value) -> i16 {
     (t.len() - 1) as i16
 }
 
+/// `new ModelValue(str)`: register a newly created model value (its index
+/// is the number of model values created before it).
+pub(crate) fn register_model_value(mv: Value) {
+    MVS.lock().unwrap().push(mv);
+}
+
 fn model_value_at(idx: i16) -> io::Result<Value> {
     MVS.lock()
         .unwrap()
@@ -134,13 +140,13 @@ fn unique_string_with_tok(s: String, tok: i32) -> IStr {
 
 /// Java chars of a string: `String.getBytes(int, int, byte[], int)` keeps
 /// the low byte of each UTF-16 unit.
-fn java_low_bytes(s: &str) -> Vec<u8> {
+pub(crate) fn java_low_bytes(s: &str) -> Vec<u8> {
     s.encode_utf16().map(|c| c as u8).collect()
 }
 
 /// `BufferedDataInputStream.readString(n)`: each byte becomes the char
 /// `(char) byte`, i.e. sign-extended.
-fn java_chars_of_bytes(b: &[u8]) -> String {
+pub(crate) fn java_chars_of_bytes(b: &[u8]) -> String {
     let units: Vec<u16> = b.iter().map(|&x| x as i8 as i16 as u16).collect();
     String::from_utf16_lossy(&units)
 }

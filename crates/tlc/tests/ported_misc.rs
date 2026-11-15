@@ -5508,7 +5508,7 @@ fn tlc_ext_trace_test() {
 /// Java: `tlc2.tool.checkpoint.CheckpointOnViolationTest#testSpec`
 #[test]
 fn checkpoint_on_violation_test() {
-    let t = Setup::new("DieHard").run();
+    let t = Setup::new("DieHard").checkpoint(35791).run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -5545,9 +5545,12 @@ fn checkpoint_on_violation_test() {
 
 /// Java: `tlc2.tool.checkpoint.CheckpointWhenTimeBoundTest#testSpec`
 #[test]
-#[ignore = "port: overrides setUp() in CheckpointWhenTimeBoundTest"]
 fn checkpoint_when_time_bound_test() {
-    let t = Setup::new("InfiniteStateSpace").path("checkpoint").run();
+    let t = Setup::new("InfiniteStateSpace")
+        .path("checkpoint")
+        .stop_after(5)
+        .checkpoint(35791)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",

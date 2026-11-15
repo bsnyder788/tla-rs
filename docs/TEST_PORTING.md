@@ -14,11 +14,11 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 131 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 129 |
 | Unit tests ported by hand | 23 | 267 | 267 | 13 |
-| Ported in `crates/tla-front/tests` (data-driven) | 20 | 29 | see below | see below |
-| Not yet ported | 141 | 879 | 0 | - |
-| **All** | 890 | 1883 | 975 | 144 |
+| Ported in `crates/tla-front/tests` (data-driven) | 24 | 43 | see below | see below |
+| Not yet ported | 137 | 865 | 0 | - |
+| **All** | 890 | 1883 | 975 | 142 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -470,7 +470,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.ViewMapTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.checkpoint.CheckpointOnViolationTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.checkpoint.CheckpointOnViolationTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.checkpoint.CheckpointWhenTimeBoundTest` | `ported_misc.rs` | 1 | ignored: port: overrides setUp() in CheckpointWhenTimeBoundTest |
+| `tlc2.tool.checkpoint.CheckpointWhenTimeBoundTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.coverage.ACoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.coverage.BCoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.coverage.CCoverageTest` | `ported_coverage.rs` | 1 | ported |
@@ -530,7 +530,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.CodePlexBug08AgentRingTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.CodePlexBug08EWD840FL1Test` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.CodePlexBug08EWD840FL1Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.liveness.CodePlexBug08EWD840FL2FromCheckpointTest` | `ported_liveness.rs` | 1 | ignored: port: overrides setUp() in CodePlexBug08EWD840FL2FromCheckpointTest; setup: unknown identifier `BASE_DIR` |
+| `tlc2.tool.liveness.CodePlexBug08EWD840FL2FromCheckpointTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.CodePlexBug08EWD840FL2Test` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.CodePlexBug08EWD840FL2Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.CodePlexBug08EWD840FL3Test` | `ported_liveness.rs` | 1 | ported |
@@ -861,8 +861,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.EvalControlTest` | 2 | - | not yet ported: Tool / TLC internals unit tests: not ported |
 | `tlc2.tool.SimulationWorkerTest` | 7 | - | not yet ported: Tool / TLC internals unit tests: not ported |
 | `tlc2.tool.SimulatorTest` | 1 | - | not yet ported: Tool / TLC internals unit tests: not ported |
-| `tlc2.tool.checkpoint.CheckpointRecoverySettingsTest` | 2 | - | not yet ported: checkpointing: not implemented |
-| `tlc2.tool.checkpoint.CheckpointSettingsTest` | 7 | - | not yet ported: checkpointing: not implemented |
+| `tlc2.tool.checkpoint.CheckpointRecoverySettingsTest` | 2 | `crates/tlc/tests/checkpoint.rs` | hand-ported (TLC runs through tlc::driver) |
+| `tlc2.tool.checkpoint.CheckpointSettingsTest` | 7 | `crates/tlc/tests/checkpoint.rs` | hand-ported against tlc::checkpoint::CheckpointSettings |
 | `tlc2.tool.coverage.OpApplNodeWrapperTest` | 4 | - | not yet ported: coverage internals: not implemented |
 | `tlc2.tool.distributed.DieHardDistributedTLCTest` | 1 | - | not yet ported: distributed TLC (RMI): out of scope |
 | `tlc2.tool.distributed.EWD840DistributedTLCTest` | 1 | - | not yet ported: distributed TLC (RMI): out of scope |
@@ -904,7 +904,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.TableauNodePtrTableTest` | 9 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
 | `tlc2.tool.queue.DiskByteArrayQueueUnicodeTest` | 2 | - | not yet ported: disk state queue implementations: no Rust counterpart |
 | `tlc2.tool.queue.DiskPoolWriterTest` | 2 | - | not yet ported: disk state queue implementations: no Rust counterpart |
-| `tlc2.tool.queue.DiskStateQueueCheckpointTest` | 2 | - | not yet ported: disk state queue implementations: no Rust counterpart |
+| `tlc2.tool.queue.DiskStateQueueCheckpointTest` | 2 | `crates/tlc/tests/checkpoint.rs` | hand-ported against the queue checkpoint files (tlc::checkpoint::queue_*) |
 | `tlc2.tool.queue.ModelValueSerializationTest` | 3 | - | not yet ported: disk state queue implementations: no Rust counterpart |
 | `tlc2.tool.queue.StateQueueTest` | 9 | - | not yet ported: disk state queue implementations: no Rust counterpart |
 | `tlc2.tool.simulation.SimulationWorkerTest` | 12 | - | not yet ported: simulation internals: not ported |
@@ -946,7 +946,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.value.impl.ValueTest` | 1 | `unit_value.rs` | ported by hand (1 tests, 0 ignored) |
 | `util.BufferedDataInputStreamTest` | 7 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
 | `util.ExecutionStatisticsCollectorTest` | 14 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
-| `util.FileUtilTest` | 3 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
+| `util.FileUtilTest` | 3 | `crates/tlc/tests/checkpoint.rs` | hand-ported against tlc::checkpoint::MetaDir (FileUtil.makeMetaDir) |
 | `util.MonolithSpecExtractorTest` | 5 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
 | `util.SimpleFilenameToStreamTest` | 8 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
 | `util.TLCRuntimeTest` | 1 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |

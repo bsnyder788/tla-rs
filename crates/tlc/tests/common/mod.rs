@@ -57,8 +57,8 @@ pub struct Setup {
     /// `ModelCheckerTestCase.noGenerateSpec()` (default false: the Java
     /// harness runs TLC with `-generateSpecTE -teSpecOutDir ...`).
     pub no_generate_spec: bool,
-    /// Name of the test whose per-test overrides (`NO_DEBUGGER`,
-    /// `CHECKPOINT`) apply (default: the running test).
+    /// Name of the test whose per-test overrides (`NO_DEBUGGER`) apply
+    /// (default: the running test).
     pub name: Option<String>,
     /// Simple name of the Java test class (`getTESpecOutDir()` writes
     /// `<class>TTrace.tla`); defaults to the running test's name.
@@ -88,6 +88,15 @@ pub struct Setup {
     /// `ModelCheckerTestCase.doDump()` (default true: `-dump dot
     /// ${metadir}/<test>.dot`).
     pub dump_dot: bool,
+    /// `ModelCheckerTestCase.doCheckpoint()` (default 0: `-checkpoint 0`).
+    pub checkpoint: i64,
+    /// `System.setProperty("tlc2.TLC.stopAfter", n)` in `setUp()`.
+    pub stop_after: Option<i64>,
+    /// `setUp()` extracts `<test-model>/<dir>/<zip>` into `<dir>` (a
+    /// pre-made checkpoint): the port extracts it into a temporary
+    /// directory and redirects arguments under `${BASE_DIR}/test-model/<dir>/`
+    /// there.
+    pub unzip: Option<(String, String)>,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
@@ -213,9 +222,6 @@ const NO_DEBUGGER: &[&str] = &[
     "value_semantics_assume_test",
 ];
 
-/// `ModelCheckerTestCase.doCheckpoint()` overrides (default 0).
-const CHECKPOINT: &[(&str, &str)] = &[("checkpoint_on_violation_test", "35791")];
-
 /// Name of the running test (libtest names the test thread after the test).
 fn test_name() -> String {
     std::thread::current()
@@ -257,7 +263,26 @@ impl Setup {
             coverage: true,
             dump_trace: true,
             dump_dot: true,
+            checkpoint: 0,
+            stop_after: None,
+            unzip: None,
         }
+    }
+    /// `doCheckpoint()` overridden (minutes).
+    pub fn checkpoint(mut self, minutes: i64) -> Self {
+        self.checkpoint = minutes;
+        self
+    }
+    /// `setUp()` sets the system property `tlc2.TLC.stopAfter` (seconds).
+    pub fn stop_after(mut self, secs: i64) -> Self {
+        self.stop_after = Some(secs);
+        self
+    }
+    /// `setUp()` extracts the zip archive `zip` of the model directory
+    /// `dir` (`CodePlexBug08EWD840FL2FromCheckpointTest`).
+    pub fn unzip_checkpoint(mut self, dir: &str, zip: &str) -> Self {
+        self.unzip = Some((dir.to_string(), zip.to_string()));
+        self
     }
     /// `doDump()` overridden.
     pub fn dump_dot(mut self, on: bool) -> Self {
@@ -473,12 +498,21 @@ impl Setup {
             .and_then(|v| v.parse::<usize>().ok())
             .map_or(self.workers, |n| n.max(self.workers));
         args.extend(["-workers".to_string(), workers.to_string()]);
-        let chk = CHECKPOINT
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|x| x.1)
-            .unwrap_or("0");
-        args.extend(["-checkpoint".to_string(), chk.to_string()]);
+        args.extend(["-checkpoint".to_string(), self.checkpoint.to_string()]);
+        // ModelCheckerTestCase: `-metadir states/<class>` (TLCGlobals.metaRoot).
+        let metadir = meta_root().join(format!("{}-{}", exe_name(), name));
+        args.extend([
+            "-metadir".to_string(),
+            metadir.to_string_lossy().to_string(),
+        ]);
+        // setUp(): a pre-made checkpoint extracted from a zip archive.
+        let unzipped = self.unzip.as_ref().map(|(d, zip)| {
+            let dest =
+                std::env::temp_dir().join(format!("tlc-unzip-{}-{}", std::process::id(), name));
+            let _ = std::fs::remove_dir_all(&dest);
+            unzip(&base_path().join(d).join(zip), &dest);
+            (format!("${{BASE_DIR}}/test-model/{}/", d), dest)
+        });
         // The files the harness has TLC write (removed after the run: no
         // test reads them, and state graphs can be large).
         let mut harness_files: Vec<PathBuf> = vec![];
@@ -504,13 +538,22 @@ impl Setup {
         }
         // Java resolves "states/..." (TLCGlobals.metaRoot) against its working
         // directory; keep such files out of the source tree.
-        args.extend(self.extra.iter().map(|a| match a.strip_prefix("states/") {
-            Some(rest) => meta_root().join(rest).to_string_lossy().to_string(),
-            None => a.clone(),
+        args.extend(self.extra.iter().map(|a| {
+            if let Some((prefix, dest)) = &unzipped {
+                if let Some(rest) = a.strip_prefix(prefix.as_str()) {
+                    return dest.join(rest).to_string_lossy().to_string();
+                }
+            }
+            match a.strip_prefix("states/") {
+                Some(rest) => meta_root().join(rest).to_string_lossy().to_string(),
+                None => a.clone(),
+            }
         }));
         args.push(dir.join(&self.spec).to_string_lossy().to_string());
 
         let lib_paths = self.lib_paths.clone();
+        // System.setProperty("tlc2.TLC.stopAfter", ...) (cleared after the run).
+        tlc::checkpoint::set_stop_after(self.stop_after);
         let (tx, rx) = mpsc::channel();
         let recorder = Recorder::new_arc();
         let rec2 = recorder.clone();
@@ -540,6 +583,12 @@ impl Setup {
             })
             .expect("spawn TLC thread");
         let res = rx.recv_timeout(timeout());
+        tlc::checkpoint::set_stop_after(None);
+        if let Some((_, d)) = &unzipped {
+            if res.is_ok() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
         if res.is_ok() {
             for f in &harness_files {
                 let _ = std::fs::remove_file(f);
@@ -570,6 +619,53 @@ impl Setup {
             }
             Err(_) => panic!("TLC timed out after {:?} (spec {})", timeout(), self.spec),
         }
+    }
+}
+
+/// Extract the zip archive `zip` into `dest` (stored and deflated entries).
+pub fn unzip(zip: &std::path::Path, dest: &std::path::Path) {
+    let data = std::fs::read(zip).unwrap_or_else(|e| panic!("{}: {}", zip.display(), e));
+    let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]) as usize;
+    let u32_at =
+        |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+    // The central directory (sizes are reliable there, not always in the
+    // local headers).
+    let eocd = (0..data.len().saturating_sub(21))
+        .rev()
+        .find(|&i| data[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .expect("zip: no end of central directory");
+    let n = u16_at(eocd + 10);
+    let mut p = u32_at(eocd + 16);
+    for _ in 0..n {
+        assert_eq!(
+            &data[p..p + 4],
+            &[0x50, 0x4b, 0x01, 0x02],
+            "zip: bad central header"
+        );
+        let method = u16_at(p + 10);
+        let csize = u32_at(p + 20);
+        let name_len = u16_at(p + 28);
+        let extra_len = u16_at(p + 30);
+        let comment_len = u16_at(p + 32);
+        let local = u32_at(p + 42);
+        let name = String::from_utf8_lossy(&data[p + 46..p + 46 + name_len]).to_string();
+        p += 46 + name_len + extra_len + comment_len;
+        let out = dest.join(&name);
+        if name.ends_with('/') {
+            std::fs::create_dir_all(&out).expect("zip: create dir");
+            continue;
+        }
+        let start = local + 30 + u16_at(local + 26) + u16_at(local + 28);
+        let raw = &data[start..start + csize];
+        let bytes = match method {
+            0 => raw.to_vec(),
+            8 => tlc::vos::gzip::inflate(raw).expect("zip: inflate").0,
+            m => panic!("zip: unsupported method {}", m),
+        };
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).expect("zip: create dir");
+        }
+        std::fs::write(&out, bytes).expect("zip: write");
     }
 }
 

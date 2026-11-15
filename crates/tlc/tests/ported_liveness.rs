@@ -901,9 +901,17 @@ fn code_plex_bug08_ewd840_fl1_test() {
 
 /// Java: `tlc2.tool.liveness.CodePlexBug08EWD840FL2FromCheckpointTest#testSpec`
 #[test]
-#[ignore = "port: overrides setUp() in CodePlexBug08EWD840FL2FromCheckpointTest; setup: unknown identifier `BASE_DIR`"]
 fn code_plex_bug08_ewd840_fl2_from_checkpoint_test() {
-    let t = Setup::new("?").run();
+    let t = Setup::new("EWD840MC2")
+        .path("CodePlexBug08")
+        .args(&[
+            "-gzip",
+            "-recover",
+            "${BASE_DIR}/test-model/CodePlexBug08/checkpoint",
+        ])
+        .unzip_checkpoint("CodePlexBug08", "checkpoint.zip")
+        .workers(3)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_CHECKPOINT_RECOVER_START),
         "assertTrue(recorder.recorded(EC.TLC_CHECKPOINT_RECOVER_START));",

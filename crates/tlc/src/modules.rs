@@ -299,6 +299,11 @@ pub fn set_random_seed(seed: i64) {
     RANDOM_GEN.fetch_add(1, AtOrd::SeqCst);
 }
 
+/// `RandomEnumerableValues.getSeed()`.
+pub fn random_seed() -> i64 {
+    RANDOM_SEED.load(AtOrd::SeqCst)
+}
+
 /// `RandomEnumerableValues.reset()`: next use starts a fresh `Random(seed)`.
 pub fn reset_random() {
     with_rand_state(|r| {
@@ -801,6 +806,11 @@ static FP_INDEX: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set_fp_index(i: usize) {
     FP_INDEX.store(i, AtOrd::Relaxed);
+}
+
+/// The `-fp` index of the run (`FP64.getIrredPoly()` is `POLYS[fp_index()]`).
+pub fn fp_index() -> usize {
+    FP_INDEX.load(AtOrd::Relaxed)
 }
 
 // ------------------------------------------------------------------- helpers
