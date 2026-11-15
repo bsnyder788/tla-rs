@@ -491,9 +491,25 @@ impl<'a> Compiler<'a> {
         let r = (|| -> CResult<IrRef> {
             match &d.kind {
                 DefKind::Op { params, body } => {
+                    // The arguments become LET definitions, whose bodies are
+                    // evaluated with all LET slots pushed: compile them with
+                    // (hidden) entries for those slots so local indices match.
+                    let base = scope.len();
+                    for _ in args {
+                        scope.push(ScopeEnt {
+                            name: String::new(),
+                            kind: SK::Hidden,
+                        });
+                    }
                     let mut defs = vec![];
                     for a in args {
-                        let ir = self.expr(ctx, scope, a)?;
+                        let ir = match self.expr(ctx, scope, a) {
+                            Ok(ir) => ir,
+                            Err(e) => {
+                                scope.truncate(base);
+                                return Err(e);
+                            }
+                        };
                         defs.push(LetDef {
                             name: String::new(),
                             arity: 0,
@@ -501,7 +517,7 @@ impl<'a> Compiler<'a> {
                             fcn: None,
                         });
                     }
-                    let base = scope.len();
+                    scope.truncate(base);
                     for p in params {
                         scope.push(ScopeEnt {
                             name: p.name().to_string(),
@@ -1302,6 +1318,11 @@ impl<'a> Compiler<'a> {
             Entry::Const(i) => {
                 let cname = &self.consts_name(i);
                 match self.ov.values.get(cname.as_str()) {
+                    // An operator constant defined pointwise (OpRcdValue).
+                    Some(v @ Value::Op(_)) if !args.is_empty() => {
+                        let f = self.mk(ctx, IrKind::Lit(v.clone()), sp);
+                        IrKind::ApplyOp(f, self.args_ir(ctx, scope, args)?)
+                    }
                     Some(v) => IrKind::Lit(v.clone()),
                     None => {
                         return err(
@@ -1728,6 +1749,10 @@ fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
         // is never part of a precomputed constant definition.
         Builtin(Bi::TLCGet, _) => true,
         Builtin(Bi::Trace, _) => true,
+        // PickSuccessor has minLevel = ActionLevel; TLCEvalDefinition cannot be
+        // evaluated while Java processes the constant definitions (no spec
+        // processor yet).
+        Builtin(Bi::PickSuccessor, _) | Builtin(Bi::TLCEvalDefinition, _) => true,
         RecFcn(id) | OpRef(id) => ops.get(*id).copied().unwrap_or(true),
         _ => {
             let mut any = false;

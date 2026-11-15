@@ -80,6 +80,8 @@ pub struct BGraph {
     pub alen: usize,
     /// SCC links (`putLink` / `setMaxLink`), reset by `make_node_ptr_tbl`.
     links: HashMap<(u64, i32), i64>,
+    /// `sizeAtCheck`: the size when liveness was last checked.
+    pub size_at_check: usize,
 }
 
 impl BGraph {
@@ -92,6 +94,7 @@ impl BGraph {
             init_nodes: vec![],
             alen,
             links: HashMap::new(),
+            size_at_check: 0,
         }
     }
 

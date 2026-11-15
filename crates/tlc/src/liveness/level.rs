@@ -18,6 +18,9 @@ pub struct Leveler<'a> {
     spec: &'a Spec,
     memo: HashMap<(OpId, Vec<u8>), u8>,
     depth: u32,
+    /// The nesting of argument environments exceeded the depth limit (where
+    /// Java's recursive level computation would overflow the stack).
+    pub overflowed: bool,
 }
 
 /// Get the env slot `k` (0 = innermost) if it exists.
@@ -31,6 +34,7 @@ impl<'a> Leveler<'a> {
             spec,
             memo: HashMap::new(),
             depth: 0,
+            overflowed: false,
         }
     }
 
@@ -64,6 +68,7 @@ impl<'a> Leveler<'a> {
 
     fn env_level(&mut self, env: &Env, k: usize) -> u8 {
         if self.depth > 256 {
+            self.overflowed = true;
             return 0;
         }
         self.depth += 1;

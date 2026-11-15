@@ -114,6 +114,56 @@ pub fn sim_trace(ctx: &Ctx) -> Option<VResult<Value>> {
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
+thread_local! {
+    /// Index of the action that generated the successor whose action
+    /// constraints are being evaluated (`s1.getAction()`).
+    static SUCC_ACTION: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// For `TLCExt!PickSuccessor` in simulation: `s1.getAction()` as its name and
+/// `Action.toString()`.
+pub fn pick_successor_action() -> Option<(String, String)> {
+    let ai = SUCC_ACTION.with(|a| a.get())?;
+    let g = SHARED.lock().unwrap();
+    let r = g.as_ref()?.action_recs.get(ai + 1)?.clone();
+    let field = |v: &Value, f: &str| -> Option<Value> {
+        match v {
+            Value::Record(r) => r
+                .names
+                .iter()
+                .position(|n| n.as_str() == f)
+                .map(|i| r.values[i].clone()),
+            _ => None,
+        }
+    };
+    let name = match field(&r, "name")? {
+        Value::Str(s) => s.as_str().to_string(),
+        _ => return None,
+    };
+    let loc = field(&r, "location")?;
+    let n = |f: &str| field(&loc, f).map(|v| v.to_string()).unwrap_or_default();
+    let module = match field(&loc, "module")? {
+        Value::Str(s) => s.as_str().to_string(),
+        _ => return None,
+    };
+    Some((
+        name,
+        format!(
+            "<Action line {}, col {} to line {}, col {} of module {}>",
+            n("beginLine"),
+            n("beginColumn"),
+            n("endLine"),
+            n("endColumn"),
+            module
+        ),
+    ))
+}
+
+/// True while the simulator runs (`TLCGlobals.simulator != null`).
+pub fn is_simulating() -> bool {
+    SHARED.lock().unwrap().is_some()
+}
+
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
     SHARED.lock().unwrap().as_mut().map(f)
 }
@@ -645,14 +695,17 @@ impl<'a, 'm> Worker<'a, 'm> {
         r.map_err(rt)?;
         runtime().level.store(cur.level as i64, Relaxed);
         sim.set_action(cur);
+        SUCC_ACTION.with(|a| a.set(Some(ai)));
         for c in &sim.m.action_constraints {
-            if !sim
-                .holds(c, &Env::empty(), &cur.state, Some(&t))
-                .map_err(rt)?
-            {
-                return Ok(());
+            let r = sim.holds(c, &Env::empty(), &cur.state, Some(&t));
+            if !matches!(r, Ok(true)) {
+                SUCC_ACTION.with(|a| a.set(None));
+                if !r.map_err(rt)? {
+                    return Ok(());
+                }
             }
         }
+        SUCC_ACTION.with(|a| a.set(None));
         crate::checker::track_possible(&sim.spec, &cur.state, Some(&t), true).map_err(rt)?;
         next.push(tnode);
         Ok(())
@@ -703,6 +756,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                 progress_message();
                 self.progress.last = std::time::Instant::now();
             }
+            crate::eval::clear_deferred();
             let mut next: Vec<Node> = vec![];
             let mut index = self.random_index(all);
             let p = self.rng.next_prime() as usize;
@@ -751,6 +805,8 @@ impl<'a, 'm> Worker<'a, 'm> {
             }
             let k = self.random_index(next.len());
             let s1 = next.swap_remove(k);
+            // Execute the callable of the selected successor (TLCExt!TLCDefer).
+            crate::eval::exec_deferred(&s1.state);
             path.push(s1);
             self.set_current(&path);
         }

@@ -380,6 +380,9 @@ struct LambdaFcn {
     env: Env,
     s0: Option<Arc<Vec<Option<Value>>>>,
     s1: Option<Arc<Vec<Option<Value>>>>,
+    /// Created inside a prime (`FcnLambdaValue.control` is primed): the body is
+    /// evaluated primed too, i.e. without using cached lazy arguments.
+    primed: bool,
     /// EXCEPT overrides (FcnLambdaValue.excepts), latest last.
     excepts: Vec<(Value, Value)>,
 }
@@ -407,7 +410,8 @@ impl FcnFn for LambdaFcn {
             .as_ref()
             .map(|s| StateView::Partial(s))
             .unwrap_or(StateView::None);
-        let ctx = Ctx::new(&self.spec, s0, s1);
+        let mut ctx = Ctx::new(&self.spec, s0, s1);
+        ctx.primed = self.primed;
         self.check_arg(arg)?;
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
         eval(&ctx, &self.body, &env)
@@ -465,7 +469,7 @@ impl LambdaFcn {
             })
             .sum();
         if total == 1 {
-            if !fpsrc::wrap(&self.domain, self.domain.member(arg))? {
+            if !self.domain.member(arg)? {
                 return fail(format!(
                     "the first argument is:\n{}\nwhich is not in its domain.\n",
                     ppr(arg)
@@ -607,6 +611,8 @@ struct FilterPred {
     env: Env,
     s0: Option<Arc<Vec<Option<Value>>>>,
     s1: Option<Arc<Vec<Option<Value>>>>,
+    /// Created inside a prime (`SetPredValue.control`), see `LambdaFcn::primed`.
+    primed: bool,
 }
 
 impl PredFn for FilterPred {
@@ -621,7 +627,8 @@ impl PredFn for FilterPred {
             .as_ref()
             .map(|s| StateView::Partial(s))
             .unwrap_or(StateView::None);
-        let ctx = Ctx::new(&self.spec, s0, s1);
+        let mut ctx = Ctx::new(&self.spec, s0, s1);
+        ctx.primed = self.primed;
         let env = match self.tuple {
             None => self.env.push(v.clone()),
             Some(n) => {
@@ -716,7 +723,9 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
 
 fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VResult<Value> {
     let domain = fcn_domain(ctx, bounds, env)?;
-    let st = body.uses_state() || env_needs_state(env);
+    // Inside a prime, lazy arguments in `env` are not cached (see `lookup`) and
+    // must be re-evaluated in the (primed) state the function was created in.
+    let st = ctx.primed || body.uses_state() || env_needs_state(env);
     Ok(Value::FcnLambda(Arc::new(LambdaFcn {
         spec: ctx.spec.clone(),
         domain,
@@ -725,6 +734,7 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         env: env.clone(),
         s0: if st { ctx.s0.snapshot() } else { None },
         s1: if st { ctx.s1.snapshot() } else { None },
+        primed: ctx.primed,
         excepts: vec![],
     })))
 }
@@ -1747,7 +1757,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 // Tool OPCODE_sso: new SetEnumValue(vals, inVal.isNormalized()).
                 return Ok(Value::set_enum(out, set.is_normalized()));
             }
-            let st = p.uses_state() || env_needs_state(env);
+            let st = ctx.primed || p.uses_state() || env_needs_state(env);
             Ok(Value::Lazy(Arc::new(LazySet::Pred(
                 set,
                 Arc::new(FilterPred {
@@ -1760,6 +1770,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     env: env.clone(),
                     s0: if st { ctx.s0.snapshot() } else { None },
                     s1: if st { ctx.s1.snapshot() } else { None },
+                    primed: ctx.primed,
                 }),
             ))))
         }
@@ -2144,6 +2155,7 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                         env: l.env.clone(),
                         s0: l.s0.clone(),
                         s1: l.s1.clone(),
+                        primed: l.primed,
                         excepts,
                     })))
                 }
@@ -2158,6 +2170,341 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
 }
 
 // ----------------------------------------------------------- builtins
+
+// TLCExt!TLCDefer: Java sets a callable on s0 and s1 (`TLCState.setCallable`),
+// which is a no-op except for `TLCStateMutExt` (simulation mode), where the
+// simulator runs the callable of the successor state it selects
+// (`s1.execCallable()`). States are identified by their value slices, i.e.
+// object identity as in Java.
+
+struct Deferred {
+    spec: Arc<Spec>,
+    ir: IrRef,
+    env: Env,
+    s0: Option<Arc<Vec<Option<Value>>>>,
+    s1: Option<Arc<Vec<Option<Value>>>>,
+    primed: bool,
+}
+
+thread_local! {
+    static DEFERRED: std::cell::RefCell<Vec<(usize, Arc<Deferred>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn defer(ctx: &Ctx, ir: &IrRef, env: &Env) {
+    if !crate::simulate::is_simulating() {
+        return;
+    }
+    let d = Arc::new(Deferred {
+        spec: ctx.spec.clone(),
+        ir: ir.clone(),
+        env: env.clone(),
+        s0: ctx.s0.snapshot(),
+        s1: ctx.s1.snapshot(),
+        primed: ctx.primed,
+    });
+    DEFERRED.with(|l| {
+        let mut l = l.borrow_mut();
+        for v in [&ctx.s0, &ctx.s1] {
+            // A partial state is TLC's work state, whose callable is not
+            // carried over to the successor's copy.
+            if let StateView::Full(s) = v {
+                let key = s.as_ptr() as usize;
+                l.retain(|(k, _)| *k != key);
+                l.push((key, d.clone()));
+            }
+        }
+    });
+}
+
+/// Forget the callables set while generating the previous successors.
+pub fn clear_deferred() {
+    DEFERRED.with(|l| l.borrow_mut().clear());
+}
+
+/// `TLCState.execCallable` on the selected successor `s` (whose callables
+/// are then discarded along with all others).
+pub fn exec_deferred(s: &[Value]) {
+    let key = s.as_ptr() as usize;
+    let d = DEFERRED.with(|l| {
+        let mut l = l.borrow_mut();
+        let d = l.iter().find(|(k, _)| *k == key).map(|(_, d)| d.clone());
+        l.clear();
+        d
+    });
+    if let Some(d) = d {
+        fn view(s: &Option<Arc<Vec<Option<Value>>>>) -> StateView<'_> {
+            match s.as_deref() {
+                Some(s) => StateView::Partial(s),
+                None => StateView::None,
+            }
+        }
+        let ctx = Ctx {
+            spec: &d.spec,
+            s0: view(&d.s0),
+            s1: view(&d.s1),
+            primed: d.primed,
+        };
+        let _ = eval(&ctx, &d.ir, &d.env);
+    }
+}
+
+/// `TLCExt.pickSuccessor` (interactive).
+fn pick_successor(ctx: &Ctx, guard: &IrRef, env: &Env) -> VResult<Value> {
+    let full = |v: &StateView| -> Option<Vec<Value>> {
+        match v {
+            StateView::Full(s) => Some(s.to_vec()),
+            StateView::Partial(s) => s.iter().cloned().collect(),
+            StateView::None => None,
+        }
+    };
+    let (s0, s1) = (full(&ctx.s0), full(&ctx.s1));
+    // In model checking, a seen successor is by definition in the model.
+    let info = match (&s0, &s1) {
+        (Some(s0), Some(s1)) => crate::checker::pick_successor_info(s0, s1)?,
+        _ => None,
+    };
+    if info.as_ref().is_some_and(|i| i.seen) {
+        return Ok(TRUE);
+    }
+    match eval(ctx, guard, env)? {
+        Value::Bool(true) => return Ok(TRUE),
+        Value::Bool(false) => {}
+        v => {
+            return Err(EvalError::new(format!(
+                "In evaluating TLCExt!PickSuccessor, a non-boolean expression ({}) was used as the condition of an IF.\n{}",
+                kind_string(&v),
+                crate::checker::location(ctx.spec, guard)
+            )))
+        }
+    }
+    let (Some(s0), Some(s1)) = (s0, s1) else {
+        // Constant- or state-level context, or not all primed variables
+        // defined yet.
+        return Ok(TRUE);
+    };
+    let level = match &info {
+        Some(i) => i.level,
+        None => runtime().level.load(std::sync::atomic::Ordering::Relaxed),
+    };
+    let (name, action) = match info {
+        Some(i) => i.action,
+        None => crate::simulate::pick_successor_action(),
+    }
+    .unwrap_or_else(|| ("null".to_string(), "null".to_string()));
+    let stdin = std::io::stdin();
+    loop {
+        crate::mp::print_message(
+            ec::TLC_MODULE_OVERRIDE_STDOUT,
+            &[format!(
+                "Extend behavior of length {} with a \"{}\" step [{}]? (Yes/no/explored/states/diff):",
+                level, name, action
+            )],
+        );
+        let mut line = String::new();
+        match stdin.read_line(&mut line) {
+            Ok(0) | Err(_) => return Err(EvalError::new("No line found")),
+            Ok(_) => {}
+        }
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() || line.to_lowercase().starts_with('y') {
+            return Ok(TRUE);
+        }
+        match line.chars().next() {
+            Some('s') => crate::mp::print_message(
+                ec::TLC_MODULE_OVERRIDE_STDOUT,
+                &[format!(
+                    "{}\n~>\n{}",
+                    crate::checker::state_to_string(ctx.spec, &s0).trim(),
+                    crate::checker::state_to_string(ctx.spec, &s1).trim()
+                )],
+            ),
+            Some('d') => {
+                let _norm = NormalizedPrint::enter();
+                let mut out = String::new();
+                for (i, v) in ctx.spec.vars.iter().enumerate() {
+                    if !s1[i].equals(&s0[i]).unwrap_or(false) {
+                        out.push_str(&format!("/\\ {} = {}\n", v.as_str(), ppr(&s1[i])));
+                    }
+                }
+                crate::mp::print_message(ec::TLC_MODULE_OVERRIDE_STDOUT, &[out]);
+            }
+            Some('e') => {
+                if crate::checker::pick_mark_explored(&s1)? {
+                    return Ok(TRUE);
+                }
+                crate::mp::print_message(
+                    ec::TLC_MODULE_OVERRIDE_STDOUT,
+                    &["Marking a state explored is unsupported by the current TLC mode. Is TLC running in simulation mode?".to_string()],
+                );
+            }
+            Some('n') => return Ok(FALSE),
+            _ => {}
+        }
+    }
+}
+
+/// `TLCExt.tlcDefByName`: the value of the named zero-arity definition of
+/// the root module, evaluated in the current states.
+fn tlc_eval_definition(ctx: &Ctx, arg: &IrRef, env: &Env) -> VResult<Value> {
+    // While Java processes the spec (precomputing constant definitions and
+    // invariants), `tool.getSpecProcessor()` is not available yet and the
+    // evaluation fails; such expressions are evaluated later instead.
+    if !runtime().checker.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(EvalError::new(
+            "TLCEvalDefinition cannot be evaluated while the spec is processed",
+        ));
+    }
+    let v = eval(ctx, arg, env)?;
+    let one_arg = |what: &str, v: String| {
+        EvalError::code(
+            ec::TLC_MODULE_ONE_ARGUMENT_ERROR,
+            vec!["TLCEvalDefinition".into(), what.into(), v],
+        )
+    };
+    let Value::Str(name) = &v else {
+        return Err(one_arg("string", ppr(&v)));
+    };
+    let Some(&id) = ctx.spec.root_ops.get(name.as_str()) else {
+        return Err(one_arg(
+            "name of a definition reachable from the root module",
+            ppr(&v),
+        ));
+    };
+    let op = &ctx.spec.ops[id];
+    if op.own_params != 0 {
+        let params = vec!["_"; op.own_params].join(", ");
+        return Err(one_arg(
+            "a zero-arity definition",
+            format!("{}({})", op.name, params),
+        ));
+    }
+    eval_call(ctx, id, &[], &Env::default())
+}
+
+/// Per-expression state of `TLCExt!TLCCache` (Java: the `HashMap` stored as
+/// the expression node's tool object). The expression is kept alive so that
+/// its address identifies it.
+struct TlcCacheEntry {
+    _expr: IrRef,
+    /// SANY level of the expression: 0 constant, 1 variable, 2 action or higher.
+    level: u8,
+    values: Vec<(Value, Value)>,
+}
+
+fn tlc_cache_map() -> &'static Mutex<std::collections::HashMap<usize, TlcCacheEntry>> {
+    static M: OnceLock<Mutex<std::collections::HashMap<usize, TlcCacheEntry>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// Whether `ir` has (at least) variable level in SANY's sense. Unlike the
+/// `state` flag, TLCGet and Trace (constant-level TLA+ definitions whose Java
+/// overrides have minLevel 1) do not count.
+fn sany_state_level(spec: &Spec, ir: &IrRef, seen: &mut Vec<OpId>) -> bool {
+    use IrKind::*;
+    if !ir.uses_state() {
+        return false;
+    }
+    let op = |id: OpId, seen: &mut Vec<OpId>| -> bool {
+        if seen.contains(&id) {
+            return false;
+        }
+        seen.push(id);
+        let o = &spec.ops[id];
+        o.body
+            .as_ref()
+            .is_some_and(|b| sany_state_level(spec, b, seen))
+            || o.fcn.as_ref().is_some_and(|(bs, b)| {
+                bs.iter().any(|x| sany_state_level(spec, x.set(), seen))
+                    || sany_state_level(spec, b, seen)
+            })
+    };
+    match &ir.kind {
+        Var(_) | PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_)
+        | BoxAction(..) | AngleAction(..) | Always(_) | Eventually(_) | LeadsTo(..) | WF(..)
+        | SF(..) | TemporalExists(..) | TemporalForall(..) | Cdot(..) => true,
+        Call(id, args) => args.iter().any(|a| sany_state_level(spec, a, seen)) || op(*id, seen),
+        RecFcn(id) | OpRef(id) => op(*id, seen),
+        _ => {
+            let mut any = false;
+            crate::compile::for_children(ir, &mut |c| any = any || sany_state_level(spec, c, seen));
+            any
+        }
+    }
+}
+
+/// `TLCExt.tlcEval2` (`TLCCache(expression, closure)`): a constant-level
+/// expression is evaluated once per (equal) closure value. Returns None for
+/// action- and temporal-level expressions, which Java evaluates from the
+/// TLA+ definition. Like every `@Evaluation` override, any failure is
+/// reported as `TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE`.
+fn tlc_cache(ctx: &Ctx, args: &[IrRef], env: &Env) -> Option<VResult<Value>> {
+    let expr = &args[0];
+    let key = Arc::as_ptr(expr) as usize;
+    let level = {
+        let mut m = tlc_cache_map().lock().unwrap();
+        m.entry(key)
+            .or_insert_with(|| {
+                let level = if expr.is_primed() {
+                    2
+                } else if sany_state_level(ctx.spec, expr, &mut vec![]) {
+                    1
+                } else {
+                    0
+                };
+                TlcCacheEntry {
+                    _expr: expr.clone(),
+                    level,
+                    values: vec![],
+                }
+            })
+            .level
+    };
+    let wrap = |e: EvalError| {
+        let sig = "public static tlc2.value.impl.Value tlc2.module.TLCExt.tlcEval2(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel)";
+        let text = match e.code {
+            Some(c) => crate::mp::get_message(crate::mp::NONE, c, &e.params),
+            None => e.msg.clone(),
+        };
+        EvalError::assert_code(
+            ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE,
+            vec![sig.to_string(), text],
+        )
+    };
+    match level {
+        0 => Some(
+            (|| -> VResult<Value> {
+                let k = eval(ctx, &args[1], env)?;
+                let hit = |m: &std::collections::HashMap<usize, TlcCacheEntry>| {
+                    m[&key]
+                        .values
+                        .iter()
+                        .find(|(c, _)| c.equals(&k).unwrap_or(false))
+                        .map(|(_, v)| v.clone())
+                };
+                if let Some(v) = hit(&tlc_cache_map().lock().unwrap()) {
+                    return Ok(v);
+                }
+                let v = eval(ctx, expr, env)?;
+                let mut m = tlc_cache_map().lock().unwrap();
+                if let Some(v) = hit(&m) {
+                    return Ok(v);
+                }
+                m.get_mut(&key).unwrap().values.push((k, v.clone()));
+                Ok(v)
+            })()
+            .map_err(wrap),
+        ),
+        // Variable level: Java caches the value in the state (TLCStateMutExt)
+        // or not at all (TLCStateMut); the value is the same either way.
+        1 => Some(
+            eval(ctx, &args[1], env)
+                .and_then(|_| eval(ctx, expr, env))
+                .map_err(wrap),
+        ),
+        _ => None,
+    }
+}
 
 #[inline(never)]
 fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
@@ -2191,6 +2538,37 @@ fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> V
             };
         }
         _ => {}
+    }
+    match b {
+        Bi::TLCDefer => {
+            defer(ctx, &args[0], env);
+            return Ok(TRUE);
+        }
+        Bi::PickSuccessor => {
+            return pick_successor(ctx, &args[0], env).map_err(|e| {
+                crate::modules::wrap_evaluation(
+                "public static synchronized tlc2.value.impl.Value tlc2.module.TLCExt.pickSuccessor",
+                e,
+            )
+            })
+        }
+        Bi::TLCEvalDefinition => {
+            return tlc_eval_definition(ctx, &args[0], env).map_err(|e| {
+                crate::modules::wrap_evaluation(
+                    "public static tlc2.value.impl.Value tlc2.module.TLCExt.tlcDefByName",
+                    e,
+                )
+            })
+        }
+        _ => {}
+    }
+    if b == Bi::TLCCache {
+        if let Some(v) = tlc_cache(ctx, args, env) {
+            return v;
+        }
+        // Action- or temporal-level expression: nothing is cached
+        // (tlcEval2 returns null and Tool evaluates the TLA+ definition).
+        return eval(ctx, &args[0], env);
     }
     if b == Bi::TLCEval && !args[0].uses_state() && env.0.is_none() {
         return crate::modules::tlc_eval_const(eval(ctx, &args[0], env)?);

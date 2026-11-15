@@ -39,6 +39,9 @@ pub struct ModelCheckerTestCase {
 }
 
 pub struct Setup {
+    /// `AbstractChecker.LIVENESS_TESTING_IMPLEMENTATION = true` (a static
+    /// initializer of the test class): `AddAndCheckLiveCheck`.
+    pub liveness_testing: bool,
     pub spec: String,
     pub path: String,
     pub extra: Vec<String>,
@@ -222,6 +225,7 @@ fn timeout() -> Duration {
 impl Setup {
     pub fn new(spec: &str) -> Self {
         Setup {
+            liveness_testing: false,
             spec: spec.into(),
             path: String::new(),
             extra: vec![],
@@ -297,6 +301,12 @@ impl Setup {
         self.check_deadlock = true;
         self
     }
+    /// `static { AbstractChecker.LIVENESS_TESTING_IMPLEMENTATION = true; }`
+    /// (applies to all TLC runs of the test, like the Java static).
+    pub fn liveness_testing(mut self) -> Self {
+        self.liveness_testing = true;
+        self
+    }
     /// `ModelCheckerTestCase.getNumberOfThreads()`
     pub fn workers(mut self, n: usize) -> Self {
         self.workers = n;
@@ -309,7 +319,24 @@ impl Setup {
     }
     pub fn run(self) -> ModelCheckerTestCase {
         let _g = lock();
-        self.run_locked()
+        let testing = self.liveness_testing
+            || self
+                .pre
+                .as_ref()
+                .map(|p| p.liveness_testing)
+                .unwrap_or(false);
+        tlc::liveness::TESTING.store(testing, std::sync::atomic::Ordering::Relaxed);
+        // ModelCheckerTestCase.setUp: `TLCGlobals.livenessThreshold =
+        // Double.MAX_VALUE` to prevent liveness checking of an incomplete graph.
+        // Java still runs the first periodic check (growth from an empty graph
+        // is infinite) if a run takes longer than 3s; the tests' expectations
+        // assume runs end before that (Java's build excludes the slow ones).
+        // Use infinity so that no periodic check depends on the run time.
+        tlc::liveness::set_liveness_threshold(f64::INFINITY);
+        let r = self.run_locked();
+        tlc::liveness::TESTING.store(false, std::sync::atomic::Ordering::Relaxed);
+        tlc::liveness::set_liveness_threshold(tlc::liveness::DEFAULT_LIVENESS_THRESHOLD);
+        r
     }
 
     fn run_locked(mut self) -> ModelCheckerTestCase {

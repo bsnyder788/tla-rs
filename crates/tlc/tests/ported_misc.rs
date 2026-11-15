@@ -5706,7 +5706,7 @@ fn do_init_functor_invariant_continue_test() {
             "assertEquals(\"Inv\", violation[0]);",
         );
         t.check_eq(
-            (format!("x = {}{}\n", j, 1)).as_str(),
+            (format!("x = {}\n", j + 1)).as_str(),
             violation[1].as_str(),
             "assertEquals(\"x = \" + (j + 1) + \"\\n\", violation[1]);",
         );

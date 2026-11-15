@@ -72,9 +72,11 @@ struct Table {
 fn table() -> &'static RwLock<Table> {
     static T: OnceLock<RwLock<Table>> = OnceLock::new();
     T.get_or_init(|| {
+        // InternTable.create: `new UniqueString(str, ++tokenCnt)`, i.e. the
+        // first token is 1.
         RwLock::new(Table {
             map: HashMap::new(),
-            next: 0,
+            next: 1,
         })
     })
 }

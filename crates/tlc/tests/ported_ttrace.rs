@@ -2245,16 +2245,17 @@ fn error_trace_construction_test_t_trace_test() {
 
 /// Java: `tlc2.tool.liveness.LoopTestForcedPartial_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: static initializer in LoopTestForcedPartial_TTraceTest"]
 fn loop_test_forced_partial_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("SystemLoop")
             .path("Loop")
+            .liveness_testing()
             .name("loop_test_forced_partial"),
         "LoopTestForcedPartial",
         "Loop",
         &[],
     )
+    .liveness_testing()
     .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),

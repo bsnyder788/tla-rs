@@ -547,6 +547,122 @@ fn state_record(spec: &Spec, s: &[Value]) -> Value {
     )
 }
 
+/// For `TLCExt!PickSuccessor` while model checking (None otherwise): whether
+/// `s1` was seen before (`theFPSet.contains`) and the first action that
+/// generates `s1` from `s0` (`tool.getActions()` / `getNextStates`), as its
+/// name and `Action.toString()`, and `s0`'s level.
+pub fn pick_successor_info(s0: &[Value], s1: &[Value]) -> VResult<Option<PickSuccessorInfo>> {
+    let Some((spec, actions, seen, level)) = TRACE_CTX.with(|t| {
+        let t = t.borrow();
+        let t = t.as_ref()?;
+        let fp1 = state_fingerprint(&t.spec, &t.fp, s1);
+        let seen = fp1.map(|f| pick_explored(f) || t.recs.iter().any(|r| r.1 == f));
+        // s0.getLevel(): the length of s0's trace-record chain.
+        let mut level = 0;
+        if let Some((mut i, _)) = t.cur {
+            loop {
+                level += 1;
+                let parent = t.recs[i as usize].0;
+                if parent == u64::MAX {
+                    break;
+                }
+                i = parent;
+            }
+        }
+        Some((t.spec.clone(), t.actions.clone(), seen, level))
+    }) else {
+        return Ok(None);
+    };
+    if seen? {
+        return Ok(Some(PickSuccessorInfo {
+            seen: true,
+            level,
+            action: None,
+        }));
+    }
+    for a in &actions {
+        let mut found = false;
+        let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+            if st.len() == s1.len()
+                && st
+                    .iter()
+                    .zip(s1.iter())
+                    .all(|(x, y)| x.as_ref().map(|x| x.equals(y).unwrap_or(false)) == Some(true))
+            {
+                found = true;
+                return Ok(false);
+            }
+            Ok(true)
+        };
+        crate::enumerate::next_states(&spec, &a.ir, &a.env, s0, &mut sink)?;
+        if found {
+            let loc = match a.loc {
+                Some((sp, m)) => format!(
+                    "line {}, col {} to line {}, col {} of module {}",
+                    sp.line,
+                    sp.col,
+                    sp.end_line,
+                    sp.end_col.saturating_sub(1),
+                    spec.module_names
+                        .get(m as usize)
+                        .map(|s| s.as_str())
+                        .unwrap_or("?")
+                ),
+                None => location(&spec, &a.ir),
+            };
+            let name = a.name.clone().unwrap_or_else(|| "null".to_string());
+            return Ok(Some(PickSuccessorInfo {
+                seen: false,
+                level,
+                action: Some((name, format!("<Action {}>", loc))),
+            }));
+        }
+    }
+    Ok(Some(PickSuccessorInfo {
+        seen: false,
+        level,
+        action: None,
+    }))
+}
+
+thread_local! {
+    /// Fingerprints of states that `TLCExt!PickSuccessor` marked explored
+    /// (`theFPSet.put`).
+    static PICK_EXPLORED: std::cell::RefCell<std::collections::HashSet<u64>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn pick_explored(fp: u64) -> bool {
+    PICK_EXPLORED.with(|p| {
+        let p = p.borrow();
+        !p.is_empty() && p.contains(&fp)
+    })
+}
+
+/// `PickSuccessor`'s "explored" answer: put `s1` into the fingerprint set
+/// (false if not model checking).
+pub fn pick_mark_explored(s1: &[Value]) -> VResult<bool> {
+    let Some(fp) = TRACE_CTX.with(|t| {
+        let t = t.borrow();
+        let t = t.as_ref()?;
+        Some(state_fingerprint(&t.spec, &t.fp, s1))
+    }) else {
+        return Ok(false);
+    };
+    let fp = fp?;
+    PICK_EXPLORED.with(|p| p.borrow_mut().insert(fp));
+    Ok(true)
+}
+
+/// See [`pick_successor_info`].
+pub struct PickSuccessorInfo {
+    pub seen: bool,
+    /// `s0.getLevel()`.
+    pub level: i64,
+    /// (`Action.getName()`, `Action.toString()`).
+    pub action: Option<(String, String)>,
+}
+
 /// `TLCExt!Trace` (TLCExt.getTrace): the behavior leading to the current state.
 pub fn trace_value(ctx: &Ctx) -> VResult<Value> {
     let s0: Vec<Value> = match &ctx.s0 {
@@ -1304,9 +1420,39 @@ pub struct Checker {
     fp_failed: bool,
     /// The successor whose (action) constraint evaluation failed last.
     err_succ: Option<Vec<Value>>,
+    /// Set when an invariant or implied action failed to evaluate
+    /// (`doNextEvalFailed`): the step is replayed with `CallStackTool`.
+    replay_code: Option<i32>,
     /// Print the final summary as on success (ModelChecker: an error whose
     /// call stack was already reported leaves `result == NO_ERROR`).
     summary_as_success: bool,
+    /// Progress reports and periodic liveness checks (`doPeriodicWork`).
+    periodic: Periodic,
+}
+
+/// `TLCGlobals.progressInterval` (ms).
+const PROGRESS_INTERVAL_MS: u64 = 60_000;
+/// `AbstractChecker.runTLC` waits this long (ms) after starting the workers
+/// before the first periodic work.
+const FIRST_PERIODIC_MS: u64 = 3_000;
+/// `TLCGlobals.livenessRatio`: the maximum fraction of the runtime spent on
+/// periodic liveness checking.
+const LIVENESS_RATIO: f64 = 0.2;
+
+/// State of `AbstractChecker.runTLC`'s periodic loop. Java runs it in a
+/// separate thread; with a single worker it runs between two states.
+struct Periodic {
+    start: std::time::Instant,
+    /// When the next periodic work is due (`None` before the BFS starts).
+    /// The first is due [`FIRST_PERIODIC_MS`] after the BFS started.
+    next: Option<std::time::Instant>,
+    /// States processed since the clock was last read.
+    tick: u32,
+    /// `ModelChecker.runtimeRatio`.
+    runtime_ratio: f64,
+    /// `oldNumOfGenStates` / `oldFPSetSize` (per-minute rates).
+    old_generated: u64,
+    old_distinct: u64,
 }
 
 fn complete(st: &[Option<Value>]) -> Option<Vec<Value>> {
@@ -1332,8 +1478,83 @@ impl Checker {
             skip_summary: false,
             fp_failed: false,
             err_succ: None,
+            replay_code: None,
             summary_as_success: false,
+            periodic: Periodic {
+                start: std::time::Instant::now(),
+                next: None,
+                tick: 0,
+                runtime_ratio: 0.0,
+                old_generated: 0,
+                old_distinct: 0,
+            },
         }
+    }
+
+    /// Is periodic work due? Reads the clock only every 64 states.
+    #[inline]
+    fn periodic_due(&mut self) -> bool {
+        self.periodic.tick += 1;
+        if self.periodic.tick < 64 {
+            return false;
+        }
+        self.periodic.tick = 0;
+        matches!(self.periodic.next, Some(t) if std::time::Instant::now() >= t)
+    }
+
+    /// `ModelChecker.doPeriodicWork` followed by the progress report of
+    /// `runTLCContinueDoing`. Returns the outcome if a liveness violation (or
+    /// an error) was found on the current behavior graph.
+    fn do_periodic_work(&mut self) -> Option<Outcome> {
+        if let Some(live) = self.live.as_mut() {
+            if self.periodic.runtime_ratio < LIVENESS_RATIO && live.do_live_check() {
+                let t0 = std::time::Instant::now();
+                match live.periodic_check() {
+                    Ok(crate::liveness::LiveResult::Ok) => {}
+                    Ok(crate::liveness::LiveResult::Violated) => {
+                        return Some(Outcome::Error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED));
+                    }
+                    Err(e) => return Some(Outcome::Error(crate::liveness::report_error(&e))),
+                }
+                self.update_runtime_ratio(t0.elapsed().as_millis() as u64);
+            } else {
+                self.update_runtime_ratio(0);
+            }
+        }
+        // runTLCContinueDoing -> printProgresStats(-1, false): rates per
+        // progress interval.
+        let factor = PROGRESS_INTERVAL_MS as f64 / 60_000.0;
+        let generated = self.stats.generated;
+        let distinct = self.seen.len() as u64;
+        let spm = (generated.saturating_sub(self.periodic.old_generated) as f64 / factor) as i64;
+        let dspm = (distinct.saturating_sub(self.periodic.old_distinct) as f64 / factor) as i64;
+        self.periodic.old_generated = generated;
+        self.periodic.old_distinct = distinct;
+        mp::print_message(
+            ec::TLC_PROGRESS_STATS,
+            &[
+                self.stats.depth.max(1).to_string(),
+                mp::format(generated as i64),
+                mp::format(distinct as i64),
+                mp::format(self.queue.len() as i64),
+                mp::format(spm),
+                mp::format(dspm),
+            ],
+        );
+        self.periodic.next = Some(
+            std::time::Instant::now() + std::time::Duration::from_millis(PROGRESS_INTERVAL_MS),
+        );
+        None
+    }
+
+    /// `ModelChecker.updateRuntimeRatio`.
+    fn update_runtime_ratio(&mut self, delta: u64) {
+        let p = &mut self.periodic;
+        let delta = delta as f64;
+        let interval = PROGRESS_INTERVAL_MS as f64;
+        let total = p.start.elapsed().as_millis() as f64 - interval - delta;
+        let abs_liveness = (total * p.runtime_ratio).max(0.0);
+        p.runtime_ratio = (delta + abs_liveness) / (total + interval + delta);
     }
 
     fn fingerprint(&self, s: &[Value]) -> VResult<u64> {
@@ -1357,6 +1578,15 @@ impl Checker {
         // _POSSIBLE state-level predicates are tracked as (always TRUE) constraints.
         track_possible(&self.m.spec, s, None, false)?;
         Ok(true)
+    }
+
+    /// Evaluate `f` with `TLCGet("level")` = `level`.
+    fn at_level<T>(&self, level: u32, f: impl FnOnce(&Self) -> T) -> T {
+        use std::sync::atomic::Ordering::Relaxed;
+        let saved = runtime().level.swap(level as i64, Relaxed);
+        let r = f(self);
+        runtime().level.store(saved, Relaxed);
+        r
     }
 
     fn in_actions(&self, s0: &[Value], s1: &[Value]) -> VResult<bool> {
@@ -1588,7 +1818,17 @@ impl Checker {
 
         // ---- BFS
         let actions = self.m.actions.clone();
-        while let Some((cur, cur_idx, level)) = self.queue.pop_front() {
+        self.periodic.next =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(FIRST_PERIODIC_MS));
+        loop {
+            if self.periodic_due() {
+                if let Some(o) = self.do_periodic_work() {
+                    return Ok(o);
+                }
+            }
+            let Some((cur, cur_idx, level)) = self.queue.pop_front() else {
+                break;
+            };
             if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
                 // TLCSet("exit", TRUE): stop exploring (ModelChecker.stop()).
                 self.queue.push_front((cur, cur_idx, level));
@@ -1609,6 +1849,7 @@ impl Checker {
             for (ai, action) in actions.iter().enumerate() {
                 let mut stop: Option<Outcome> = None;
                 let mut perr: Option<EvalError> = None;
+                let mut extra = 0u64;
                 let r = {
                     let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
                         // Worker.addElement: process each successor as it is generated.
@@ -1638,8 +1879,12 @@ impl Checker {
                         &action.env,
                         &cur,
                         &mut sink,
+                        &mut extra,
                     )
                 };
+                // Tool.getNextStates (OPCODE_cdot) counts intermediate states
+                // as generated before the composed successors are processed.
+                self.stats.generated += extra;
                 if let Some(e) = perr {
                     if std::mem::take(&mut self.fp_failed) {
                         // Worker: a successor could not be fingerprinted.
@@ -1659,11 +1904,13 @@ impl Checker {
                     return Err(e);
                 }
                 if let Some(o) = stop {
+                    if let Some(code) = self.replay_code.take() {
+                        return self.after_next_failed(&cur, cur_idx, code, live_set);
+                    }
                     return Ok(o);
                 }
-                match r {
-                    Ok(extra) => self.stats.generated += extra,
-                    Err(e) => return self.next_failed_live(&cur, cur_idx, e, live_set),
+                if let Err(e) = r {
+                    return self.next_failed_live(&cur, cur_idx, e, live_set);
                 }
             }
             if self.m.check_deadlock && pre == self.stats.generated {
@@ -1940,10 +2187,10 @@ impl Checker {
                 )));
             }
         };
-        let in_model = match self
-            .in_model(&s)
-            .and_then(|b| Ok(b && self.in_actions(cur, &s)?))
-        {
+        let in_model = match self.in_model(&s).and_then(|b| {
+            // isInActions(curState, succState): TLCGet("level") is curState's.
+            Ok(b && self.at_level(level, |me| me.in_actions(cur, &s))?)
+        }) {
             Ok(b) => b,
             Err(e) => {
                 self.err_succ = Some(s.clone());
@@ -1961,7 +2208,9 @@ impl Checker {
                     return Err(e);
                 }
             };
-            unseen = self.seen.insert(fp);
+            // A state marked explored by TLCExt!PickSuccessor is already in
+            // Java's fingerprint set.
+            unseen = self.seen.insert(fp) && !pick_explored(fp);
             if let Some(ls) = live_set.as_mut() {
                 ls.put(fp, s.clone());
             }
@@ -1987,6 +2236,8 @@ impl Checker {
                             &[name.clone(), error_text(&e)],
                         );
                         self.print_trace(cur_idx, Some(&s))?;
+                        // doNextEvalFailed keeps the call stack: replay.
+                        self.replay_code = Some(ec::TLC_INVARIANT_EVALUATION_FAILED);
                         return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_EVALUATION_FAILED)));
                     }
                 };
@@ -2011,7 +2262,8 @@ impl Checker {
             }
         }
         for (name, act, aenv) in &self.m.implied_actions {
-            let ok = match self.holds_in(act, aenv, cur, Some(&s)) {
+            // tool.isValid(act, curState, succState): curState's level.
+            let ok = match self.at_level(level, |me| me.holds_in(act, aenv, cur, Some(&s))) {
                 Ok(b) => b,
                 Err(e) => {
                     mp::print_error(
@@ -2019,6 +2271,7 @@ impl Checker {
                         &[name.clone(), error_text(&e)],
                     );
                     self.print_trace(cur_idx, Some(&s))?;
+                    self.replay_code = Some(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED);
                     return Ok(Some(Outcome::Error(
                         ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
                     )));
@@ -2081,6 +2334,19 @@ impl Checker {
         if fp_succ {
             report_failure(&e);
         }
+        self.after_next_failed(cur, cur_idx, code, live_set)
+    }
+
+    /// What follows `ModelChecker.doNextFailed`/`doNextEvalFailed` (which
+    /// set the error state with keepCallStack): the worker's liveness step,
+    /// then ModelChecker's `CallStackTool` replay of `doNext` on `cur`.
+    fn after_next_failed(
+        &mut self,
+        cur: &[Value],
+        cur_idx: u64,
+        code: i32,
+        live_set: Option<crate::liveness::SetOfStates>,
+    ) -> Result<Outcome, EvalError> {
         // Worker.run: doNextFailed returns normally, so the worker still adds
         // the state to the behavior graph (doNextCheckLiveness). If that throws
         // too, its CallStackTool re-run prints the call stack and tells
@@ -2138,17 +2404,62 @@ impl Checker {
                 let r = self
                     .in_model(&s)
                     .and_then(|b| Ok(b && self.in_actions(cur, &s)?));
-                match r {
+                let in_model = match r {
                     Err(re) => {
                         failed = Some(re);
                         break 'actions;
                     }
-                    Ok(false) => continue,
-                    Ok(true) => {}
+                    Ok(b) => b,
+                };
+                let mut unseen = true;
+                if in_model {
+                    // ModelChecker.isSeenState: the replay adds to the
+                    // fingerprint set (and the trace) like a regular step.
+                    let fp = match state_fingerprint(&spec, &fp64, &s) {
+                        Ok(fp) => fp,
+                        Err(fe) => {
+                            fp_state = Some((s, fe));
+                            break 'actions;
+                        }
+                    };
+                    unseen = self.seen.insert(fp);
+                    if unseen {
+                        self.trace.push(TraceRec {
+                            parent: cur_idx,
+                            fp,
+                        });
+                        trace_push(cur_idx, fp);
+                    }
                 }
-                if let Err(fe) = state_fingerprint(&spec, &fp64, &s) {
-                    fp_state = Some((s, fe));
-                    break 'actions;
+                // ModelChecker.doNextCheckInvariants / doNextCheckImplied: an
+                // evaluation failure ends the replay with that exception; a
+                // violation ends it silently (the error state is already set).
+                if unseen {
+                    for (_, inv, ienv) in &self.m.invariants {
+                        match self.holds_in(inv, ienv, &s, None) {
+                            Ok(true) => {}
+                            Ok(false) => break 'actions,
+                            Err(re) => {
+                                failed = Some(re);
+                                break 'actions;
+                            }
+                        }
+                    }
+                }
+                for (_, act, aenv) in &self.m.implied_actions {
+                    match self.holds_in(act, aenv, cur, Some(&s)) {
+                        Ok(true) => {}
+                        Ok(false) => break 'actions,
+                        Err(re) => {
+                            failed = Some(re);
+                            break 'actions;
+                        }
+                    }
+                }
+                if in_model && unseen {
+                    let level = runtime().level.load(std::sync::atomic::Ordering::Relaxed);
+                    let idx = self.trace.len() as u64 - 1;
+                    self.queue.push_back((Arc::new(s), idx, level as u32 + 1));
                 }
             }
         }
@@ -2175,6 +2486,9 @@ impl Checker {
             };
         } else {
             let _ = crate::eval::callstack::take(&spec);
+            // The replay did not fail: ModelChecker's result stays NO_ERROR
+            // (runTLC returns it when the call stack is to be kept).
+            self.summary_as_success = true;
         }
         Ok(Outcome::Error(code))
     }

@@ -522,19 +522,22 @@ impl<'a, 's> Gen<'a, 's> {
                 let is_in = matches!(ir.kind, In(..));
                 match self.spec.var_index(name) {
                     // The instance variable's name is a state variable: bind it.
+                    // TLCStateFun binds by name, so later by-name lookups of
+                    // the instance variable (e.g. in the CHANGED subscript) see
+                    // the bound value as well.
                     Some(i) if self.st[i].is_none() => {
                         let v = self.eval_v(rhs, env)?;
-                        if is_in {
-                            for e in v.elements()? {
-                                self.assign(i, e, cont)?;
-                                if self.stopped {
-                                    break;
-                                }
+                        let vals = if is_in { v.elements()? } else { vec![v] };
+                        for e in vals {
+                            crate::eval::push_enabled_binding(name, e.clone());
+                            let r = self.assign(i, e, cont);
+                            crate::eval::pop_enabled_binding();
+                            r?;
+                            if self.stopped {
+                                break;
                             }
-                            Ok(())
-                        } else {
-                            self.assign(i, v, cont)
                         }
+                        Ok(())
                     }
                     Some(i) => {
                         let v = self.eval_v(rhs, env)?;
@@ -739,7 +742,8 @@ impl<'a, 's> Gen<'a, 's> {
         // Decompose tuples and zero-arity operator definitions into variables.
         let mut vars = vec![];
         let mut other = vec![];
-        self.collect_unchanged(e, env, &mut vars, &mut other)?;
+        let mut byname = vec![];
+        self.collect_unchanged(e, env, &mut vars, &mut other, &mut byname)?;
         let mut assigned = vec![];
         for (i, vexpr) in vars {
             match &self.st[i] {
@@ -774,11 +778,59 @@ impl<'a, 's> Gen<'a, 's> {
                 break;
             }
         }
-        let r = if ok { self.resume(cont) } else { Ok(()) };
+        let r = if ok {
+            self.unchanged_byname(&byname, cont)
+        } else {
+            Ok(())
+        };
         for a in assigned {
             self.st[a] = None;
         }
         r
+    }
+
+    /// Tool.enabledUnchanged for a substituted instance variable whose
+    /// substitution lies outside the ENABLED (the branched context cuts it
+    /// off, so getVar yields the variable): `v0` is its value in the current
+    /// state; it is bound by name in the successor (TLCStateFun) unless
+    /// already bound there.
+    fn unchanged_byname(
+        &mut self,
+        items: &[(String, IrRef, Env)],
+        cont: Option<&Cont>,
+    ) -> VResult<()> {
+        let Some(((name, inner, env), rest)) = items.split_first() else {
+            return self.resume(cont);
+        };
+        let ctx = Ctx::new(self.spec, StateView::Full(self.s0), StateView::None);
+        let v0 = eval(&ctx, inner, env)?;
+        let cur = crate::eval::enabled_binding(name)
+            .or_else(|| self.spec.var_index(name).and_then(|i| self.st[i].clone()));
+        match cur {
+            None => {
+                // TLCStateFun binds by name: a state variable of that name is
+                // bound too.
+                let var = self.spec.var_index(name).filter(|&i| self.st[i].is_none());
+                if let Some(i) = var {
+                    self.st[i] = Some(v0.clone());
+                }
+                crate::eval::push_enabled_binding(name, v0);
+                let r = self.unchanged_byname(rest, cont);
+                crate::eval::pop_enabled_binding();
+                if let Some(i) = var {
+                    self.st[i] = None;
+                }
+                r
+            }
+            Some(v1) if v1.equals(&v0)? => self.unchanged_byname(rest, cont),
+            Some(_) => {
+                let _ = crate::mp::print_warning(
+                    crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
+                    &[name.clone(), crate::checker::location(self.spec, inner)],
+                );
+                Ok(())
+            }
+        }
     }
 
     fn collect_unchanged(
@@ -787,23 +839,33 @@ impl<'a, 's> Gen<'a, 's> {
         env: &Env,
         vars: &mut Vec<(usize, IrRef)>,
         other: &mut Vec<(IrRef, Env)>,
+        byname: &mut Vec<(String, IrRef, Env)>,
     ) -> VResult<()> {
         match &e.kind {
             IrKind::Var(i) => vars.push((*i, e.clone())),
-            IrKind::SubstRef(_, inner) => self.collect_unchanged(inner, env, vars, other)?,
+            // A substituted variable (its substitution is a state-level
+            // expression; constants are substituted by constant expressions).
+            IrKind::SubstRef(name, inner)
+                if self.enabled_mode && !self.no_byname && inner.uses_state() =>
+            {
+                byname.push((name.clone(), inner.clone(), env.clone()))
+            }
+            IrKind::SubstRef(_, inner) => {
+                self.collect_unchanged(inner, env, vars, other, byname)?
+            }
             IrKind::Tuple(items) => {
                 for it in items {
-                    self.collect_unchanged(it, env, vars, other)?;
+                    self.collect_unchanged(it, env, vars, other, byname)?;
                 }
             }
             IrKind::Call(id, args) if args.is_empty() => {
                 if let Some(b) = &self.spec.ops[*id].body {
-                    self.collect_unchanged(b, &Env::empty(), vars, other)?;
+                    self.collect_unchanged(b, &Env::empty(), vars, other, byname)?;
                 }
             }
             IrKind::Local(k) => match env.resolved(*k) {
                 Slot::Thunk(t) => {
-                    self.collect_unchanged(&t.ir.clone(), &t.env.clone(), vars, other)?
+                    self.collect_unchanged(&t.ir.clone(), &t.env.clone(), vars, other, byname)?
                 }
                 _ => other.push((e.clone(), env.clone())),
             },
@@ -828,21 +890,25 @@ pub fn next_states(
     s0: &[Value],
     sink: &mut Sink,
 ) -> VResult<()> {
-    next_states_counted(spec, action, env, s0, sink).map(|_| ())
+    next_states_counted(spec, action, env, s0, sink, &mut 0)
 }
 
-/// Like [`next_states`], returning the number of additional states that TLC
-/// counts as generated (intermediate states of action composition).
+/// Like [`next_states`], adding to `extra` the number of additional states
+/// that TLC counts as generated (intermediate states of action composition).
+/// Like Java's `nss.incrementStatesGenerated`, the count is kept even if
+/// enumeration stops early or fails.
 pub fn next_states_counted(
     spec: &Arc<Spec>,
     action: &IrRef,
     env: &Env,
     s0: &[Value],
     sink: &mut Sink,
-) -> VResult<u64> {
+    extra: &mut u64,
+) -> VResult<()> {
     let mut g = Gen::new(spec, Mode::Next, s0, sink);
-    g.gen(action, env, None)?;
-    Ok(g.extra_generated)
+    let r = g.gen(action, env, None);
+    *extra += g.extra_generated;
+    r
 }
 
 /// Successor enumeration with Tool.enabled semantics (used for subscripted

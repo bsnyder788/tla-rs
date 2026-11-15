@@ -114,6 +114,11 @@ impl<'a> AstToLive<'a> {
         use IrKind::*;
         // Sub-formulas of at most action level are handled as atoms.
         let level = self.lv.level(ir, env);
+        if self.lv.overflowed {
+            // E.g. a RECURSIVE operator whose guard never resolves during
+            // tableau construction (Github1389): Java's StackOverflowError.
+            return Err(live_err(ec::SYSTEM_STACK_OVERFLOW, vec![]));
+        }
         if level <= ACTION {
             return self.leaf(ir, env, level);
         }

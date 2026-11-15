@@ -643,6 +643,10 @@ class P:
         if t.text == "(":
             e = self.expr()
             self.expect(")")
+            if e[0] == "bin" and e[1] == "+":
+                # `"x = " + (j + 1)`: the parenthesized sum is not part of
+                # the enclosing string concatenation (see flatten_concat).
+                e = e + ("paren",)
             return e
         if t.text == "new":
             typ = self.type_name()
@@ -1189,9 +1193,9 @@ def int_join(a, b):
     return I64
 
 
-def flatten_concat(e):
-    if e[0] == "bin" and e[1] == "+":
-        return flatten_concat(e[2]) + flatten_concat(e[3])
+def flatten_concat(e, top=True):
+    if e[0] == "bin" and e[1] == "+" and (top or len(e) == 4):
+        return flatten_concat(e[2], False) + flatten_concat(e[3], False)
     return [e]
 
 
@@ -2166,7 +2170,7 @@ def convert_class(classes, cls):
     builder = class_builder(chain, notes, class_reasons)
     for c in chain[:-1]:
         for m in c.members:
-            if m.kind == "init" and "static" in m.modifiers:
+            if m.kind == "init" and "static" in m.modifiers and not is_liveness_testing_init(m):
                 class_reasons.append("static initializer in %s" % c.name)
             if m.kind == "method" and any(a[0] in ("BeforeClass", "Before", "After", "AfterClass")
                                           for a in m.annotations) and m.name not in ("setUp", "tearDown"):
@@ -2196,9 +2200,20 @@ def convert_class(classes, cls):
                          coverage_purpose, java_ignored)
 
 
+def is_liveness_testing_init(m):
+    """`static { AbstractChecker.LIVENESS_TESTING_IMPLEMENTATION = true; }`"""
+    body = re.sub(r"\s+", "", toks_text(m.body or []))
+    return body == "AbstractChecker.LIVENESS_TESTING_IMPLEMENTATION=true;"
+
+
 def class_builder(chain, notes, class_reasons):
     """Setup builder calls for the overrides in the class chain."""
     builder = []
+    for c in chain[:-1]:
+        for m in c.members:
+            if m.kind == "init" and "static" in m.modifiers and is_liveness_testing_init(m) \
+                    and not any(x[0] == "livenessTesting" for x in builder):
+                builder.append(("livenessTesting", ".liveness_testing()"))
     for c in chain[:-1]:
         if c.name == "TTraceModelCheckerTestCase":
             # setUp/noGenerateSpec/doCoverage/getResolver: Setup::ttrace

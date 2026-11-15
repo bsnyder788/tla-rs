@@ -14,11 +14,11 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 140 |
-| Unit tests ported by hand | 21 | 225 | 225 | 10 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 138 |
+| Unit tests ported by hand | 22 | 232 | 232 | 10 |
 | Ported in `crates/tla-front/tests` (data-driven) | 20 | 29 | see below | see below |
-| Not yet ported | 143 | 921 | 0 | - |
-| **All** | 890 | 1883 | 933 | 150 |
+| Not yet ported | 142 | 914 | 0 | - |
+| **All** | 890 | 1883 | 940 | 148 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -598,8 +598,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.LivenessConstraintWarning` | - | 0 | no @Test methods |
 | `tlc2.tool.liveness.LivenessSymmetryWarning` | `ported_liveness.rs` | 1 | ignored: ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC exits 13 (liveness violation), not the SUCCESS its tearDown expects |
 | `tlc2.tool.liveness.LoopTest` | `ported_liveness.rs` | 1 | ported |
-| `tlc2.tool.liveness.LoopTestForcedPartial` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LoopTestForcedPartial |
-| `tlc2.tool.liveness.LoopTestForcedPartial_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: static initializer in LoopTestForcedPartial_TTraceTest |
+| `tlc2.tool.liveness.LoopTestForcedPartial` | `ported_liveness.rs` | 1 | ported |
+| `tlc2.tool.liveness.LoopTestForcedPartial_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.LoopTestWeakFair` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.LoopTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.May09Test` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking. |
@@ -849,7 +849,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.model.FormulaTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |
 | `tlc2.model.MCErrorTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |
 | `tlc2.model.MCStateTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |
-| `tlc2.module.JsonNumberRangeTest` | 7 | - | not yet ported: standard-module overrides unit tests: to be ported against builtins.rs |
+| `tlc2.module.JsonNumberRangeTest` | 7 | `unit_json.rs` | ported by hand (7 tests, 0 ignored) |
 | `tlc2.module.RandomizationTest` | 16 | - | not yet ported: standard-module overrides unit tests: to be ported against builtins.rs |
 | `tlc2.module.SequencesTest` | 17 | - | not yet ported: standard-module overrides unit tests: to be ported against builtins.rs |
 | `tlc2.module.TLCTest` | 5 | - | not yet ported: standard-module overrides unit tests: to be ported against builtins.rs |

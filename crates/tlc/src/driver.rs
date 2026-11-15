@@ -344,6 +344,72 @@ pub fn main_with_args(args: &[String]) -> i32 {
     }
 }
 
+/// `OpRcdValue`: an operator constant defined pointwise in the
+/// configuration (`F(1, 2) = 3`).
+#[derive(Debug)]
+struct OpRcd {
+    domain: Vec<Vec<Value>>,
+    values: Vec<Value>,
+}
+
+impl crate::value::OpFn for OpRcd {
+    fn arity(&self) -> usize {
+        self.domain.first().map_or(0, |d| d.len())
+    }
+
+    /// `OpRcdValue.eval`.
+    fn call(&self, args: &[Value]) -> crate::value::VResult<Value> {
+        use crate::value::EvalError;
+        for (vals, v) in self.domain.iter().zip(&self.values) {
+            if args.len() != vals.len() {
+                return Err(EvalError::new(format!(
+                    "Attempted to apply the operator {}\nwith wrong number of arguments.",
+                    self.name()
+                )));
+            }
+            let mut matched = true;
+            for (a, b) in vals.iter().zip(args) {
+                matched = a.equals(b)?;
+                if !matched {
+                    break;
+                }
+            }
+            if matched {
+                return Ok(v.clone());
+            }
+        }
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        Err(EvalError::new(format!(
+            "Attempted to apply operator:\n{}\nto arguments ({}), which is undefined.",
+            self.name(),
+            args.join(", ")
+        )))
+    }
+
+    /// `OpRcdValue.toString`.
+    fn name(&self) -> String {
+        let entry = |args: &[Value], v: &Value| {
+            let mut s = String::from("<");
+            for a in args {
+                s.push_str(&a.to_string());
+                s.push_str(", ");
+            }
+            s.push_str(&v.to_string());
+            s.push('>');
+            s
+        };
+        let mut s = String::from("{ ");
+        for (i, (args, v)) in self.domain.iter().zip(&self.values).enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&entry(args, v));
+        }
+        s.push('}');
+        s
+    }
+}
+
 fn cfg_value(v: &CfgValue) -> Result<Value, String> {
     Ok(match v {
         CfgValue::Int(i) => Value::Int(*i),
@@ -423,10 +489,10 @@ fn sany_error(e: crate::compile::CompileError) -> (i32, Vec<String>) {
     (SANY_SEMANTIC_ERROR, vec![loc, e.msg])
 }
 
-pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
-    let general = |m: String| (ec::GENERAL, vec![m]);
+/// The model configuration file of a run.
+fn cfg_path(opts: &Options) -> std::path::PathBuf {
     let spec_path = &opts.spec;
-    let cfg_path = match &opts.config {
+    match &opts.config {
         None => spec_path.with_extension("cfg"),
         Some(c) => {
             // Like TLC, a relative config file is looked up next to the spec,
@@ -443,21 +509,65 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             }
             c
         }
-    };
+    }
+}
+
+/// Java's `ModelConfig.parse()` runs before SANY, so the model values of the
+/// configuration are the first strings in the `UniqueString` table (their
+/// tokens 1, 2, ... are part of the model values' fingerprints). Intern them
+/// first; errors are reported later, when the configuration is processed.
+fn pre_intern_model_values(opts: &Options) {
+    if let Ok(cfg) = config::parse_file(&cfg_path(opts).to_string_lossy()) {
+        for mv in &cfg.model_values {
+            crate::value::intern(mv);
+        }
+    }
+}
+
+pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
+    let general = |m: String| (ec::GENERAL, vec![m]);
+    let spec_path = &opts.spec;
+    let cfg_path = cfg_path(opts);
     let ms = tla_front::load(spec_path, &opts.extra_paths).map_err(|e| general(e.to_string()))?;
     let cfg =
         config::parse_file(&cfg_path.to_string_lossy()).map_err(|e| (e.code, e.params.clone()))?;
 
     let mut ov = Overrides::default();
+    // SpecProcessor.makeConstantTable: `F(a1, ..., an) = v` lines build an
+    // OpRcdValue per constant.
+    let mut op_rcds: Vec<(String, OpRcd)> = vec![];
     for c in &cfg.constants {
         if !c.args.is_empty() {
-            return Err(general(format!(
-                "Constant {} with arguments is not supported yet.",
-                c.name
-            )));
+            let args = c
+                .args
+                .iter()
+                .map(cfg_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(general)?;
+            let val = cfg_value(&c.value).map_err(general)?;
+            match op_rcds.iter_mut().find(|(n, _)| *n == c.name) {
+                Some((_, r)) => {
+                    if r.domain[0].len() != args.len() {
+                        return Err((ec::TLC_CONFIG_OP_ARITY_INCONSISTENT, vec![c.name.clone()]));
+                    }
+                    r.domain.push(args);
+                    r.values.push(val);
+                }
+                None => op_rcds.push((
+                    c.name.clone(),
+                    OpRcd {
+                        domain: vec![args],
+                        values: vec![val],
+                    },
+                )),
+            }
+            continue;
         }
         ov.values
             .insert(c.name.clone(), cfg_value(&c.value).map_err(general)?);
+    }
+    for (name, r) in op_rcds {
+        ov.values.insert(name, Value::Op(std::sync::Arc::new(r)));
     }
     for (l, r) in &cfg.overrides {
         ov.subst.insert(l.clone(), r.clone());
@@ -1203,6 +1313,18 @@ fn setup_liveness(built: &Built, opts: &Options) -> Result<Option<LiveCheck>, i3
     lc.spec_name = built.spec_name.clone();
     lc.spec_loc = built.spec_loc.clone();
     lc.check_off = opts.lncheck == "off";
+    lc.periodic = !matches!(opts.lncheck.as_str(), "final" | "seqfinal" | "off");
+    if crate::liveness::TESTING.load(std::sync::atomic::Ordering::Relaxed) {
+        // AbstractChecker: AddAndCheckLiveCheck instead of LiveCheck.
+        lc.testing = true;
+        let _ = mp::print_warning(
+            ec::UNIT_TEST,
+            &[
+                "!!!WARNING: TLC is running in inefficient unit testing mode!!!".into(),
+                String::new(),
+            ],
+        );
+    }
     Ok(Some(lc))
 }
 
@@ -1251,7 +1373,13 @@ pub fn run(opts: &Options) -> i32 {
 }
 
 fn run_tlc(opts: &Options) -> i32 {
+    pre_intern_model_values(opts);
     mp::set_tool(opts.tool);
+    // TLCGet("level") is 0 while the spec is processed and ASSUMEs are checked
+    // (EvalControl.Const); do not inherit the level of an earlier run.
+    crate::eval::runtime()
+        .level
+        .store(0, std::sync::atomic::Ordering::Relaxed);
     crate::checker::set_diff_trace(opts.diff_trace);
     let seed = opts.seed.unwrap_or_else(|| {
         let t = std::time::SystemTime::now()

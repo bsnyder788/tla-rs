@@ -230,6 +230,39 @@ pub struct LiveCheck {
     pub early_error: bool,
     /// `-lncheck off`: skip the final check.
     pub check_off: bool,
+    /// `TLCGlobals.doLiveness()`: check liveness periodically during model
+    /// checking (not with `-lncheck final`/`seqfinal`/`off`).
+    pub periodic: bool,
+    /// `AddAndCheckLiveCheck` (see [`TESTING`]): check after every added state.
+    pub testing: bool,
+    /// `LiveWorker.errFoundByThread`: a violation has been found (and
+    /// printed); later checks report it again without searching.
+    err_found: bool,
+}
+
+/// `AbstractChecker.LIVENESS_TESTING_IMPLEMENTATION` (the Java system property
+/// `tlc2.tool.liveness.ILiveCheck.testing`, set by unit tests): use
+/// `AddAndCheckLiveCheck`, which runs a liveness check on the partial
+/// behavior graph after every state added to it.
+pub static TESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `TLCGlobals.livenessThreshold` (default 0.1): the relative growth of a
+/// behavior graph since the last check that triggers a periodic check.
+/// Stored as `f64` bits; see [`set_liveness_threshold`].
+static LIVENESS_THRESHOLD: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0x3FB999999999999A); // 0.1
+
+/// The default `TLCGlobals.livenessThreshold`.
+pub const DEFAULT_LIVENESS_THRESHOLD: f64 = 0.1;
+
+/// Set `TLCGlobals.livenessThreshold` (Java's ModelCheckerTestCase raises it
+/// to prevent liveness checking of an incomplete graph).
+pub fn set_liveness_threshold(t: f64) {
+    LIVENESS_THRESHOLD.store(t.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn liveness_threshold() -> f64 {
+    f64::from_bits(LIVENESS_THRESHOLD.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Outcome of the final liveness check.
@@ -254,6 +287,9 @@ impl LiveCheck {
             spec_loc: String::new(),
             early_error: false,
             check_off: false,
+            periodic: true,
+            testing: false,
+            err_found: false,
         }
     }
 
@@ -277,6 +313,10 @@ impl LiveCheck {
                     }
                 }
             }
+        }
+        if self.testing {
+            // AddAndCheckLiveCheck.addInitState (the result is ignored).
+            self.check0(false)?;
         }
         Ok(())
     }
@@ -306,6 +346,10 @@ impl LiveCheck {
             if printed {
                 return Ok(true);
             }
+        }
+        if self.testing {
+            // AddAndCheckLiveCheck.addNextState (the result is ignored).
+            self.check0(false)?;
         }
         Ok(false)
     }
@@ -470,18 +514,41 @@ impl LiveCheck {
         Ok(())
     }
 
+    /// `LiveCheck.doLiveCheck`: has a behavior graph grown by more than
+    /// [`liveness_threshold`] since the last check?
+    pub fn do_live_check(&self) -> bool {
+        let threshold = liveness_threshold();
+        self.graphs.iter().any(|g| {
+            let delta = (g.size() as f64 - g.size_at_check as f64) / g.size_at_check as f64;
+            delta > threshold
+        })
+    }
+
+    /// `LiveCheck.check(tool, false)`: the periodic check on the current
+    /// (partial) behavior graphs.
+    pub fn periodic_check(&mut self) -> VResult<LiveResult> {
+        if !self.periodic || !self.do_live_check() {
+            return Ok(LiveResult::Ok);
+        }
+        self.check0(false)
+    }
+
     /// `LiveCheck.finalCheck` / `check0(tool, true)`.
     pub fn final_check(&mut self) -> VResult<LiveResult> {
         if self.check_off {
             return Ok(LiveResult::Ok);
         }
+        self.check0(true)
+    }
+
+    fn check0(&mut self, final_check: bool) -> VResult<LiveResult> {
         let start = std::time::Instant::now();
         let sum: usize = self.graphs.iter().map(|g| g.size()).sum();
         let n = self.oss.len();
         mp::print_message(
             ec::TLC_CHECKING_TEMPORAL_PROPS,
             &[
-                "complete".into(),
+                if final_check { "complete" } else { "current" }.into(),
                 sum.to_string(),
                 if n == 1 {
                     String::new()
@@ -491,9 +558,12 @@ impl LiveCheck {
             ],
         );
         let mut graphs = std::mem::take(&mut self.graphs);
-        let mut found = false;
+        let mut found = self.err_found;
         let mut res: VResult<()> = Ok(());
         'outer: for (i, g) in graphs.iter_mut().enumerate() {
+            if found {
+                break;
+            }
             let oos = &self.oss[i];
             for pem in &oos.pems {
                 let mut w = worker::Worker {
@@ -514,8 +584,12 @@ impl LiveCheck {
                     }
                 }
             }
+            // LiveWorker: record the size at the time of the check (see
+            // `do_live_check`).
+            g.size_at_check = g.size();
         }
         self.graphs = graphs;
+        self.err_found = found;
         res?;
         let elapsed = start.elapsed().as_millis() as i64;
         mp::print_message(

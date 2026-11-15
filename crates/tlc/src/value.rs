@@ -283,6 +283,12 @@ impl Drop for NormalizedPrint {
     }
 }
 
+/// True while records print with their fields in intern order (see
+/// [`NormalizedPrint`]).
+pub fn print_normalized() -> bool {
+    PRINT_NORMALIZED.with(|c| c.get())
+}
+
 /// `Values.ppr(value.toString())` (80-column pretty printing).
 pub fn ppr(v: &Value) -> String {
     crate::pretty::ppr(v)
@@ -703,8 +709,13 @@ impl Value {
         }
     }
 
-    /// `elem \in self`
+    /// `elem \in self`. Like every Java `member`, a failure is wrapped in a
+    /// `FingerprintException` when this value has a source.
     pub fn member(&self, elem: &Value) -> VResult<bool> {
+        crate::eval::fpsrc::wrap(self, self.member_inner(elem))
+    }
+
+    fn member_inner(&self, elem: &Value) -> VResult<bool> {
         match self {
             // SetEnumValue.member of a normalized set: ValueVec.search(elem,
             // true), a binary search calling `elem.compareTo(elems[mid])`

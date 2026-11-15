@@ -2927,9 +2927,11 @@ fn loop_test() {
 
 /// Java: `tlc2.tool.liveness.LoopTestForcedPartial#testSpec`
 #[test]
-#[ignore = "port: static initializer in LoopTestForcedPartial"]
 fn loop_test_forced_partial() {
-    let t = Setup::new("SystemLoop").path("Loop").run();
+    let t = Setup::new("SystemLoop")
+        .path("Loop")
+        .liveness_testing()
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",

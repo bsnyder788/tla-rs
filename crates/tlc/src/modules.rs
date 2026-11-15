@@ -154,6 +154,7 @@ fn java_sig(b: Bi, integers: bool) -> Option<String> {
         TLCSet => m(V, "TLCGetSet", "TLCSet", &[V, V]),
         TLCGet => m(V, "TLCGetSet", "TLCGetEval", &[TOOL_ARGS]),
         TLCEval => m(V, "TLCEval", "tlcEval", &[TOOL_ARGS]),
+        TLCCache => m(V, "TLCExt", "tlcEval2", &[TOOL_ARGS]),
         TLCNoOp => m(V, "TLCExt", "tlcNoOp", &[V]),
         TLCModelValue => Some(format!(
             "public static synchronized {} tlc2.module.TLCExt.tlcModelValue({})",
@@ -183,6 +184,32 @@ fn java_sig(b: Bi, integers: bool) -> Option<String> {
             "public static {} tlc2.overrides.FiniteSetsExt.kSubset({},{})",
             V, V, V
         )),
+        ToJson | ToJsonArray | ToJsonObject => Some(format!(
+            "public static tlc2.value.impl.StringValue tlc2.module.Json.{}(tlc2.value.IValue) throws java.io.IOException",
+            match b {
+                ToJson => "toJson",
+                ToJsonArray => "toJsonArray",
+                _ => "toJsonObject",
+            }
+        )),
+        JsonDeserialize | NdJsonDeserialize => Some(format!(
+            "public static tlc2.value.IValue tlc2.module.Json.{}(tlc2.value.impl.StringValue) throws java.io.IOException",
+            if b == JsonDeserialize { "deserialize" } else { "ndDeserialize" }
+        )),
+        JsonSerialize | NdJsonSerialize => Some(format!(
+            "public static synchronized tlc2.value.impl.BoolValue tlc2.module.Json.{}(tlc2.value.impl.StringValue,{}) throws java.io.IOException",
+            if b == JsonSerialize { "serialize" } else { "ndSerialize" },
+            V
+        )),
+        Warshall => m(V, "TransitiveClosure", "Warshall", &[V]),
+        AreConnectedIn => Some(format!(
+            "public static {} tlc2.overrides.Graphs.areConnectedIn({},{},{})",
+            V, V, V, V
+        )),
+        IsStronglyConnected => Some(format!(
+            "public static {} tlc2.overrides.Graphs.isStronglyConnected({})",
+            V, V
+        )),
         _ => None,
     }
 }
@@ -191,6 +218,18 @@ fn java_sig(b: Bi, integers: bool) -> Option<String> {
 /// win for operators defined in Naturals whenever Integers is loaded.
 fn integers_loaded(ctx: &Ctx) -> bool {
     ctx.spec.module_names.iter().any(|m| m == "Integers")
+}
+
+/// `EvaluatingValue.eval` of the `@Evaluation` override `method` (Java
+/// `Method#toString` without the parameter list): wraps every exception.
+pub(crate) fn wrap_evaluation(method: &str, e: EvalError) -> EvalError {
+    wrap_override(
+        &format!("{}({})", method, TOOL_ARGS),
+        EvalError {
+            eval_exception: false,
+            ..e
+        },
+    )
 }
 
 /// `MethodValue.eval`: pass `EvalException`s through, wrap everything else.
@@ -1149,6 +1188,15 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             TRUE
         }
         Assert | AssertError => unreachable!(),
+        // Lazy @Evaluation overrides (see eval.rs); only reached when passed
+        // as an operator argument.
+        TLCDefer => TRUE,
+        PickSuccessor | TLCEvalDefinition => {
+            return Err(gen_err(format!(
+                "TLCExt!{} cannot be used as an operator argument.",
+                b.name()
+            )))
+        }
         JavaTime => {
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1156,7 +1204,25 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 .as_secs();
             Value::Int((secs as i64 as i32) & 0x7fffffff)
         }
-        TLCGet => tlc_get(&a[0])?,
+        TLCGet => match &a[0] {
+            // TLCGetEval: "level" is s0.getLevel(). Under a prime, s0 is the
+            // successor, whose level is one more (TLCState.setPredecessor);
+            // in the initial predicate and constant expressions it is 0.
+            Value::Str(k)
+                if k.as_str() == "level"
+                    && ctx.primed
+                    && matches!(ctx.s1, crate::eval::StateView::None) =>
+            {
+                match tlc_get(&a[0])? {
+                    Value::Int(l) if l > 0 => Value::Int(
+                        l.checked_add(1)
+                            .ok_or_else(|| overflow((l as i64 + 1).to_string()))?,
+                    ),
+                    v => v,
+                }
+            }
+            _ => tlc_get(&a[0])?,
+        },
         TLCSet => tlc_set(&a[0], &a[1])?,
         ColonGt => make_fcn_ordered(vec![a[0].clone()], vec![a[1].clone()])?,
         AtAt => {
@@ -1262,10 +1328,21 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             v => return Err(one_arg_err("ModelValue", "string", v)),
         },
         TLCNoOp => a[0].clone(),
+        // Evaluated lazily (eval::tlc_cache); reached only with evaluated
+        // arguments, e.g. through an operator argument.
+        TLCCache => a[0].clone(),
         TLCFP => {
             let fp = crate::fp64::Fp64::new(FP_INDEX.load(AtOrd::Relaxed));
             Value::Int(a[0].fingerprint(&fp, fp.new_fp())? as i32)
         }
+        ToJson => crate::json::to_json(&a[0])?,
+        ToJsonArray => crate::json::to_json_array(&a[0])?,
+        ToJsonObject => crate::json::to_json_object(&a[0])?,
+        JsonSerialize => crate::json::serialize(&a[0], &a[1])?,
+        NdJsonSerialize => crate::json::nd_serialize(&a[0], &a[1])?,
+        JsonDeserialize => crate::json::deserialize(&a[0])?,
+        NdJsonDeserialize => crate::json::nd_deserialize(&a[0])?,
+        Warshall => crate::json::warshall(&a[0])?,
         Trace => match crate::simulate::sim_trace(ctx) {
             Some(r) => r?,
             None => crate::checker::trace_value(ctx)?,
@@ -1517,6 +1594,35 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             }
             Value::Lazy(Arc::new(LazySet::KSubset(k, a[1].clone())))
         }
+        // tlc2.overrides.Graphs (AbstractGraphs)
+        AreConnectedIn => {
+            let g = to_graph("AreConnectedIn", "third", &a[2])?;
+            let nodes = graph_set(&g, "node")?;
+            if index_of(&nodes, &a[0])?.is_none() || index_of(&nodes, &a[1])?.is_none() {
+                return Ok(Value::Bool(false));
+            }
+            if a[0].equals(&a[1])? {
+                return Ok(Value::Bool(true));
+            }
+            let adj = graph_adjacency(&g, &nodes, false)?;
+            let r = graph_reachable(&a[0], &adj)?;
+            Value::Bool(index_of(&r, &a[1])?.is_some())
+        }
+        IsStronglyConnected => {
+            let g = to_graph("IsStronglyConnected", "first", &a[0])?;
+            let nodes = graph_set(&g, "node")?;
+            let Some(first) = nodes.first() else {
+                return Ok(Value::Bool(true));
+            };
+            let n = nodes.len();
+            for transpose in [false, true] {
+                let adj = graph_adjacency(&g, &nodes, transpose)?;
+                if graph_reachable(first, &adj)?.len() != n {
+                    return Ok(Value::Bool(false));
+                }
+            }
+            Value::Bool(true)
+        }
         RandomSetOfSubsets | RandomSubsetSet => {
             let op = if b == RandomSetOfSubsets {
                 "RandomSetOfSubsets"
@@ -1720,6 +1826,29 @@ type ElemBuilder = Box<dyn Fn(Vec<Value>) -> Value>;
 pub type TlcGetHook = fn(&str) -> Option<VResult<Value>>;
 pub static TLCGET_HOOK: std::sync::RwLock<Option<TlcGetHook>> = std::sync::RwLock::new(None);
 
+/// Standard JVM system properties that are always defined
+/// (`System.getProperty`), for `TLCGet("-D...")`.
+fn jvm_property(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "file.separator" => std::path::MAIN_SEPARATOR_STR,
+        "path.separator" => {
+            if cfg!(windows) {
+                ";"
+            } else {
+                ":"
+            }
+        }
+        "line.separator" => {
+            if cfg!(windows) {
+                "\r\n"
+            } else {
+                "\n"
+            }
+        }
+        _ => return None,
+    })
+}
+
 fn tlc_get(k: &Value) -> VResult<Value> {
     if let Value::Str(s) = k {
         let hook = *TLCGET_HOOK.read().unwrap();
@@ -1792,10 +1921,118 @@ fn tlc_get(k: &Value) -> VResult<Value> {
                 .cloned()
                 .ok_or_else(|| undefined(x.to_string())),
             x if x.starts_with("-D") => Ok(Value::str(
-                &std::env::var(&x[2..]).unwrap_or_else(|_| x.to_string()),
+                &std::env::var(&x[2..])
+                    .ok()
+                    .or_else(|| jvm_property(&x[2..]).map(str::to_string))
+                    .unwrap_or_else(|| x.to_string()),
             )),
             x => Err(undefined(x.to_string())),
         },
         _ => Err(one_arg_err("TLCGet", "nonnegative integer", k)),
     }
+}
+
+// ------------------------------------------------- tlc2.overrides.AbstractGraphs
+
+/// A field of a record value (`RecordValue.select`, `null` if missing).
+fn rcd_field(r: &Value, f: &str) -> Option<Value> {
+    match r {
+        Value::Record(r) => r
+            .names
+            .iter()
+            .position(|n| n.as_str() == f)
+            .map(|i| r.values[i].clone()),
+        _ => None,
+    }
+}
+
+/// `AbstractGraphs.toGraph`: the argument as a record with set-valued `node`
+/// and `edge` fields (`toSetEnum() != null`).
+fn to_graph(op: &str, pos: &str, v: &Value) -> VResult<Value> {
+    let err = |what: &str| arg_err(pos, op, &format!("graph {}", what), v);
+    let r = match v.to_rcd()? {
+        Some(r @ Value::Record(_)) => r,
+        _ => return Err(err("record with a node and an edge field")),
+    };
+    for (f, what) in [
+        ("node", "record whose node field is a set"),
+        ("edge", "record whose edge field is a set"),
+    ] {
+        match rcd_field(&r, f) {
+            Some(x) if x.is_set() && x.is_enumerable() => {}
+            _ => return Err(err(what)),
+        }
+    }
+    Ok(r)
+}
+
+/// `AbstractGraphs.nodes` / `edges`: the normalized field set.
+fn graph_set(g: &Value, field: &str) -> VResult<Arc<Vec<Value>>> {
+    rcd_field(g, field)
+        .expect("checked by to_graph")
+        .to_set_vec()
+}
+
+/// Position of `v` in `xs` (Java `equals`).
+fn index_of(xs: &[Value], v: &Value) -> VResult<Option<usize>> {
+    for (i, x) in xs.iter().enumerate() {
+        if x.equals(v)? {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
+}
+
+type Adjacency = Vec<(Value, Vec<Value>)>;
+
+/// `AbstractGraphs.adjacency` with `Endpoints` TUPLE: the successors of each
+/// node, for the edges `<<a, b>>` (other edges are ignored) between nodes.
+fn graph_adjacency(g: &Value, nodes: &[Value], transpose: bool) -> VResult<Adjacency> {
+    let mut adj: Adjacency = vec![];
+    for e in graph_set(g, "edge")?.iter() {
+        let Ok(Some(t)) = e.as_seq() else { continue };
+        if t.len() != 2 {
+            continue;
+        }
+        let (mut a, mut b) = (t[0].clone(), t[1].clone());
+        if index_of(nodes, &a)?.is_none() || index_of(nodes, &b)?.is_none() {
+            continue;
+        }
+        if transpose {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let mut found = None;
+        for (i, (x, _)) in adj.iter().enumerate() {
+            if x.equals(&a)? {
+                found = Some(i);
+                break;
+            }
+        }
+        match found {
+            Some(i) => adj[i].1.push(b),
+            None => adj.push((a, vec![b])),
+        }
+    }
+    Ok(adj)
+}
+
+/// `AbstractGraphs.reachable`: the nodes reachable from `start` (incl. itself).
+fn graph_reachable(start: &Value, adj: &Adjacency) -> VResult<Vec<Value>> {
+    let mut seen = vec![start.clone()];
+    let mut i = 0;
+    while i < seen.len() {
+        let cur = seen[i].clone();
+        i += 1;
+        for (x, succs) in adj {
+            if x.equals(&cur)? {
+                for s in succs {
+                    if index_of(&seen, s)?.is_none() {
+                        seen.push(s.clone());
+                    }
+                }
+                break;
+            }
+        }
+    }
+    Ok(seen)
 }

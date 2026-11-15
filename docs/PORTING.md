@@ -78,7 +78,9 @@ Last updated 2026-11-14.
       `elementAt`, `initialize`/`deepNormalize`
 - [x] `.vos` value serialization (`ValueOutputStream`/`ValueInputStream`, gzip)
 - [x] Standard-module overrides with Java-identical errors (Naturals, Integers,
-      Sequences, FiniteSets, TLC, TLCExt (most), Bags, Randomization)
+      Sequences, FiniteSets, TLC, TLCExt (all but CounterExample/ToTrace), Bags,
+      Randomization, Json (`json.rs`: Gson-identical output and lenient parser incl.
+      error messages), TransitiveClosure!Warshall)
 - [x] Name resolution incl. EXTENDS, INSTANCE (params, substitution, LET-level,
       nested modules), LET, RECURSIVE, config overrides (`<-`, `[M]x <- y`, `=`,
       also applied to references from INSTANCE'd modules), cyclic redefinitions,
@@ -89,9 +91,12 @@ Last updated 2026-11-14.
 - [x] Liveness checking (tableau, behavior graph, SCC search, fairness), incl.
       Java's error behaviour (`TLC_STATE_NOT_COMPLETELY_SPECIFIED_LIVE`, liveness
       step after a failed next-state evaluation, `CallStackTool` re-run)
-- [ ] Periodic liveness checking during model checking (`livenessThreshold`);
-      liveness is checked only at the end (suspected cause of the 4
-      `examples_*` liveness test failures)
+- [x] Periodic work during BFS (`AbstractChecker.runTLC`/`doPeriodicWork`):
+      progress report and liveness check of the partial behavior graph 3s after
+      the start and then every 60s (`livenessThreshold`, `livenessRatio`,
+      `-lncheck final|seqfinal|off`), and `AddAndCheckLiveCheck` (unit-test mode
+      `LIVENESS_TESTING_IMPLEMENTATION`). The test harness sets the threshold to
+      infinity (Java: `Double.MAX_VALUE`) so results never depend on run time.
 - [x] Simulation mode, DFID
 - [x] Symmetry, VIEW, ALIAS, POSTCONDITION, `-difftrace`, `-continue`
 - [x] Error-trace "nested expression" call stacks (`CallStackTool`, incl. freeze-on-error)
@@ -105,12 +110,13 @@ Last updated 2026-11-14.
 - [ ] `TLCGet("revision")`
 - [ ] Multiple workers (`-workers N > 1`), checkpoint/recover (`-recover`)
 - [ ] TLC debugger (DAP), distributed TLC, SANY XML exporter
-- [ ] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer
+- [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
+- [ ] TLCExt CounterExample/ToTrace (POSTCONDITION counterexample graph), `-dumpTrace`
 
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 120`):
-**853 pass, 22 fail, 151 ignored**. Every ignore has a reason; see
+**857 pass, 20 fail, 149 ignored**. Every ignore has a reason; see
 `docs/TEST_PORTING.md` (generated) for the per-class inventory. `crates/tla-front`
 tests: all pass (`semantic.rs`: 129 pass, 6 ignored).
 
@@ -119,10 +125,9 @@ Remaining failures:
 | Area | Tests | Notes |
 |---|---|---|
 | Coverage / `TLCGet` | `tlc_set_test`, `tlc_set_sim_test`, `tlc_set_multi_sim_test` | need coverage fields in `TLCGet("spec")` and `TLCGet("revision")` |
-| Liveness | `examples_buffered_random_access_file_test`, `examples_ewd998_chan_id_test`, `examples_mcewd687a_test`, `examples_mc_distributed_replicated_log_test` | expected temporal violation not reported; likely periodic liveness checking |
-| State counts | `constant_context_tlc_cache_test`, `action_composition_b_test`, `evaluating_value_test`, `tlc_get_level_test` (+ its TTrace test), `one_bit_mutex_no_symmetry_test_t_trace_test` | not investigated yet |
+| State counts | `constant_context_tlc_cache_test`, `action_composition_b_test`, `evaluating_value_test`, `tlc_get_level_test` (+ its TTrace test) | not investigated yet |
 | Error reporting | `eval_exception_test` | trace and counts match Java; the nested-expression call stack differs (Java shows the state constraint, Rust the liveness `ENABLED` evaluation) |
-| Other | `json_test`, `github866_test`, `github1389_state_guard_test`, `user_module_override_annotation_test`, `constant_operator_configuration_test`, `do_init_functor_invariant_continue_test`, `do_init_functor_invariant_minimal_error_stack_test`, `fingerprint_exception_hang_test` | not investigated yet |
+| Other | `github866_test`, `github1389_state_guard_test`, `user_module_override_annotation_test`, `constant_operator_configuration_test`, `do_init_functor_invariant_continue_test`, `do_init_functor_invariant_minimal_error_stack_test`, `fingerprint_exception_hang_test` | not investigated yet |
 
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are
@@ -133,12 +138,23 @@ ignored via `JAVA_BUILD_EXCLUDED` in `scripts/port_java_tests.py`.
 * A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
   passed by Java as the numeral itself (see `ModulesOverrides.tla`).
 * EXCEPT on a missing key does not print `TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD`.
-* Model-value fingerprints use Rust intern ids rather than Java's absolute
-  `UniqueString` ids, so traces that depend on fingerprint order can differ
-  (`examples/SpanningTree/SpanTree.cfg` in `diff_vs_java.py`).
+* Model-value fingerprints use the `UniqueString` token. Like Java (whose
+  `ModelConfig.parse()` runs before SANY), the configuration's model values are
+  interned first, with tokens starting at 1; model values created otherwise
+  (e.g. `TLCModelValue`), or a second TLC run in the same process, can still
+  get tokens that differ from Java's.
+* `PERIODIC` (config) is parsed but not evaluated by the periodic work; no
+  checkpointing.
 * `.vos`: Rust de-duplicates by `Arc` pointer/interned string (Java by object
   identity), writes the variable-location field as -1, and its gzip output for
   larger data is valid but not zlib's exact encoding.
+* Json: a string-keyed function built with `:>`/`@@` is a `Value::Record` in the
+  port, so `ToJsonArray` rejects it like a record literal (Java: FcnRcdValue ->
+  JSON object). Unpaired UTF-16 surrogates in JSON strings become U+FFFD.
+* `TLC!PrintT`/`Print` do not deep-normalize records as Java does (records
+  print in construction order); visible e.g. for records from `JsonDeserialize`.
+* `TLCEvalDefinition` of an operator with parameters prints its signature as
+  `Op(_, _)` (Java: the parameter names).
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
   is ignored).
 

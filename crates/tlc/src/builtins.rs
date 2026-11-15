@@ -69,6 +69,24 @@ pub enum Bi {
     TLCGetOrDefault,
     /// TLCExt!Trace (@Evaluation, minLevel = 1).
     Trace,
+    /// TLCExt!TLCDefer (@Evaluation; argument evaluated lazily, if at all).
+    TLCDefer,
+    /// TLCExt!PickSuccessor (@Evaluation, interactive).
+    PickSuccessor,
+    /// TLCExt!TLCEvalDefinition (@Evaluation).
+    TLCEvalDefinition,
+    // Json
+    ToJson,
+    ToJsonArray,
+    ToJsonObject,
+    JsonSerialize,
+    JsonDeserialize,
+    NdJsonSerialize,
+    NdJsonDeserialize,
+    // TransitiveClosure (legacy override of a user module of that name)
+    Warshall,
+    /// TLCExt!TLCCache (@Evaluation `tlcEval2`, lazy arguments).
+    TLCCache,
     // Bags
     EmptyBag,
     BagToSet,
@@ -89,6 +107,9 @@ pub enum Bi {
     RandomSubsetSet,
     // FiniteSetsExt (CommunityModules: tlc2.overrides.FiniteSetsExt)
     KSubset,
+    // Graphs (CommunityModules: tlc2.overrides.Graphs)
+    AreConnectedIn,
+    IsStronglyConnected,
 }
 
 impl Bi {
@@ -101,8 +122,10 @@ impl Bi {
             Subset | Union | Domain | Neg | Seq | Len | Head | Tail | IsFiniteSet | Cardinality
             | PrintT | TLCGet | Permutations | RandomElement | ToString | TLCEval | TLCEvalCtx
             | TLCModelValue | TLCNoOp | TLCFP | BagToSet | SetToBag | SubBag | BagCardinality
-            | IsABag | BagUnion | RandomSubsetSet => 1,
-            SubSeq | RandomSetOfSubsets => 3,
+            | IsABag | BagUnion | RandomSubsetSet | TLCDefer | PickSuccessor
+            | TLCEvalDefinition | ToJson | ToJsonArray | ToJsonObject | JsonDeserialize
+            | NdJsonDeserialize | Warshall | IsStronglyConnected => 1,
+            SubSeq | RandomSetOfSubsets | AreConnectedIn => 3,
             _ => 2,
         }
     }
@@ -167,6 +190,18 @@ impl Bi {
             TLCFP => "TLCFP",
             TLCGetOrDefault => "TLCGetOrDefault",
             Trace => "Trace",
+            TLCDefer => "TLCDefer",
+            PickSuccessor => "PickSuccessor",
+            TLCEvalDefinition => "TLCEvalDefinition",
+            ToJson => "ToJson",
+            ToJsonArray => "ToJsonArray",
+            ToJsonObject => "ToJsonObject",
+            JsonSerialize => "JsonSerialize",
+            JsonDeserialize => "JsonDeserialize",
+            NdJsonSerialize => "ndJsonSerialize",
+            NdJsonDeserialize => "ndJsonDeserialize",
+            Warshall => "Warshall",
+            TLCCache => "TLCCache",
             EmptyBag => "EmptyBag",
             BagToSet => "BagToSet",
             SetToBag => "SetToBag",
@@ -184,14 +219,18 @@ impl Bi {
             RandomSetOfSubsets => "RandomSetOfSubsets",
             RandomSubsetSet => "RandomSubsetSet",
             KSubset => "kSubset",
+            AreConnectedIn => "areConnectedIn",
+            IsStronglyConnected => "isStronglyConnected",
         }
     }
 }
 
 /// Non-standard modules with Java overrides on TLC's (test) classpath, i.e.
-/// the CommunityModules' `tlc2.overrides.*` that this port implements.
+/// the CommunityModules' `tlc2.overrides.*` that this port implements, and
+/// `tlc2.module.TransitiveClosure` (loaded by module name for a user module
+/// called `TransitiveClosure`).
 pub fn has_community_overrides(module: &str) -> bool {
-    module == "FiniteSetsExt"
+    module == "FiniteSetsExt" || module == "TransitiveClosure" || module == "Graphs"
 }
 
 /// TLC overrides for definitions in standard modules (`tlc2.module.*`,
@@ -248,6 +287,18 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         ("TLCExt", "TLCFP") => TLCFP,
         ("TLCExt", "TLCGetOrDefault") => TLCGetOrDefault,
         ("TLCExt", "Trace") => Trace,
+        ("TLCExt", "TLCDefer") => TLCDefer,
+        ("TLCExt", "PickSuccessor") => PickSuccessor,
+        ("TLCExt", "TLCEvalDefinition") => TLCEvalDefinition,
+        ("Json", "ToJson") => ToJson,
+        ("Json", "ToJsonArray") => ToJsonArray,
+        ("Json", "ToJsonObject") => ToJsonObject,
+        ("Json", "JsonSerialize") => JsonSerialize,
+        ("Json", "JsonDeserialize") => JsonDeserialize,
+        ("Json", "ndJsonSerialize") => NdJsonSerialize,
+        ("Json", "ndJsonDeserialize") => NdJsonDeserialize,
+        ("TransitiveClosure", "Warshall") => Warshall,
+        ("TLCExt", "TLCCache") => TLCCache,
         ("Bags", "EmptyBag") => EmptyBag,
         ("Bags", "BagToSet") => BagToSet,
         ("Bags", "SetToBag") => SetToBag,
@@ -265,6 +316,10 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         ("Randomization", "RandomSetOfSubsets") => RandomSetOfSubsets,
         ("Randomization", "RandomSubsetSet") => RandomSubsetSet,
         ("FiniteSetsExt", "kSubset") => KSubset,
+        // Graphs!SimplePath is overridden too; its TLA+ definition gives the
+        // same set.
+        ("Graphs", "AreConnectedIn") => AreConnectedIn,
+        ("Graphs", "IsStronglyConnected") => IsStronglyConnected,
         _ => return None,
     })
 }
