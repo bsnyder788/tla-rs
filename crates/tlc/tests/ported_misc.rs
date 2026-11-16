@@ -352,7 +352,7 @@ fn trace_expression_spec_safety_sim_test() {
 
 /// Java: `tlc2.debug.Debug02Test#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn debug02_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type EvaluateResponse): EvaluateResponse var = debugger.evaluate(RM, "x", 6, 9, 6, 9);
@@ -473,7 +473,7 @@ fn debug02_test() {
 
 /// Java: `tlc2.debug.Debug03SimTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn debug03_sim_test() {
     let t = Setup::new("?").run();
     // TODO port (statement): debugger.setSpecBreakpoint();
@@ -573,7 +573,7 @@ fn debug03_sim_test() {
 
 /// Java: `tlc2.debug.Debug03Test#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn debug03_test() {
     let t = Setup::new("?").run();
     // TODO port (statement): debugger.setSpecBreakpoint();
@@ -630,7 +630,7 @@ fn debug03_test() {
 
 /// Java: `tlc2.debug.Debug04SimTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn debug04_sim_test() {
     let t = Setup::new("?").run();
     // TODO port (statement): debugger.setSpecBreakpoint();
@@ -918,7 +918,7 @@ fn debug04_sim_test() {
 
 /// Java: `tlc2.debug.Debug05SimTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and order still differ from Java's; Debug05SimTest: debug expressions that load modules the spec does not (Bags, Json, _TLCTrace) and TLCExt!CounterExample in the REPL); see docs/PORTING.md"]
 fn debug05_sim_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type StackFrame[]): StackFrame[]stackFrames = debugger.stackTrace();
@@ -959,7 +959,7 @@ fn debug05_sim_test() {
 
 /// Java: `tlc2.debug.EWD840DebuggerSimTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn ewd840_debugger_sim_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type StackFrame[]): StackFrame[]stackFrames = debugger.stackTrace();
@@ -1584,7 +1584,7 @@ fn ewd840_debugger_sim_test() {
 
 /// Java: `tlc2.debug.EWD840DebuggerTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn ewd840_debugger_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type StackFrame[]): StackFrame[]stackFrames = debugger.stackTrace();
@@ -2181,7 +2181,7 @@ fn ewd840_debugger_test() {
 
 /// Java: `tlc2.debug.EWD840ErrorActionDebuggerTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn ewd840_error_action_debugger_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type StackFrame[]): StackFrame[]stackFrames = debugger.stackTrace();
@@ -2204,7 +2204,7 @@ fn ewd840_error_action_debugger_test() {
 
 /// Java: `tlc2.debug.EWD840ErrorDebuggerTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn ewd840_error_debugger_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type StackFrame[]): StackFrame[]stackFrames = debugger.stackTrace();
@@ -2241,7 +2241,7 @@ fn ewd840_error_debugger_test() {
 
 /// Java: `tlc2.debug.EWD998ChanDebuggerTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and order still differ from Java's; Debug05SimTest: debug expressions that load modules the spec does not (Bags, Json, _TLCTrace) and TLCExt!CounterExample in the REPL); see docs/PORTING.md"]
 fn ewd998_chan_debugger_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type StackFrame[]): StackFrame[]stackFrames = debugger.stackTrace();
@@ -2774,7 +2774,7 @@ fn ewd998_chan_debugger_test() {
 
 /// Java: `tlc2.debug.EWD998TraceDebuggerTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn ewd998_trace_debugger_test() {
     let t = Setup::new("?").run();
     // TODO port (statement): debugger.replaceAllBreakpointsWith(MDL, 67);
@@ -2789,7 +2789,7 @@ fn ewd998_trace_debugger_test() {
 
 /// Java: `tlc2.debug.EchoDebuggerTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and order still differ from Java's; Debug05SimTest: debug expressions that load modules the spec does not (Bags, Json, _TLCTrace) and TLCExt!CounterExample in the REPL); see docs/PORTING.md"]
 fn echo_debugger_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type StackFrame[]): StackFrame[]stackFrames = debugger.stackTrace();
@@ -5299,7 +5299,7 @@ fn echo_debugger_test() {
 
 /// Java: `tlc2.debug.ExpressionBreakpointTest#testSpec`
 #[test]
-#[ignore = "port: requires the TLC debugger (DAP), not ported"]
+#[ignore = "port: hand-ported in tests/debugger_cases.rs"]
 fn expression_breakpoint_test() {
     let t = Setup::new("?").run();
     // TODO port (local of type SourceBreakpoint): SourceBreakpoint bp = createBreakpointInfo(8, 5, 1, "(i + l + k) > j");

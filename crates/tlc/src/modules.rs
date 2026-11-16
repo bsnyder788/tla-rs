@@ -804,6 +804,12 @@ pub static EXIT_REQUESTED: std::sync::atomic::AtomicBool =
 /// Polynomial index used by `TLCFP` (`FP64.New()`, TLC's `-fp`).
 static FP_INDEX: AtomicUsize = AtomicUsize::new(0);
 
+/// `TLCGlobals.mainChecker.stop()` / `simulator.stop()` (the debugger's
+/// `terminate` request).
+pub fn request_stop() {
+    EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 pub fn set_fp_index(i: usize) {
     FP_INDEX.store(i, AtOrd::Relaxed);
 }
@@ -2187,7 +2193,7 @@ fn tlc_get(k: &Value) -> VResult<Value> {
             if !r.checker.load(Relaxed)
                 && matches!(
                     s.as_str(),
-                    "diameter" | "distinct" | "generated" | "queue" | "config"
+                    "diameter" | "distinct" | "generated" | "queue" | "config" | "level"
                 ) =>
         {
             Err(undefined(s.to_string()))

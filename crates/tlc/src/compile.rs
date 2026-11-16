@@ -828,6 +828,18 @@ impl<'a> Compiler<'a> {
     }
 
     fn expr(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, e: &ast::Expr) -> CResult<IrRef> {
+        let r = self.expr0(ctx, scope, e)?;
+        if crate::debug::configured() {
+            debug_info::record(
+                &r,
+                scope,
+                matches!(e.kind, ExprKind::Num(_) | ExprKind::Str(_)),
+            );
+        }
+        Ok(r)
+    }
+
+    fn expr0(&mut self, ctx: usize, scope: &mut Vec<ScopeEnt>, e: &ast::Expr) -> CResult<IrRef> {
         let sp = e.span;
         let k = match &e.kind {
             ExprKind::Num(n) => match n.parse::<i32>() {
@@ -1145,7 +1157,14 @@ impl<'a> Compiler<'a> {
                 scope.truncate(scope.len() - ps.len());
                 IrKind::Lambda(ps.len(), b)
             }
-            ExprKind::Label(_, body) => return self.expr(ctx, scope, body),
+            ExprKind::Label(_, body) => {
+                let r = self.expr(ctx, scope, body)?;
+                if crate::debug::configured() {
+                    // DebugTool stops at the LabelNode, then at its body.
+                    debug_info::label(&r, sp, self.ctxs[ctx].mod_idx);
+                }
+                return Ok(r);
+            }
         };
         Ok(self.mk(ctx, k, sp))
     }
@@ -1317,9 +1336,26 @@ impl<'a> Compiler<'a> {
                 // Inside the replacing operator itself, the name refers to the
                 // original definition (SpecProcessor.allowCyclicRedefinitions).
                 if rhs != name && self.current_op.as_deref() != Some(rhs.as_str()) {
-                    let mod_name = self.ctxs[ctx].module.name.clone();
-                    let _ = mod_name;
-                    return self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
+                    let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp)?;
+                    // The reference is located in this module (SANY's
+                    // OpApplNode), not in the root module of the replacement.
+                    let m = self.ctxs[ctx].mod_idx;
+                    if r.module != m {
+                        let kind = match &r.kind {
+                            IrKind::Call(id, a) => Some(IrKind::Call(*id, a.clone())),
+                            IrKind::Lit(v) => Some(IrKind::Lit(v.clone())),
+                            _ => None,
+                        };
+                        if let Some(kind) = kind {
+                            let n = Ir::new(kind, r.span, m);
+                            n.primed
+                                .store(r.is_primed(), std::sync::atomic::Ordering::Relaxed);
+                            n.state
+                                .store(r.uses_state(), std::sync::atomic::Ordering::Relaxed);
+                            return Ok(n);
+                        }
+                    }
+                    return Ok(r);
                 }
             }
             // `[M] name <- rhs` replaces the definition of `name` in module M,
@@ -2072,4 +2108,189 @@ fn visit_children(ir: &IrRef, ops: &[bool]) -> bool {
 
 pub fn eval_error_from_compile(e: &CompileError) -> EvalError {
     EvalError::new(e.msg.clone())
+}
+
+/// Debugger information about IR nodes, recorded while compiling with
+/// `-debugger`: the names of the environment slots visible at a node (for
+/// the frames' `Context`) and which literals are numerals or strings
+/// (leaves `DebugTool` does not stop at).
+mod debug_info {
+    use super::ScopeEnt;
+    use crate::ir::IrRef;
+    use std::collections::HashMap;
+    use std::hash::BuildHasherDefault;
+    use std::sync::{Arc, RwLock};
+    use tla_front::ast::Span;
+
+    /// Hashes node addresses (Fibonacci hashing).
+    #[derive(Default)]
+    pub(super) struct PtrHasher(u64);
+    impl std::hash::Hasher for PtrHasher {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, b: &[u8]) {
+            for x in b {
+                self.0 = (self.0 ^ *x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+        }
+        fn write_usize(&mut self, x: usize) {
+            self.0 = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+
+    pub(super) type Map<V> = HashMap<usize, V, BuildHasherDefault<PtrHasher>>;
+
+    pub(super) const LEAF: u8 = 1;
+    pub(super) const TRANSPARENT: u8 = 2;
+    pub(super) const LABELS: u8 = 4;
+
+    #[derive(Default, Clone)]
+    pub(super) struct Info {
+        pub names: Map<Arc<Vec<String>>>,
+        pub flags: Map<u8>,
+        pub labels: Map<Vec<(Span, u32)>>,
+        last: Option<Arc<Vec<String>>>,
+        /// Keep the nodes alive so their addresses stay unique.
+        keep: Vec<IrRef>,
+    }
+
+    pub(super) static INFO: RwLock<Option<Arc<Info>>> = RwLock::new(None);
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    thread_local! {
+        static CACHE: std::cell::RefCell<(u64, Option<Arc<Info>>)> = const { std::cell::RefCell::new((u64::MAX, None)) };
+    }
+
+    pub(super) fn update(f: impl FnOnce(&mut Info)) {
+        let mut g = INFO.write().unwrap_or_else(|e| e.into_inner());
+        let info = Arc::make_mut(g.get_or_insert_with(|| Arc::new(Info::default())));
+        f(info);
+        GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn reset() {
+        *INFO.write().unwrap_or_else(|e| e.into_inner()) = None;
+        GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The information (cached per thread: read without locking).
+    pub(super) fn with<R>(f: impl FnOnce(Option<&Info>) -> R) -> R {
+        let gen = GEN.load(std::sync::atomic::Ordering::Acquire);
+        CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.0 != gen {
+                *c = (gen, INFO.read().unwrap_or_else(|e| e.into_inner()).clone());
+            }
+            f(c.1.as_deref())
+        })
+    }
+
+    fn keep(info: &mut Info, ir: &IrRef) {
+        info.keep.push(ir.clone());
+    }
+
+    pub(super) fn record(ir: &IrRef, scope: &[ScopeEnt], leaf: bool) {
+        update(|info| {
+            let key = Arc::as_ptr(ir) as usize;
+            let same = info.last.as_ref().is_some_and(|l| {
+                l.len() == scope.len() && l.iter().zip(scope).all(|(a, b)| *a == b.name)
+            });
+            let names = if same {
+                info.last.clone().unwrap()
+            } else {
+                let n = Arc::new(scope.iter().map(|e| e.name.clone()).collect::<Vec<_>>());
+                info.last = Some(n.clone());
+                n
+            };
+            info.names.insert(key, names);
+            if leaf {
+                *info.flags.entry(key).or_default() |= LEAF;
+            }
+            keep(info, ir);
+        })
+    }
+
+    /// The labels (`L:: e`) whose body is `ir` (outermost first).
+    pub(super) fn label(ir: &IrRef, span: Span, module: u32) {
+        update(|info| {
+            let key = Arc::as_ptr(ir) as usize;
+            info.labels
+                .entry(key)
+                .or_default()
+                .insert(0, (span, module));
+            *info.flags.entry(key).or_default() |= LABELS;
+            keep(info, ir);
+        })
+    }
+
+    pub(super) fn transparent(ir: &IrRef) {
+        update(|info| {
+            *info.flags.entry(Arc::as_ptr(ir) as usize).or_default() |= TRANSPARENT;
+            keep(info, ir);
+        })
+    }
+}
+
+/// The labels whose body is `ir` (span and module, outermost first).
+pub fn labels_of(ir: &IrRef) -> Vec<(Span, u32)> {
+    debug_info::with(|i| {
+        i.and_then(|i| i.labels.get(&(Arc::as_ptr(ir) as usize)))
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+/// The debugger's flags of `ir` (see `debug_flag_*`).
+pub fn debug_flags(ir: &IrRef) -> u8 {
+    debug_info::with(|i| {
+        i.and_then(|i| i.flags.get(&(Arc::as_ptr(ir) as usize)).copied())
+            .unwrap_or(0)
+    })
+}
+pub const DEBUG_LEAF: u8 = debug_info::LEAF;
+pub const DEBUG_TRANSPARENT: u8 = debug_info::TRANSPARENT;
+pub const DEBUG_LABELS: u8 = debug_info::LABELS;
+
+/// Mark `ir` as a node SANY does not have (a configuration name, the list
+/// of initial predicates): the debugger stops at its parts only.
+pub fn mark_transparent(ir: &IrRef) {
+    if crate::debug::configured() {
+        debug_info::transparent(ir);
+    }
+}
+
+pub fn is_transparent(ir: &IrRef) -> bool {
+    debug_flags(ir) & DEBUG_TRANSPARENT != 0
+}
+
+/// Forget the debugger information of a previous compilation.
+pub fn reset_debug_info() {
+    debug_info::reset();
+}
+
+/// The names of the environment slots visible at `ir` (outermost first).
+pub fn scope_names(ir: &IrRef) -> Option<Arc<Vec<String>>> {
+    debug_info::with(|i| i.and_then(|i| i.names.get(&(Arc::as_ptr(ir) as usize)).cloned()))
+}
+
+/// Is the literal `ir` an `OpApplNode` in SANY (TRUE, FALSE, a constant)
+/// rather than a numeral or a string?
+pub fn lit_is_appl(ir: &IrRef) -> bool {
+    if ir.span == Span::default() {
+        return false;
+    }
+    debug_flags(ir) & DEBUG_LEAF == 0
+}
+
+/// Is `ir` an `OpApplNode` in SANY's semantic graph (the nodes
+/// `getInitStatesAppl`/`getNextStatesAppl` handle)?
+pub fn is_appl_node(ir: &IrRef) -> bool {
+    use IrKind::*;
+    match &ir.kind {
+        Lit(_) => lit_is_appl(ir),
+        Let(..) | Closed(..) | SubstPrime(..) | OpRef(_) | BuiltinRef(_) | LocalOpRef(_)
+        | Lambda(..) => false,
+        _ => true,
+    }
 }

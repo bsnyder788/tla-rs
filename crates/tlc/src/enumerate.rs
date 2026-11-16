@@ -89,6 +89,17 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     fn eval_v(&self, ir: &IrRef, env: &Env) -> VResult<Value> {
+        if self.mode == Mode::Init
+            && crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed)
+                == crate::eval::HOOK_DEBUG
+        {
+            // Tool.getInitStates evaluates with EvalControl.Init.
+            return crate::debug::with_init(|| self.eval_v0(ir, env));
+        }
+        self.eval_v0(ir, env)
+    }
+
+    fn eval_v0(&self, ir: &IrRef, env: &Env) -> VResult<Value> {
         let ctx = match self.mode {
             Mode::Init => Ctx {
                 spec: self.spec,
@@ -196,6 +207,23 @@ impl<'a, 's> Gen<'a, 's> {
         }
     }
 
+    /// Hand the generated state to the sink (`IStateFunctor.addElement`;
+    /// with the debugger, `WrapperStateFunctor` shows the completed initial
+    /// state first).
+    fn emit(&mut self) -> VResult<bool> {
+        if self.mode == Mode::Init
+            && crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed)
+                == crate::eval::HOOK_DEBUG
+        {
+            let st = self.st.clone();
+            let sink = &mut self.sink;
+            return crate::debug::init_state_frame(&st, || {
+                crate::debug::without_init(|| (sink)(&st))
+            });
+        }
+        (self.sink)(&self.st)
+    }
+
     fn resume(&mut self, cont: Option<&Cont>) -> VResult<()> {
         if crate::coverage::on() && !crate::eval::callstack::enabled() {
             return self.resume_cov(cont);
@@ -210,7 +238,7 @@ impl<'a, 's> Gen<'a, 's> {
         match cont {
             None => {
                 self.emitted += 1;
-                if !(self.sink)(&self.st)? {
+                if !self.emit()? {
                     self.stopped = true;
                 }
                 Ok(())
@@ -275,7 +303,7 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 self.no_byname = saved;
                 self.emitted += 1;
-                if !(self.sink)(&self.st)? {
+                if !self.emit()? {
                     self.stopped = true;
                 }
                 Ok(())
@@ -361,6 +389,35 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     pub fn gen(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        if crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed) == crate::eval::HOOK_DEBUG
+            && !self.enabled_mode
+        {
+            return self.gen_debug(ir, env, cont);
+        }
+        self.gen_nodebug(ir, env, cont)
+    }
+
+    /// `DebugTool.getInitStatesAppl` / `getNextStatesAppl`: a frame for each
+    /// operator application of the initial predicate / next-state relation.
+    #[inline(never)]
+    fn gen_debug(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        let next = self.mode == Mode::Next;
+        loop {
+            let s0 = if next { Some(self.s0) } else { None };
+            let tok = crate::debug::gen_begin(self.spec, ir, env, next, s0, &self.st)?;
+            let r = self.gen_nodebug(ir, env, cont);
+            match tok {
+                None => return r,
+                Some(t) => {
+                    if let Some(r) = crate::debug::gen_end(t, r, ir) {
+                        return r;
+                    }
+                }
+            }
+        }
+    }
+
+    fn gen_nodebug(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
         if crate::coverage::on()
             && !crate::eval::callstack::enabled()
             && crate::coverage::cur() != crate::coverage::NONE
@@ -768,6 +825,33 @@ impl<'a, 's> Gen<'a, 's> {
             }
             Lit(Value::Bool(true)) => self.resume(cont),
             Lit(Value::Bool(false)) => Ok(()),
+            // Tool.getNextStatesAppl/getInitStatesAppl: an operator TLC
+            // implements in Java (OpValue) is applied to its evaluated
+            // arguments; there is no evaluation of (no frame for) the
+            // application itself.
+            Builtin(b, _)
+                if !keyword_op(*b)
+                    && crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed)
+                        == crate::eval::HOOK_DEBUG =>
+            {
+                let ctx = self.ctx();
+                let v = if self.mode == Mode::Init {
+                    crate::debug::with_init(|| crate::eval::eval_nohook(&ctx, ir, env))?
+                } else {
+                    crate::eval::eval_nohook(&ctx, ir, env)?
+                };
+                match v {
+                    Value::Bool(true) => self.resume(cont),
+                    Value::Bool(false) => Ok(()),
+                    _ => {
+                        if self.eval_b(ir, env)? {
+                            self.resume(cont)
+                        } else {
+                            Ok(())
+                        }
+                    }
+                }
+            }
             _ => {
                 if self.eval_b(ir, env)? {
                     self.resume(cont)
@@ -1224,7 +1308,7 @@ impl<'a, 's> Gen<'a, 's> {
                     cov::inc(cov::root(cm));
                 }
                 self.emitted += 1;
-                if !(self.sink)(&self.st)? {
+                if !self.emit()? {
                     self.stopped = true;
                 }
                 Ok(())
@@ -1296,7 +1380,7 @@ impl<'a, 's> Gen<'a, 's> {
                     cov::inc(cov::root(cm));
                 }
                 self.emitted += 1;
-                if !(self.sink)(&self.st)? {
+                if !self.emit()? {
                     self.stopped = true;
                 }
                 Ok(())
@@ -1426,6 +1510,16 @@ pub fn next_states_enabled(
     s0: &[Value],
     sink: &mut Sink,
 ) -> VResult<()> {
+    crate::debug::without(|| next_states_enabled0(spec, action, env, s0, sink))
+}
+
+fn next_states_enabled0(
+    spec: &Arc<Spec>,
+    action: &IrRef,
+    env: &Env,
+    s0: &[Value],
+    sink: &mut Sink,
+) -> VResult<()> {
     let mut g = Gen::new(spec, Mode::Next, s0, sink);
     g.enabled_mode = true;
     crate::coverage::with_cur(crate::coverage::NONE, || g.gen(action, env, None))
@@ -1433,6 +1527,10 @@ pub fn next_states_enabled(
 
 /// ENABLED: does `action` have any successor from `s0`?
 pub fn enabled(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VResult<bool> {
+    crate::debug::without(|| enabled0(spec, action, env, s0))
+}
+
+fn enabled0(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VResult<bool> {
     let mut found = false;
     let mut sink = |_: &[Option<Value>]| -> VResult<bool> {
         found = true;

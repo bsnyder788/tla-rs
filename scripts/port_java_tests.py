@@ -2127,10 +2127,19 @@ HAND_PORTED_CLASSES = {
     "Github1147Test": "hand-ported in tests/dump_states.rs",
     "Github407Test": "hand-ported in tests/dump_states.rs",
     "Github1476MissingCommunityModulesTest": "hand-ported in tests/counterexample.rs",
+    # TLCDebuggerTestCase: the test drives the debugger in-process through its
+    # Java API; the ports use common/dbg.rs (Session) instead.
+    **{c: "hand-ported in tests/debugger_cases.rs" for c in (
+        "Debug02Test", "Debug03Test", "Debug03SimTest", "Debug04SimTest",
+        "EWD840DebuggerTest", "EWD840DebuggerSimTest", "EWD840ErrorDebuggerTest",
+        "EWD840ErrorActionDebuggerTest", "EWD998TraceDebuggerTest", "ExpressionBreakpointTest")},
 }
 
 IGNORED_BASES = {
-    "TLCDebuggerTestCase": "requires the TLC debugger (DAP), not ported",
+    "TLCDebuggerTestCase": "TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: "
+                           "inline/hit-count/VIEW breakpoints whose frame contexts and order still differ from Java's; "
+                           "Debug05SimTest: debug expressions that load modules the spec does not (Bags, Json, "
+                           "_TLCTrace) and TLCExt!CounterExample in the REPL); see docs/PORTING.md",
     "TraceExpressionSpecTest": "uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs",
 }
 
@@ -2678,7 +2687,8 @@ PKG_NOTES = OrderedDict([
              "byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not"),
     ("tla2sany.xml", "SANY XML exporter: not ported"),
     ("tla2sany", "SANY parser / semantic analysis unit tests: to be ported against tla-front"),
-    ("tlc2.debug", "TLC debugger (DAP): not ported"),
+    ("tlc2.debug", "TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, "
+                   "GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses)"),
     ("tlc2.model", "trace-explorer model utilities: not ported"),
     ("tlc2.module", "standard-module overrides unit tests: to be ported against builtins.rs"),
     ("tlc2.output", "message printing / trace output unit tests: candidates for porting against mp.rs"),

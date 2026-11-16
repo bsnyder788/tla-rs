@@ -39,8 +39,8 @@ pub struct Options {
     pub sim: SimArgs,
     /// `-continue`: continue after invariant violations.
     pub cont: bool,
-    /// `-debugger`: TLC runs with its extended state (action-labelled initial states).
-    pub debugger: Option<u16>,
+    /// `-debugger [nosuspend][,port=N][,nohalt]` (TLC runs with `DebugTool`).
+    pub debugger: Option<crate::debug::Options>,
     /// `-view`: print states through the VIEW.
     pub use_view: bool,
     /// `-inv expr` / `-invlevel n`: additional invariants.
@@ -316,22 +316,44 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 opts.mode = RunMode::Dfid;
             }
             "-debugger" => {
-                opts.debugger = Some(4712);
+                // TLC.handleParameters: the standard port, suspend and halt
+                // unless the system properties tlc2.TLC.nosuspend/nohalt.
+                let mut d = crate::debug::Options {
+                    port: 4712,
+                    suspend: std::env::var("tlc2.TLC.nosuspend")
+                        .map_or(true, |v| !v.eq_ignore_ascii_case("true")),
+                    halt: std::env::var("tlc2.TLC.nohalt")
+                        .map_or(true, |v| !v.eq_ignore_ascii_case("true")),
+                };
                 if let Some(n) = args.get(i + 1) {
                     if ["port=", "nosuspend", "nohalt", "suspend", "halt"]
                         .iter()
                         .any(|k| n.contains(k))
                     {
-                        if let Some(p) = n.split("port=").nth(1) {
-                            let digits: String =
-                                p.chars().take_while(|c| c.is_ascii_digit()).collect();
-                            if let Ok(port) = digits.parse() {
-                                opts.debugger = Some(port);
+                        let lower = n.to_lowercase();
+                        d.suspend = !lower.contains("nosuspend");
+                        d.halt = !lower.contains("nohalt");
+                        // Pattern ".*port=([0-9]{1,5}).*": the last
+                        // "port=" followed by 1-5 digits (greedy prefix).
+                        let mut port = None;
+                        for (pos, _) in n.match_indices("port=") {
+                            let digits: String = n[pos + 5..]
+                                .chars()
+                                .take_while(|c| c.is_ascii_digit())
+                                .take(5)
+                                .collect();
+                            if !digits.is_empty() {
+                                port = digits.parse::<u32>().ok();
                             }
+                        }
+                        if let Some(p) = port {
+                            // Integer.parseInt; ServerSocket rejects ports > 65535.
+                            d.port = p;
                         }
                         i += 1;
                     }
                 }
+                opts.debugger = Some(d);
             }
             "-continue" => opts.cont = true,
             "-view" => opts.use_view = true,
@@ -664,6 +686,10 @@ pub struct Built {
     pub extra: ExtraNames,
     /// Label of initial states when TLC runs with `-debugger`.
     pub init_label: String,
+    /// The predicates of the debugger's init-/next-states frames
+    /// (`getInitStateSpec().firstElement().pred`, `getNextStateSpec().pred`).
+    pub debug_init: Option<IrRef>,
+    pub debug_next: Option<IrRef>,
 }
 
 /// Parsed and compiled spec with the configuration names resolved.
@@ -778,15 +804,14 @@ pub fn load_spec(opts: &Options) -> Result<tla_front::ModuleSet, tla_front::Fron
     tla_front::load_with_extra(&opts.spec, &opts.extra_paths, &injected_modules(opts))
 }
 
-pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
+/// The configuration-derived inputs of compilation (constant values,
+/// substitutions, the file constants of `-dumpTrace` & co.).
+fn build_overrides(
+    opts: &Options,
+    ms: &tla_front::ModuleSet,
+    cfg: &config::ModelConfig,
+) -> Result<Overrides, (i32, Vec<String>)> {
     let general = |m: String| (ec::GENERAL, vec![m]);
-    let spec_path = &opts.spec;
-    let cfg_path = cfg_path(opts);
-    let _ = spec_path;
-    let ms = load_spec(opts).map_err(|e| general(e.to_string()))?;
-    let cfg =
-        config::parse_file(&cfg_path.to_string_lossy()).map_err(|e| (e.code, e.params.clone()))?;
-
     let mut ov = Overrides::default();
     // SpecProcessor.makeConstantTable: `F(a1, ..., an) = v` lines build an
     // OpRcdValue per constant.
@@ -863,6 +888,36 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             }
         }
     }
+    Ok(ov)
+}
+
+/// The configuration's `name <- rhs` substitution of `name`.
+pub fn config_substitution(opts: &Options, name: &str) -> Option<String> {
+    let cfg = config::parse_file(&cfg_path(opts).to_string_lossy()).ok()?;
+    cfg.get_overrides()
+        .iter()
+        .find(|(l, _)| l == name)
+        .map(|(_, r)| r.clone())
+}
+
+/// [`build_overrides`] for the debugger's expressions (`ms` with the
+/// module of the expression added).
+pub fn debug_overrides(opts: &Options, ms: &tla_front::ModuleSet) -> Result<Overrides, String> {
+    let cfg = config::parse_file(&cfg_path(opts).to_string_lossy())
+        .map_err(|e| format!("{:?}", e.params))?;
+    build_overrides(opts, ms, &cfg).map_err(|(_, p)| p.join(" "))
+}
+
+pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
+    let general = |m: String| (ec::GENERAL, vec![m]);
+    let spec_path = &opts.spec;
+    let cfg_path = cfg_path(opts);
+    let _ = spec_path;
+    let ms = load_spec(opts).map_err(|e| general(e.to_string()))?;
+    let cfg =
+        config::parse_file(&cfg_path.to_string_lossy()).map_err(|e| (e.code, e.params.clone()))?;
+
+    let ov = build_overrides(opts, &ms, &cfg)?;
     // SANY semantic errors in any definition (referenced or not).
     {
         let mut check = Compiler::new(&ms, ov.clone());
@@ -875,7 +930,10 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     let mut comp = Compiler::new(&ms, ov);
     let name_expr = |comp: &mut Compiler, name: &str| -> Result<IrRef, (i32, Vec<String>)> {
         let e = tla_front::parser::parse_expr(name).map_err(|e| general(e.msg))?;
-        comp.root_expr(&e).map_err(|e| general(e.msg.to_string()))
+        let ir = comp.root_expr(&e).map_err(|e| general(e.msg.to_string()))?;
+        // TLC evaluates the definition of a configuration name.
+        crate::compile::mark_transparent(&ir);
+        Ok(ir)
     };
     // Resolve a configuration name; unknown names are reported by SpecProcessor.
     let name_ref = |comp: &mut Compiler, name: &str| -> NameRef {
@@ -884,7 +942,10 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
             Err(e) => return NameRef::Error(e.msg),
         };
         match comp.root_expr(&e) {
-            Ok(ir) => NameRef::Ir(ir),
+            Ok(ir) => {
+                crate::compile::mark_transparent(&ir);
+                NameRef::Ir(ir)
+            }
             Err(e) => {
                 let simple = name.chars().all(|c| c.is_alphanumeric() || c == '_');
                 if simple
@@ -1093,6 +1154,149 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     })
 }
 
+/// The node of an initial predicate / next-state relation as the debugger
+/// shows it: a configuration name (no location of its own) stands for the
+/// definition's body; the initial predicate is expanded like
+/// `SpecProcessor.processConfigSpec` does.
+fn debug_pred(spec: &Arc<crate::compile::Spec>, ir: &IrRef) -> IrRef {
+    let mut cur = ir.clone();
+    for _ in 0..16 {
+        let next = match &cur.kind {
+            IrKind::Closed(e, _) => e.clone(),
+            IrKind::Call(id, args) if args.is_empty() => match &spec.ops[*id].body {
+                Some(b) => b.clone(),
+                None => break,
+            },
+            _ => break,
+        };
+        cur = next;
+    }
+    cur
+}
+
+/// What the debugger needs to know about the spec.
+fn debug_spec_info(built: &Built, opts: &Options) -> crate::debug::SpecInfo {
+    use crate::debug::frame::Node;
+    let spec = built.model.spec.clone();
+    let mut paths = std::collections::HashMap::new();
+    let mut constants = vec![];
+    if let Ok(ms) = load_spec(opts) {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        for (name, m) in &ms.modules {
+            let f = Path::new(&*m.file);
+            let abs = if f.is_absolute() {
+                f.to_path_buf()
+            } else {
+                cwd.join(f)
+            };
+            paths.insert(name.clone(), abs.to_string_lossy().to_string());
+        }
+        let ov = build_overrides(opts, &ms, &built.cfg).unwrap_or_default();
+        constants = debug_constants(&built.model.spec, &ms, &built.cfg, &ov);
+    }
+    crate::debug::SpecInfo {
+        init: built.debug_init.as_ref().map(|ir| Node::of(&spec, ir)),
+        next: built.debug_next.as_ref().map(|ir| Node::of(&spec, ir)),
+        spec,
+        paths,
+        constants,
+        opts: Some(opts.clone()),
+        simulate: opts.mode == RunMode::Simulate,
+        workers: opts.workers,
+    }
+}
+
+/// `SpecProcessor.getConstantDefns()`: per module (sorted by name), the
+/// declared constants with a value and the evaluated constant definitions.
+fn debug_constants(
+    spec: &Arc<crate::compile::Spec>,
+    ms: &tla_front::ModuleSet,
+    cfg: &config::ModelConfig,
+    ov: &Overrides,
+) -> Vec<(String, String, Vec<(String, Value)>)> {
+    let mut per: std::collections::BTreeMap<String, Vec<(String, Value)>> = Default::default();
+    // Modules with a definition among their entries (the variable's value is
+    // the definitions' instance path, "" here; else the module's name).
+    let mut has_def: std::collections::HashSet<String> = Default::default();
+    let mut add = |m: &str, n: String, v: Value, def: bool| {
+        if def {
+            has_def.insert(m.to_string());
+        }
+        let e = per.entry(m.to_string()).or_default();
+        if !e.iter().any(|(x, _)| *x == n) {
+            e.push((n, v));
+        }
+    };
+    let ctx = Ctx::new(spec, StateView::None, StateView::None);
+    let const_val = |id: usize| -> Option<Value> {
+        let op = &spec.ops[id];
+        if let Some(v) = op.cached.get() {
+            return Some(v.clone());
+        }
+        if !op.constant {
+            return None;
+        }
+        let ir = Ir::new(IrKind::Call(id, vec![]), Default::default(), 0);
+        crate::debug::without(|| crate::eval::eval(&ctx, &ir, &Env::empty())).ok()
+    };
+    for (mname, m) in &ms.modules {
+        if tla_front::is_standard_module(mname) && !ms.injected.contains(mname) {
+            continue;
+        }
+        for u in &m.units {
+            if let tla_front::ast::Unit::Constants(cs) = u {
+                for c in cs {
+                    let sig = if c.arity == 0 {
+                        c.name.clone()
+                    } else {
+                        format!("{}({})", c.name, vec!["_"; c.arity].join(", "))
+                    };
+                    if let Some(v) = ov.mod_values.get(&(mname.clone(), c.name.clone())) {
+                        add(mname, sig, v.clone(), false);
+                    } else if let Some(v) = spec.root_values.get(&c.name) {
+                        add(mname, sig, v.clone(), false);
+                    } else if let Some((_, r)) =
+                        cfg.get_overrides().iter().find(|(l, _)| *l == c.name)
+                    {
+                        if let Some(&id) = spec.root_ops.get(r) {
+                            if let Some(v) = const_val(id) {
+                                add(mname, r.clone(), v, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (id, op) in spec.ops.iter().enumerate() {
+        if !op.constant || op.nargs != 0 || op.body.is_none() || op.name.contains('!') {
+            continue;
+        }
+        let m = spec
+            .module_names
+            .get(op.module as usize)
+            .cloned()
+            .unwrap_or_default();
+        if tla_front::is_standard_module(&m) || m.starts_with("__") {
+            continue;
+        }
+        if let Some(v) = const_val(id) {
+            add(&m, op.name.clone(), v, true);
+        }
+    }
+    per.into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(m, v)| {
+            let label = if has_def.contains(&m) {
+                String::new()
+            } else {
+                m.clone()
+            };
+            (m, label, v)
+        })
+        .collect()
+}
+
 /// Process the configuration (SpecProcessor.processConfig) and build the model.
 pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
     let spec = c.spec;
@@ -1162,6 +1366,29 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         }
         and_of(irs)
     };
+    if crate::debug::configured() {
+        // SpecProcessor expands the initial predicates (zero-arity
+        // definitions) and Tool generates them one after the other: the
+        // debugger has no frames for the list or the names.
+        if !p.init_preds.iter().any(|(ir, _)| Arc::ptr_eq(ir, &init_ir)) {
+            crate::compile::mark_transparent(&init_ir);
+        }
+        for (ir, _) in &p.init_preds {
+            let mut cur = ir.clone();
+            for _ in 0..16 {
+                let next = match &cur.kind {
+                    IrKind::Closed(e, _) => e.clone(),
+                    IrKind::Call(id, args) if args.is_empty() => match &spec.ops[*id].body {
+                        Some(b) => b.clone(),
+                        None => break,
+                    },
+                    _ => break,
+                };
+                crate::compile::mark_transparent(&cur);
+                cur = next;
+            }
+        }
+    }
     let mut actions = vec![];
     if let Some((n, env)) = &p.next {
         split_actions(&spec, n, env, None, &mut actions);
@@ -1184,6 +1411,16 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         .get(&spec_name)
         .map(|&id| specproc::op_location(&spec, id))
         .unwrap_or_default();
+    let debug_init = p.init_preds.first().map(|(ir, _)| debug_pred(&spec, ir));
+    // A configuration name (compiled from its text: line 1) stands for the
+    // definition's body; `[][Next]_v` keeps its `Next` node.
+    let debug_next = p.next.as_ref().map(|(ir, _)| {
+        if ir.span.line <= 1 {
+            debug_pred(&spec, ir)
+        } else {
+            ir.clone()
+        }
+    });
     let model = Model {
         spec,
         init: init_ir,
@@ -1208,6 +1445,8 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         spec_loc,
         extra: c.extra,
         init_label,
+        debug_init,
+        debug_next,
     })
 }
 
@@ -1913,7 +2152,18 @@ fn setup_liveness(built: &Built, opts: &Options) -> Result<Option<LiveCheck>, i3
 pub(crate) fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
     for (a, _) in &spec.assumes {
         let ctx = Ctx::new(spec, StateView::None, StateView::None);
-        match eval_bool(&ctx, a, &Env::empty()) {
+        // DebugTool.isValidAssumption: EvalControl.Const; a false assumption
+        // halts the debugger (markAssumptionViolatedFrame).
+        let r = loop {
+            let r = crate::debug::with_const(|| eval_bool(&ctx, a, &Env::empty()));
+            match &r {
+                Err(e) if crate::debug::is_reset(e) => continue,
+                Ok(false) => crate::debug::assumption_violated(a),
+                _ => {}
+            }
+            break r;
+        };
+        match r {
             Ok(true) => {}
             Ok(false) => {
                 return Some(mp::print_error(
@@ -1959,7 +2209,19 @@ pub fn run(opts: &Options) -> i32 {
         .recover
         .as_ref()
         .and_then(|d| crate::checkpoint::intern_recover(Path::new(d)).err());
+    // TLCGlobals.mainChecker is null until the spec has been processed (a
+    // previous run in this process must not leave it set).
+    crate::eval::runtime()
+        .checker
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    if opts.debugger.is_some() {
+        // The debugger needs to know the names of bound identifiers.
+        crate::debug::configure();
+    }
     let code = run_tlc(opts, intern_err);
+    if opts.debugger.is_some() {
+        crate::debug::shutdown();
+    }
     crate::dump::close();
     crate::spec_te::finish();
     code
@@ -2154,11 +2416,10 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
         finish(start);
         return ec::error_constant_to_exit_status(code);
     }
-    if let Some(port) = opts.debugger {
-        mp::println(&format!(
-            "Debugger is listening on 0.0.0.0/0.0.0.0:{}",
-            port
-        ));
+    if let Some(d) = &opts.debugger {
+        // DebugTool/AttachingDebugger: listen for a front-end.
+        crate::debug::start(d);
+        crate::debug::set_spec(debug_spec_info(&built, opts));
     }
     if let Some(m) = &built.extra.inv_error {
         let code = mp::print_error(ec::TLC_PARSING_FAILED2, std::slice::from_ref(m));
@@ -2191,6 +2452,8 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
             }
         }
         let spec = built.model.spec.clone();
+        // TLCGlobals.mainChecker is set: DebugTool stops at frames from now on.
+        crate::debug::activate();
         if let Some(code) = check_assumptions(&spec) {
             finish(start);
             return ec::error_constant_to_exit_status(code);

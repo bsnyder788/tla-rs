@@ -1350,9 +1350,8 @@ impl Slot {
 pub mod callstack {
     use crate::ir::IrRef;
     use std::cell::RefCell;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
 
-    static ON: AtomicBool = AtomicBool::new(false);
     thread_local! {
         static STACK: RefCell<Vec<IrRef>> = const { RefCell::new(Vec::new()) };
         /// CallStack.frozen: set by the first error; later pops are ignored.
@@ -1363,13 +1362,13 @@ pub mod callstack {
 
     #[inline]
     pub fn enabled() -> bool {
-        ON.load(Ordering::Relaxed)
+        super::HOOKS.load(Ordering::Relaxed) & super::HOOK_CALLSTACK != 0
     }
     pub fn start() {
         STACK.with(|s| s.borrow_mut().clear());
         FROZEN.with(|f| f.set(false));
         super::fpsrc::clear();
-        ON.store(true, Ordering::Relaxed);
+        super::HOOKS.fetch_or(super::HOOK_CALLSTACK, Ordering::Relaxed);
     }
     /// Is anything on the (frozen) call stack? (`CallStackTool.hasCallStack`)
     pub fn has_stack() -> bool {
@@ -1401,7 +1400,7 @@ pub mod callstack {
     /// Like `take`, with `extra` frames pushed on top
     /// (`CallStack.freeze(FingerprintException)` pushes the exception's trace).
     pub fn take_with(spec: &crate::compile::Spec, extra: &[IrRef]) -> String {
-        ON.store(false, Ordering::Relaxed);
+        super::HOOKS.fetch_and(!super::HOOK_CALLSTACK, Ordering::Relaxed);
         let mut stack = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()));
         stack.extend(extra.iter().cloned());
         if stack.is_empty() {
@@ -1592,18 +1591,37 @@ pub mod fpsrc {
     }
 }
 
+/// Evaluation hooks: [`HOOK_CALLSTACK`] (`CallStackTool`, takes precedence)
+/// and [`HOOK_DEBUG`] (`DebugTool`). Zero without `-debugger` and outside of
+/// call-stack replays, so the evaluator pays one relaxed load and branch.
+pub static HOOKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub const HOOK_CALLSTACK: u8 = 1;
+pub const HOOK_DEBUG: u8 = 2;
+
 pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
-    if callstack::enabled() {
-        callstack::push(ir);
-        let r = eval_inner(ctx, ir, env);
-        if let Ok(v) = &r {
-            fpsrc::record(ir, v);
-            callstack::pop();
-        } else {
-            callstack::freeze();
+    let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
+    if hooks != 0 {
+        if hooks & HOOK_CALLSTACK != 0 {
+            callstack::push(ir);
+            let r = eval_inner(ctx, ir, env);
+            if let Ok(v) = &r {
+                fpsrc::record(ir, v);
+                callstack::pop();
+            } else {
+                callstack::freeze();
+            }
+            return r;
         }
-        return r;
+        return crate::debug::eval(ctx, ir, env);
     }
+    if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+        return eval_cov(ctx, ir, env);
+    }
+    eval_inner(ctx, ir, env)
+}
+
+/// [`eval`] without the debugger hook (`DebugTool` delegating to `Tool`).
+pub fn eval_nohook(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
         return eval_cov(ctx, ir, env);
     }
@@ -2230,6 +2248,19 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             let r = eval(ctx, b, env)?;
             Ok(Value::Lazy(Arc::new(LazySet::SetOfFcns(d, r))))
         }
+        FunApp(f, a) if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == HOOK_DEBUG => {
+            // Tool.evalAppl OPCODE_fa: the function first, then the argument.
+            let fv = eval(ctx, f, env)?;
+            let arg = eval(ctx, a, env)?;
+            if !fv.is_fcn_like() {
+                return Err(gen_err(format!(
+                    "A non-function ({}) was applied as a function.\n{}",
+                    kind_string(&fv),
+                    crate::checker::location(ctx.spec, ir)
+                )));
+            }
+            fv.apply(&arg)
+        }
         FunApp(f, a) => {
             let arg = eval(ctx, a, env)?;
             // Fast path for recursive function definitions.
@@ -2358,6 +2389,11 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
 fn nocache_marker() -> &'static Value {
     static M: OnceLock<Value> = OnceLock::new();
     M.get_or_init(|| Value::model("\u{0}nocache"))
+}
+
+/// Is `v` the marker of a thunk that never caches its value?
+pub(crate) fn is_nocache_value(v: &Value) -> bool {
+    is_nocache(v)
 }
 
 #[inline]

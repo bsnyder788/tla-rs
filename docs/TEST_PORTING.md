@@ -27,13 +27,14 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | Tests | Reason (first) |
 |---:|---|
 | 19 | ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking. |
-| 13 | port: requires the TLC debugger (DAP), not ported |
+| 10 | port: hand-ported in tests/debugger_cases.rs |
 | 7 | port: local of type Map<UniqueString,IValue> |
 | 5 | port: uses the Java Tool API on the generated TE spec |
 | 5 | port: postfix ++/-- |
 | 5 | port: call of state(...) |
 | 4 | ignored in Java: TESpec Bug |
 | 4 | port: overrides beforeSetUp() in Github432Test |
+| 3 | port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW b |
 | 3 | ignored in Java: no reason given |
 | 3 | port: hand-ported in tests/dump_states.rs |
 | 3 | ignored in Java: FP64 only uses the low byte of each char |
@@ -50,7 +51,6 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 1 | ignored in Java: never run by the Java build (not **/*Test*.java); with more than one worker (availableProcess |
 | 1 | port: overrides getStateWriter() in DotConstrainedTest |
 | 1 | port: overrides beforeSetUp() in ElevatedSanyWarning |
-| 1 | ignored in Java: TESpec Bug - Monolith |
 
 ## ModelCheckerTestCase descendants (generated)
 
@@ -146,19 +146,19 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.TraceExpressionSpecRuntimeTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
 | `tlc2.TraceExpressionSpecSafetyBFSTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
 | `tlc2.TraceExpressionSpecSafetySimTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
-| `tlc2.debug.Debug02Test` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.Debug03SimTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.Debug03Test` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.Debug04SimTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.Debug05SimTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.EWD840DebuggerSimTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.EWD840DebuggerTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.EWD840ErrorActionDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.EWD840ErrorDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.EWD998ChanDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.EWD998TraceDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.EchoDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
-| `tlc2.debug.ExpressionBreakpointTest` | `ported_misc.rs` | 1 | ignored: port: requires the TLC debugger (DAP), not ported |
+| `tlc2.debug.Debug02Test` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.Debug03SimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.Debug03Test` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.Debug04SimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.Debug05SimTest` | `ported_misc.rs` | 1 | ignored: port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and or... |
+| `tlc2.debug.EWD840DebuggerSimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.EWD840DebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.EWD840ErrorActionDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.EWD840ErrorDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.EWD998ChanDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and or... |
+| `tlc2.debug.EWD998TraceDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
+| `tlc2.debug.EchoDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and or... |
+| `tlc2.debug.ExpressionBreakpointTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.module.ConstantContextTLCCacheTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.module.JsonTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.module.TLCExtTest` | `ported_misc.rs` | 1 | ported |
@@ -842,9 +842,9 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tla2sany.xml.TestXMLExporterStringEscapes` | 2 | - | not yet ported: SANY XML exporter: not ported |
 | `tlc2.REPLTest` | 1 | - | not yet ported: TLC front-end / option parsing: not ported |
 | `tlc2.TLCTest` | 10 | - | not yet ported: TLC front-end / option parsing: not ported |
-| `tlc2.debug.DebugTLCVariableTest` | 4 | - | not yet ported: TLC debugger (DAP): not ported |
-| `tlc2.debug.GetScopedIdentifiersTests` | 1 | - | not yet ported: TLC debugger (DAP): not ported |
-| `tlc2.debug.TLCDebuggerTest` | 17 | - | not yet ported: TLC debugger (DAP): not ported |
+| `tlc2.debug.DebugTLCVariableTest` | 4 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
+| `tlc2.debug.GetScopedIdentifiersTests` | 1 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
+| `tlc2.debug.TLCDebuggerTest` | 17 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
 | `tlc2.model.AssignmentTest` | 1 | - | not yet ported: trace-explorer model utilities: not ported |
 | `tlc2.model.FormulaTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |
 | `tlc2.model.MCErrorTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |

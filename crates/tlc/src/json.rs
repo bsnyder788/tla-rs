@@ -18,7 +18,7 @@ use crate::value::*;
 
 /// A Gson `JsonElement`.
 #[derive(Debug, Clone)]
-enum Json {
+pub enum Json {
     Null,
     Bool(bool),
     /// A JSON number; its literal text (Gson `LazilyParsedNumber`).
@@ -74,6 +74,82 @@ impl Json {
         let mut s = String::new();
         self.write(&mut s);
         s
+    }
+
+    /// `Gson.toJson` with the default (HTML-safe) `JsonWriter` that lsp4j's
+    /// message handler uses: `<`, `>`, `&`, `=` and `'` are escaped as
+    /// `\u003c` & co.
+    pub fn to_html_safe_string(&self) -> String {
+        let s = self.to_string();
+        let mut out = String::with_capacity(s.len());
+        // Only string contents can contain these characters.
+        for c in s.chars() {
+            match c {
+                '<' => out.push_str("\\u003c"),
+                '>' => out.push_str("\\u003e"),
+                '&' => out.push_str("\\u0026"),
+                '=' => out.push_str("\\u003d"),
+                '\'' => out.push_str("\\u0027"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// The member `k` of an object.
+    pub fn get(&self, k: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(o) => o.iter().find(|(n, _)| n == k).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Num(n) => n
+                .parse::<i64>()
+                .ok()
+                .or_else(|| n.parse::<f64>().ok().map(|f| f as i64)),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Json::Arr(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Json::Null)
+    }
+
+    pub fn int(i: i64) -> Json {
+        Json::Num(i.to_string())
+    }
+
+    pub fn str(s: impl Into<String>) -> Json {
+        Json::Str(s.into())
+    }
+
+    /// Parse a JSON document (Gson's lenient `JsonParser`).
+    pub fn parse(s: &str) -> Result<Json, String> {
+        parse_document(s).map_err(|e| e.msg.to_string())
     }
 }
 

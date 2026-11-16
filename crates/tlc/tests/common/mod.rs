@@ -11,6 +11,8 @@
 //! (default 120) so that a hanging model fails the test instead of the suite.
 #![allow(dead_code)]
 
+pub mod dbg;
+
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -97,12 +99,21 @@ pub struct Setup {
     /// directory and redirects arguments under `${BASE_DIR}/test-model/<dir>/`
     /// there.
     pub unzip: Option<(String, String)>,
+    /// `runWithDebugger()` overridden to return false.
+    pub no_debugger: bool,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
 /// to return false (all other single-worker tests run TLC with `-debugger`,
 /// under which initial states are labelled with the initial predicate).
 const NO_DEBUGGER: &[&str] = &[
+    "diff_trace_lasso_test",
+    "diff_trace_safety_prop_test",
+    "diff_trace_type_change_test",
+    "github297_test",
+    "github602_test",
+    "random_element_simulation_test",
+    "tlc_set_multi_sim_test",
     "action_composition_distributive_a_test",
     "action_composition_distributive_b_test",
     "alias_safety_test",
@@ -222,6 +233,32 @@ const NO_DEBUGGER: &[&str] = &[
     "value_semantics_assume_test",
 ];
 
+/// `FooBarTest` -> `foo_bar_test` (the generator's test names).
+fn snake_case(n: &str) -> String {
+    let c: Vec<char> = n.chars().collect();
+    let mut out = String::new();
+    for i in 0..c.len() {
+        let up = c[i].is_ascii_uppercase();
+        if up && i > 0 {
+            let prev_lower = c[i - 1].is_ascii_lowercase() || c[i - 1].is_ascii_digit();
+            let next_lower = c.get(i + 1).is_some_and(|x| x.is_ascii_lowercase());
+            if prev_lower || (c[i - 1].is_ascii_uppercase() && next_lower) {
+                out.push('_');
+            }
+        }
+        out.push(c[i].to_ascii_lowercase());
+    }
+    out
+}
+
+/// A TCP port nobody listens on (for `-debugger port=N`).
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind(("0.0.0.0", 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(4712)
+}
+
 /// Name of the running test (libtest names the test thread after the test).
 fn test_name() -> String {
     std::thread::current()
@@ -266,6 +303,7 @@ impl Setup {
             checkpoint: 0,
             stop_after: None,
             unzip: None,
+            no_debugger: false,
         }
     }
     /// `doCheckpoint()` overridden (minutes).
@@ -282,6 +320,11 @@ impl Setup {
     /// `dir` (`CodePlexBug08EWD840FL2FromCheckpointTest`).
     pub fn unzip_checkpoint(mut self, dir: &str, zip: &str) -> Self {
         self.unzip = Some((dir.to_string(), zip.to_string()));
+        self
+    }
+    /// `runWithDebugger()` overridden to return false.
+    pub fn no_debugger(mut self) -> Self {
+        self.no_debugger = true;
         self
     }
     /// `doDump()` overridden.
@@ -310,6 +353,11 @@ impl Setup {
         let te_dir = te_root().join(format!("{}-{}", exe_name(), test_name()));
         let mut orig = original;
         orig.java_class = Some(java_class.to_string());
+        if orig.name.is_none() {
+            // The original test's per-test overrides (NO_DEBUGGER) apply to
+            // its run.
+            orig.name = Some(snake_case(java_class));
+        }
         orig.te_dir = Some(te_dir.clone());
         orig.no_generate_spec = false;
         let mut extra_args = vec!["-config".to_string(), file.clone()];
@@ -483,13 +531,16 @@ impl Setup {
         if self.coverage {
             args.extend(["-coverage", "1"].iter().map(|s| s.to_string()));
         }
-        let extended = self.workers == 1 && !NO_DEBUGGER.contains(&name.as_str());
+        let extended =
+            self.workers == 1 && !self.no_debugger && !NO_DEBUGGER.contains(&name.as_str());
+        let explicit_debugger = self.extra.iter().any(|a| a == "-debugger");
         if extended {
-            args.extend(
-                ["-debugger", "nosuspend,nohalt"]
-                    .iter()
-                    .map(|s| s.to_string()),
-            );
+            // ModelCheckerTestCase: `-debugger nosuspend,port=<random>,nohalt`.
+            // Java picks a random port; pick one that is free right now (if
+            // it is taken by the time TLC binds it, TLC runs without a
+            // debugger front-end, like Java).
+            args.push("-debugger".into());
+            args.push(format!("nosuspend,port={},nohalt", free_port()));
         }
         // TLC_TEST_WORKERS=n runs every test with (at least) n workers: a
         // stress test of multi-worker model checking (not a Java setting).
@@ -606,7 +657,7 @@ impl Setup {
                     recorder,
                     exit_status: code,
                     output,
-                    extended,
+                    extended: extended || explicit_debugger,
                 }
             }
             Ok((Err(p), output)) => {

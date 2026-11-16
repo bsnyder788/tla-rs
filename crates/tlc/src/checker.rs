@@ -39,6 +39,10 @@ pub struct Action {
     pub loc: Option<(tla_front::ast::Span, u32)>,
     /// The operator the action was obtained from (`Action.opDef`).
     pub op: Option<OpId>,
+    /// `Action.con` as the debugger shows it: the bindings of the
+    /// quantifiers and operator parameters the action was split from
+    /// (newest first).
+    pub dbg_ctx: Arc<Vec<(String, Value)>>,
 }
 
 impl Action {
@@ -142,7 +146,7 @@ pub fn split_actions(
     name: Option<(String, Vec<Value>)>,
     out: &mut Vec<Action>,
 ) {
-    split_actions_op(spec, ir, env, name, None, out)
+    split_actions_op(spec, ir, env, name, None, &Arc::new(vec![]), out)
 }
 
 fn split_actions_op(
@@ -151,6 +155,7 @@ fn split_actions_op(
     env: &Env,
     name: Option<(String, Vec<Value>)>,
     opdef: Option<OpId>,
+    dctx: &Arc<Vec<(String, Value)>>,
     out: &mut Vec<Action>,
 ) {
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
@@ -167,12 +172,13 @@ fn split_actions_op(
                 env: env.clone(),
                 loc,
                 op: opdef,
+                dbg_ctx: dctx.clone(),
             });
         };
     match &ir.kind {
         IrKind::Or(items) => {
             for it in items {
-                split_actions_op(spec, it, env, name.clone(), opdef, out);
+                split_actions_op(spec, it, env, name.clone(), opdef, dctx, out);
             }
             return;
         }
@@ -200,16 +206,31 @@ fn split_actions_op(
                                 env: e2,
                                 loc: Some((*ispan, *imod)),
                                 op: Some(*id),
+                                dbg_ctx: dctx.clone(),
                             });
                             return;
                         }
                         let own: Vec<Value> = params[params.len() - op.own_params..].to_vec();
+                        // getOpContext: the parameters on top of the context.
+                        let mut c2: Vec<(String, Value)> = vec![];
+                        let n = params.len();
+                        for (k, v) in params.iter().enumerate().rev() {
+                            let pi = k as isize - (n - op.own_params) as isize;
+                            let pname = if pi >= 0 {
+                                op.params.get(pi as usize).cloned().unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
+                            c2.push((pname, v.clone()));
+                        }
+                        c2.extend(dctx.iter().cloned());
                         split_actions_op(
                             spec,
                             body,
                             &e2,
                             Some((op.name.clone(), own)),
                             Some(*id),
+                            &Arc::new(c2),
                             out,
                         );
                         return;
@@ -229,6 +250,7 @@ fn split_actions_op(
                 env: env.clone(),
                 loc: None,
                 op: Some(*id),
+                dbg_ctx: dctx.clone(),
             });
             return;
         }
@@ -239,8 +261,23 @@ fn split_actions_op(
                 Ok(true)
             });
             if ok.is_ok() && !envs.is_empty() {
+                let k: usize = bounds.iter().map(|b| b.slots()).sum();
+                let names = crate::compile::scope_names(body).unwrap_or_default();
                 for e in envs {
-                    split_actions_op(spec, body, &e, name.clone(), opdef, out);
+                    // The bound identifiers on top of the context.
+                    let mut c2: Vec<(String, Value)> = vec![];
+                    for j in 0..k {
+                        let nm = names
+                            .len()
+                            .checked_sub(1 + j)
+                            .map(|x| names[x].clone())
+                            .unwrap_or_default();
+                        if let Ok(v) = lookup(&ctx, &e, j) {
+                            c2.push((nm, v));
+                        }
+                    }
+                    c2.extend(dctx.iter().cloned());
+                    split_actions_op(spec, body, &e, name.clone(), opdef, &Arc::new(c2), out);
                 }
                 return;
             }
@@ -248,7 +285,7 @@ fn split_actions_op(
         IrKind::Let(defs, body) => {
             // The action's env outlives a single state: LET slots must not cache.
             let e2 = crate::eval::push_let_nocache(env, defs);
-            split_actions_op(spec, body, &e2, name, opdef, out);
+            split_actions_op(spec, body, &e2, name, opdef, dctx, out);
             return;
         }
         _ => {}
@@ -533,7 +570,23 @@ pub fn reconstruct_path(
     // level while fingerprinting it (a VIEW may refer to it).
     use std::sync::atomic::Ordering::Relaxed;
     let saved_level = runtime().level.load(Relaxed);
-    let r = reconstruct_path0(spec, init, actions, fp64, fps);
+    let r = crate::debug::without(|| reconstruct_path0(spec, init, actions, fp64, fps));
+    runtime().level.store(saved_level, Relaxed);
+    r.map(|v| v.into_iter().map(|(s, l, _)| (s, l)).collect())
+}
+
+/// [`reconstruct_path`] with the index of the action of each state (None
+/// for the initial state).
+fn reconstruct_path_actions(
+    spec: &Arc<Spec>,
+    init: &IrRef,
+    actions: &[Action],
+    fp64: &Fp64,
+    fps: &[u64],
+) -> VResult<Vec<(Vec<Value>, String, Option<usize>)>> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let saved_level = runtime().level.load(Relaxed);
+    let r = crate::debug::without(|| reconstruct_path0(spec, init, actions, fp64, fps));
     runtime().level.store(saved_level, Relaxed);
     r
 }
@@ -544,9 +597,9 @@ fn reconstruct_path0(
     actions: &[Action],
     fp64: &Fp64,
     fps: &[u64],
-) -> VResult<Vec<(Vec<Value>, String)>> {
+) -> VResult<Vec<(Vec<Value>, String, Option<usize>)>> {
     use std::sync::atomic::Ordering::Relaxed;
-    let mut out: Vec<(Vec<Value>, String)> = vec![];
+    let mut out: Vec<(Vec<Value>, String, Option<usize>)> = vec![];
     let mut first = None;
     {
         let mut cands = vec![];
@@ -571,7 +624,7 @@ fn reconstruct_path0(
     let first = first.ok_or_else(|| {
         EvalError::new("Failed to recover the initial state from its fingerprint.")
     })?;
-    out.push((first, init_label()));
+    out.push((first, init_label(), None));
     for &target in &fps[1..] {
         let prev = out.last().unwrap().0.clone();
         let mut found = None;
@@ -590,7 +643,7 @@ fn reconstruct_path0(
             runtime().level.store(level + 1, Relaxed);
             for s in cands {
                 if state_fingerprint(spec, fp64, &s)? == target {
-                    found = Some((s, a.location(spec)));
+                    found = Some((s, a.location(spec), Some(ai)));
                     break;
                 }
             }
@@ -853,6 +906,110 @@ pub struct PickSuccessorInfo {
     pub level: i64,
     /// (`Action.getName()`, `Action.toString()`).
     pub action: Option<(String, String)>,
+}
+
+/// The debugger's trace of the state being explored (`getTraceInfo`): the
+/// states from an initial state to it, with their `TLCStateInfo.info` and
+/// the location of the action that produced them.
+pub fn debug_trace(_s: &Arc<crate::debug::Snap>) -> Option<Vec<crate::debug::frame::TraceState>> {
+    use crate::debug::frame::{Node, TraceState};
+    TRACE_CTX.with(|t| {
+        let t = t.borrow();
+        let t = t.as_ref()?;
+        let (idx, _) = t.cur?;
+        let mut fps = vec![];
+        let mut cur = idx;
+        loop {
+            let (parent, fp) = t.rec(cur);
+            fps.push(fp);
+            if parent == u64::MAX {
+                break;
+            }
+            cur = parent;
+        }
+        fps.reverse();
+        let states = reconstruct_path_actions(&t.spec, &t.init, &t.actions, &t.fp, &fps).ok()?;
+        let init_node = crate::debug::instance()
+            .and_then(|d| d.spec_info())
+            .and_then(|i| i.init)
+            .unwrap_or_else(|| Node::at("", Default::default()));
+        Some(
+            states
+                .into_iter()
+                .enumerate()
+                .map(|(i, (vals, info, a))| TraceState {
+                    vals: vals.into_iter().map(Some).collect(),
+                    level: i as i64 + 1,
+                    info,
+                    node: match a {
+                        Some(ai) => action_node(&t.spec, &t.actions[ai]),
+                        None => init_node.clone(),
+                    },
+                })
+                .collect(),
+        )
+    })
+}
+
+/// The location of an action's predicate (`Action.pred`) for the debugger.
+pub fn action_node(spec: &Spec, a: &Action) -> crate::debug::frame::Node {
+    match a.loc {
+        Some((sp, m)) => crate::debug::frame::Node::at(
+            spec.module_names
+                .get(m as usize)
+                .map(|s| s.as_str())
+                .unwrap_or(""),
+            sp,
+        ),
+        None => crate::debug::frame::Node::of(spec, &a.ir),
+    }
+}
+
+/// The debugger's `TLCStateMutExt.getAction()` of a state produced by `a`.
+pub fn action_info(spec: &Spec, a: &Action) -> Arc<crate::debug::frame::ActInfo> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<(usize, usize, Arc<crate::debug::frame::ActInfo>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let env_key = a
+        .env
+        .0
+        .as_ref()
+        .map(|n| Arc::as_ptr(n) as *const u8 as usize)
+        .unwrap_or(0);
+    let key = (
+        Arc::as_ptr(&a.ir) as usize ^ env_key.rotate_left(17),
+        spec as *const Spec as usize ^ Arc::as_ptr(&a.dbg_ctx) as usize,
+    );
+    if let Some(i) = CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(k, s, _)| *k == key.0 && *s == key.1)
+            .map(|x| x.2.clone())
+    }) {
+        return i;
+    }
+    let i = Arc::new(crate::debug::frame::ActInfo {
+        label: a.location(spec),
+        node: action_node(spec, a),
+        env: Some(a.env.clone()),
+        ctx: a
+            .dbg_ctx
+            .iter()
+            .map(|(n, v)| crate::debug::frame::CtxEntry {
+                name: n.clone(),
+                val: crate::debug::frame::CtxVal::Val(v.clone()),
+            })
+            .collect(),
+    });
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 4096 {
+            c.clear();
+        }
+        c.push((key.0, key.1, i.clone()));
+    });
+    i
 }
 
 /// `TLCExt!Trace` (TLCExt.getTrace): the behavior leading to the current state.
@@ -1913,7 +2070,17 @@ impl Checker {
     #[inline]
     fn seen_insert(&mut self, fp: u64) -> bool {
         match &self.par {
-            None => self.seen.insert(fp),
+            None => {
+                let new = self.seen.insert(fp);
+                if new {
+                    // TLCGet("distinct") is the fingerprint set's size
+                    // (ModelChecker.getDistinctStatesGenerated).
+                    runtime()
+                        .distinct
+                        .store(self.seen.len() as i64, std::sync::atomic::Ordering::Relaxed);
+                }
+                new
+            }
             Some(p) => {
                 let new = p.sh.seen.insert(fp);
                 if new {
@@ -2020,12 +2187,13 @@ impl Checker {
 
     /// Run `f` on the behavior graph (shared by the workers).
     fn with_live<R>(&mut self, f: impl FnOnce(&mut crate::liveness::LiveCheck) -> R) -> Option<R> {
+        // Liveness checking uses tool.noDebug().
         if let Some(l) = self.live.as_mut() {
-            return Some(f(l));
+            return Some(crate::debug::without(|| f(l)));
         }
         let p = self.par.as_ref()?;
         let mut g = crate::parallel::lock(&p.sh.live);
-        g.as_mut().map(f)
+        crate::debug::without(|| g.as_mut().map(f))
     }
 
     /// Java's `setErrState` (under `synchronized (tlc)`): with several
@@ -2333,6 +2501,8 @@ impl Checker {
 
     fn in_model(&self, s: &[Value]) -> VResult<bool> {
         for (i, c) in self.m.constraints.iter().enumerate() {
+            // Tool.isInModel: eval(constraint, Context.Empty, state) (state level).
+            crate::debug::set_mode(crate::debug::Mode::State);
             if crate::coverage::on() {
                 // Tool.isInModel(ExprNode, TLCState)
                 let r = crate::coverage::with_model(|m| m.constraints[i]);
@@ -2396,13 +2566,16 @@ impl Checker {
     pub fn run(&mut self) -> Outcome {
         let start = std::time::Instant::now();
         TEST_STOPPED.store(false, std::sync::atomic::Ordering::SeqCst);
+        runtime()
+            .distinct
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         // AbstractChecker: scheduleTermination (tlc2.TLC.stopAfter).
         let _timer = if self.ckpt.is_some() {
             crate::checkpoint::StopTimer::start()
         } else {
             None
         };
-        if self.m.spec.module_names.iter().any(|m| m == "TLCExt") {
+        if self.m.spec.module_names.iter().any(|m| m == "TLCExt") || crate::debug::configured() {
             TRACE_CTX.with(|t| {
                 *t.borrow_mut() = Some(TraceCtx {
                     spec: self.m.spec.clone(),
@@ -2543,7 +2716,8 @@ impl Checker {
                 let fp = self.fingerprint(&s).map_err(RecoverError::Eval)?;
                 let s = Arc::new(s);
                 let live = self.live.as_mut().expect("liveness");
-                live.add_init_state(&s, fp).map_err(RecoverError::Eval)?;
+                crate::debug::without(|| live.add_init_state(&s, fp))
+                    .map_err(RecoverError::Eval)?;
             }
             self.live.as_mut().expect("liveness").recover(&dir)?;
         }
@@ -2587,12 +2761,15 @@ impl Checker {
                 }
             };
             crate::modules::set_current_state_fp(None);
-            let r = if crate::coverage::on() {
-                let preds = cov_init_preds(&init);
-                crate::enumerate::init_states_cov(&spec, &preds, &mut sink)
-            } else {
-                init_states(&spec, &init, &mut sink)
-            };
+            // DebugTool.getInitStates: the debugger's init-states frame.
+            let r = crate::debug::init_states(|| {
+                if crate::coverage::on() {
+                    let preds = cov_init_preds(&init);
+                    crate::enumerate::init_states_cov(&spec, &preds, &mut sink)
+                } else {
+                    init_states(&spec, &init, &mut sink)
+                }
+            });
             if let Err(e) = r {
                 // ModelChecker.modelCheck: report, then re-run the initial
                 // predicate with CallStackTool (TLC_NESTED_EXPRESSION).
@@ -2818,7 +2995,7 @@ impl Checker {
                     mp::format(queued as i64),
                 ],
             );
-            match live.final_check() {
+            match crate::debug::without(|| live.final_check()) {
                 Ok(crate::liveness::LiveResult::Ok) => {}
                 Ok(crate::liveness::LiveResult::Violated) => {
                     return Ok(Outcome::Error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED));
@@ -2933,7 +3110,15 @@ impl Checker {
                         ctx.install();
                         crate::modules::set_worker_id(Some(w));
                         TRACE_CTX.with(|t| *t.borrow_mut() = trace_ctx);
+                        if w == 0 && crate::debug::configured() {
+                            // ModelChecker: worker 0 runs with DebugTool, the
+                            // others with tool.noDebug().
+                            crate::debug::activate();
+                        }
                         wk.worker_loop();
+                        if w == 0 {
+                            crate::debug::deactivate();
+                        }
                         TRACE_CTX.with(|t| *t.borrow_mut() = None);
                         wk.stats
                     })
@@ -3107,7 +3292,30 @@ impl Checker {
         } else {
             None
         };
+        // DebugTool.getNextStates(functor, state): the next-states frame.
+        let _next_frame = if crate::debug::attached() {
+            let snap = Arc::new(crate::debug::Snap {
+                vals: Arc::new(if crate::debug::need_states() {
+                    cur.iter().cloned().map(Some).collect()
+                } else {
+                    vec![]
+                }),
+                level: level as i64,
+                action: None,
+                pred: None,
+            });
+            crate::debug::set_current(Some(snap.clone()));
+            Some(crate::debug::next_states_begin(&snap))
+        } else {
+            None
+        };
         for (ai, action) in actions.iter().enumerate() {
+            if crate::debug::attached() {
+                // DebugTool.getNextStates(functor, state, action): mode
+                // Action, the successor's action set eagerly.
+                crate::debug::set_mode(crate::debug::Mode::Action);
+                crate::debug::set_action(Some(action_info(spec, action)));
+            }
             let mut stop: Option<Outcome> = None;
             let mut perr: Option<EvalError> = None;
             let mut extra = 0u64;
@@ -3181,6 +3389,8 @@ impl Checker {
                 return self.next_failed_live(&cur, cur_idx, e, live_set).map(Some);
             }
         }
+        // popNextStatesFrame (DebugTool.getNextStates' finally block).
+        drop(_next_frame);
         if self.m.check_deadlock && pre == self.stats.generated {
             if !self.claim_error() {
                 return Ok(Some(LOST));
@@ -3326,6 +3536,11 @@ impl Checker {
         if in_model {
             let fp = self.fingerprint(&s).map_err(|e| fail(e, &s))?;
             seen = !self.seen.insert(fp);
+            if !seen {
+                runtime()
+                    .distinct
+                    .store(self.seen.len() as i64, std::sync::atomic::Ordering::Relaxed);
+            }
             if !seen && !replay {
                 let idx = self.trace.len() as u64;
                 self.trace.push(TraceRec {
@@ -3339,7 +3554,7 @@ impl Checker {
                 self.stats.depth = self.stats.depth.max(1);
                 self.queue.push_back((s.clone(), idx, 1));
                 if let Some(live) = self.live.as_mut() {
-                    if let Err(e) = live.add_init_state(&s, fp) {
+                    if let Err(e) = crate::debug::without(|| live.add_init_state(&s, fp)) {
                         return Ok(Some(Outcome::Error(crate::liveness::report_error(&e))));
                     }
                 }
@@ -3351,6 +3566,8 @@ impl Checker {
         let cont = features().cont;
         for (ii, (name, inv, ienv)) in self.m.invariants.iter().enumerate() {
             let root = cov_root(|m| m.invariants.get(ii).copied());
+            // DebugTool.isValid(Action, state): state level.
+            crate::debug::set_mode(crate::debug::Mode::State);
             let ok = self
                 .holds_cov(root, inv, ienv, &s, None)
                 .map_err(|e| fail(e, &s))?;
@@ -3368,6 +3585,7 @@ impl Checker {
         }
         for (ii, (name, p, penv)) in self.m.implied_inits.iter().enumerate() {
             let root = cov_root(|m| m.implied_inits.get(ii).copied());
+            crate::debug::set_mode(crate::debug::Mode::State);
             let ok = self
                 .holds_cov(root, p, penv, &s, None)
                 .map_err(|e| fail(e, &s))?;
@@ -3473,6 +3691,15 @@ impl Checker {
                 )));
             }
         };
+        if crate::debug::need_states() {
+            // Worker.addElement: succState.setPredecessor(curState).setAction(action).
+            crate::debug::set_successor(Some(Arc::new(crate::debug::Snap {
+                vals: Arc::new(s.iter().cloned().map(Some).collect()),
+                level: level as i64 + 1,
+                action: Some(action_info(&self.m.spec, &self.m.actions[ai])),
+                pred: crate::debug::current(),
+            })));
+        }
         let in_model = match self.in_model(&s).and_then(|b| {
             // isInActions(curState, succState): TLCGet("level") is curState's.
             Ok(b && self.at_level(level, |me| me.in_actions(cur, &s))?)
@@ -3508,6 +3735,16 @@ impl Checker {
             if let Some(ls) = live_set.as_mut() {
                 ls.put(fp, s.clone());
             }
+            // Worker.isSeenState under MC_DEBUG: setOfStates.put(fp, succState),
+            // the successors the debugger's next-states frame shows.
+            if crate::debug::need_states() {
+                crate::debug::state_added(Arc::new(crate::debug::Snap {
+                    vals: Arc::new(s.iter().cloned().map(Some).collect()),
+                    level: level as i64 + 1,
+                    action: Some(action_info(&self.m.spec, &self.m.actions[ai])),
+                    pred: crate::debug::current(),
+                }));
+            }
         }
         let mut succ_idx = u64::MAX;
         if unseen && in_model {
@@ -3520,6 +3757,8 @@ impl Checker {
         if unseen {
             for (ii, (name, inv, ienv)) in self.m.invariants.iter().enumerate() {
                 let root = cov_root(|m| m.invariants.get(ii).copied());
+                // DebugTool.isValid(Action, state): state level.
+                crate::debug::set_mode(crate::debug::Mode::State);
                 let ok = match self.holds_cov(root, inv, ienv, &s, None) {
                     Ok(b) => b,
                     Err(e) => {
@@ -3562,6 +3801,8 @@ impl Checker {
                         self.print_trace(cur_idx, Some(&s))?;
                         self.do_post_condition(cur_idx, Some(&s), true);
                     }
+                    // InvariantViolatedException: markInvariantViolatedFrame.
+                    crate::debug::violated();
                     return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR)));
                 }
             }
@@ -3610,6 +3851,7 @@ impl Checker {
                     self.print_trace(cur_idx, Some(&s))?;
                     self.do_post_condition(cur_idx, Some(&s), true);
                 }
+                crate::debug::violated();
                 return Ok(Some(Outcome::Error(
                     ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
                 )));

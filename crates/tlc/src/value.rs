@@ -40,6 +40,10 @@ pub struct EvalError {
     /// (module overrides) passes EvalExceptions through unchanged but wraps every
     /// other exception into `EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE`.
     pub eval_exception: bool,
+    /// Debugger marks (`crate::debug::EVAL_KNOWN`: the debugger has seen the
+    /// error, `StatefulRuntimeException.setKnown`; `EVAL_RESET`: a
+    /// `ResetEvalException`).
+    pub dbg: u8,
 }
 
 impl EvalError {
@@ -50,6 +54,7 @@ impl EvalError {
             code: None,
             params: vec![],
             eval_exception: false,
+            dbg: 0,
         }
     }
     /// `new EvalException(code, params)`.
@@ -62,6 +67,7 @@ impl EvalError {
             code: Some(code),
             params,
             eval_exception: true,
+            dbg: 0,
         }
     }
     /// `Assert.fail(code, params)` (a `TLCRuntimeException` carrying an EC code).
@@ -72,6 +78,7 @@ impl EvalError {
             code: Some(code),
             params,
             eval_exception: false,
+            dbg: 0,
         }
     }
 }

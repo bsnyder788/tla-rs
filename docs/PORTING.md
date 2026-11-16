@@ -39,6 +39,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/ce.rs` | `tlc2/value/impl/CounterExample.java`, `TLCExt.error`/`lassoOrdinal` (`TLCExt!CounterExample`, `ToTrace`) |
 | `crates/tlc/src/dump.rs` | `tlc2/util/StateWriter.java`, `DotStateWriter.java` (`-dump`) |
 | `crates/tlc/src/checkpoint.rs` | `ModelChecker.checkpoint`/`recover`, `CheckpointSettings`, `FileUtil.makeMetaDir`, the `beginChkpt`/`commitChkpt`/`recover` of `DiskStateQueue`, `Worker`/`ConcurrentTLCTrace`, `DiskFPSet`, `InternTable`, `AbstractDiskGraph` |
+| `crates/tlc/src/debug/` | `tlc2/debug/*` (TLCDebugger, AttachingDebugger, the stack frames, DebugTLCVariable, TLCSourceBreakpoint, TLCDebuggerExpression) and the hooks of `tlc2/tool/impl/DebugTool.java`; `dap.rs`: the Debug Adapter Protocol server (lsp4j's `DSPLauncher`) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
@@ -67,7 +68,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 
 ## Status / roadmap
 
-Last updated 2026-11-15.
+Last updated 2026-11-16.
 
 - [x] Lexer/parser: port of SANY's grammar incl. Unicode, proofs, subexpression
       selectors; 668/672 test-model files parse (the 4 rejects are rejected by SANY too)
@@ -144,13 +145,18 @@ Last updated 2026-11-15.
 - [x] Checkpoints and recovery (`-checkpoint`, `-recover`, `-gzip`), 1 and N
       workers, with liveness; files compatible with Java TLC in both
       directions, see "Checkpoints and recovery" below
-- [ ] TLC debugger (DAP), distributed TLC, SANY XML exporter
+- [x] TLC debugger (`-debugger [nosuspend][,port=N][,nohalt]`, Debug Adapter
+      Protocol), see "Debugger" below
+- [ ] distributed TLC, SANY XML exporter
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**978 pass, 3 fail, 143 ignored** (including `crates/tlc/tests/workers.rs`, 7 tests of
+**1011 pass, 3 fail, 143 ignored**, every single-worker test running under
+`-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
+and `tests/debugger_cases.rs`, 10 hand-ported `TLCDebuggerTestCase` tests;
+`crates/tlc/tests/workers.rs`, 7 tests of
 our own for multiple workers; `checkpoint.rs`, 25 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
 `DiskStateQueueCheckpointTest`, `FileUtilTest` and our checkpoint/recovery
@@ -176,6 +182,81 @@ passed before only because the coverage asserts were no-ops): `github648_test`,
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are
 ignored via `JAVA_BUILD_EXCLUDED` in `scripts/port_java_tests.py`.
+
+## Debugger
+
+`-debugger [nosuspend][,port=N][,nohalt]` (`crates/tlc/src/debug/`) ports
+`TLCDebugger`/`AttachingDebugger` and `DebugTool`. Option parsing, the
+`Debugger is listening on 0.0.0.0/0.0.0.0:<port>` line (again after a
+front-end disconnected; `port=0` prints the chosen port; an unusable port is
+ignored like Java's swallowed `BindException`), and the output a front-end
+receives (TLC's output as `output` events, buffered until `launch`) follow
+Java.
+
+* DAP server (`dap.rs`): `std::net`, `Content-Length` framing, JSON with
+  `json.rs` (Gson's HTML-safe escaping, lsp4j's field order: subclass fields
+  first, e.g. `ctxtId` of `TLCStackFrame`, `supportsGotoState`,
+  `__vscodeVariableMenuContext`; null fields omitted). Requests: initialize,
+  launch, attach, configurationDone, setBreakpoints, setExceptionBreakpoints
+  (filters Exception, Unsatisfied, Spec with conditions, Invariant in
+  simulation, the multi-worker warning), threads, stackTrace (paging),
+  scopes, variables, evaluate (hover `tlaplus://` URIs, repl/watch/clipboard,
+  `variables`), continue, next, stepIn, stepOut, stepBack, reverseContinue,
+  pause, `tlaplus/gotoState`, disconnect, terminate; `AbstractDebugger`'s
+  stubs print their name. Events: stopped, output, capabilities,
+  initialized, terminated.
+* Threading: like Java's `synchronized` methods, requests are handled on
+  the client's thread while TLC runs; while TLC is halted they are handed to
+  the halted TLC thread (which evaluates frames with its thread-local state,
+  e.g. the trace of the current state).
+* Hooks (DebugTool): `eval` (`DebugTool.eval`/`evalImpl` with its
+  Const/State/Action/Debugger mode machine; frames are skipped for numerals
+  and strings, inside primes and ENABLED, for liveness (`noDebug`), the
+  debugger's own evaluations, constant definitions and configuration names),
+  the operator applications of the initial predicate and next-state relation
+  (`getInitStatesAppl`/`getNextStatesAppl`, incl. no frame for Java-implemented
+  operators applied as conjuncts), the init-/next-states frames, the frame of a
+  completed initial state (`WrapperStateFunctor`), exception frames
+  (`setKnown`), violated assumptions/invariants, LABEL frames, eager
+  predecessor/action of successors, the Java `Context` of a frame (computed
+  lazily from the environment and the actions' contexts), synthetic trace
+  frames, hit counts, conditions (`TLCDebuggerExpression`: the expression is
+  compiled in a module `__DebuggerModule__<ms>` extending the root module,
+  sharing the running spec's constant values), step in/over/out (syntax
+  level from the AST), step back (`ResetEvalException` as an `EvalError`
+  mark), goto state.
+* Simulation with `-debugger` uses `ExplorationWorker` like Java (all
+  successors, the initial states regenerated per behavior and appended to
+  the simulator's list).
+* Several workers: like Java, only the first worker (and the main thread for
+  the initial states) runs with the debugger.
+* Gating: without `-debugger`, `eval::HOOKS` is 0 (one relaxed load and
+  branch per evaluation, shared with the call-stack replay). Without a
+  front-end and with nothing that can halt (`nosuspend,nohalt`, no
+  breakpoints), frames do not copy states (`Debugger::need_states`).
+
+The test harness runs every single-worker test with `-debugger
+nosuspend,port=<free port>,nohalt` like `ModelCheckerTestCase` (Java picks a
+random port; the harness binds port 0 to find a free one; tests whose Java
+class overrides `runWithDebugger()` are in `NO_DEBUGGER`).
+`tests/debugger.rs` holds the ports of `TLCDebuggerTest`,
+`DebugTLCVariableTest`, `GetScopedIdentifiersTests` and an end-to-end DAP
+session with the `tlc` binary (messages compared with what Java sends);
+`tests/debugger_cases.rs` the hand ports of `TLCDebuggerTestCase` tests,
+driven through `common/dbg.rs` (`Session`, the counterpart of
+`TestTLCDebugger`). The frames were checked against Java by stepping both TLCs over DAP
+and comparing the stacks after each step.
+
+Not ported / differences: `EchoDebuggerTest`, `EWD998ChanDebuggerTest`
+(their inline, hit-count and VIEW breakpoints reach frames whose order or
+context still differ) and `Debug05SimTest` (debug expressions that INSTANCE
+modules the spec does not load, `TLCExt!CounterExample` in the REPL) remain
+ignored; debug expressions referring to LET operators with parameters are not
+supported; frame contexts of function definitions differ where the port
+evaluates `[x \in S |-> e]` lazily (Java converts it eagerly, so the
+function's frames come before the next sibling's); the predecessor shown by
+the ALIAS frame of a trace's last state; trace reconstruction for an error
+trace does not push frames (Java's `getState` does).
 
 ## Multiple workers
 
@@ -389,6 +470,7 @@ fail with `FileNotFoundException` for the missing `<root>-<w>.chkpt`.
   found after the first one (with `console |-> FALSE`); the port does not.
 * `TLCEvalDefinition` of an operator with parameters prints its signature as
   `Op(_, _)` (Java: the parameter names).
+* Debugger: see "Debugger" for the stepping differences.
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
   is ignored).
 

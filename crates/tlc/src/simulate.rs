@@ -168,6 +168,63 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
     SHARED.lock().unwrap().as_mut().map(f)
 }
 
+// ------------------------------------------------------------ debugger
+
+/// What the debugger needs to describe the current behavior
+/// (`Simulator.getUncompressedTrace`): per trace-entry action (0: the
+/// initial predicate) its `TLCStateInfo.info` and location.
+struct DbgSim {
+    labels: Vec<String>,
+    nodes: Vec<crate::debug::frame::Node>,
+}
+
+thread_local! {
+    static DBG_SIM: std::cell::RefCell<Option<DbgSim>> = const { std::cell::RefCell::new(None) };
+    /// `functor.setElement(state)` by the debugger (`gotoState`, stepping
+    /// in a next-states frame).
+    static SET_ELEMENT: std::cell::RefCell<Option<Arc<crate::debug::Snap>>> = const { std::cell::RefCell::new(None) };
+    /// `functor.halt()` (stepping out of the first next-states frame).
+    static HALTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `Simulator.getUncompressedTrace(s)`: the behavior up to the current state.
+pub fn debug_trace(
+    _spec: &Arc<Spec>,
+    _s: &Arc<crate::debug::Snap>,
+) -> Option<Vec<crate::debug::frame::TraceState>> {
+    let trace = with_shared(|s| s.trace.clone())?;
+    DBG_SIM.with(|d| {
+        let d = d.borrow();
+        let d = d.as_ref()?;
+        Some(
+            trace
+                .iter()
+                .enumerate()
+                .map(|(i, (st, a))| crate::debug::frame::TraceState {
+                    vals: st.iter().cloned().map(Some).collect(),
+                    level: i as i64 + 1,
+                    info: d.labels.get(*a).cloned().unwrap_or_default(),
+                    node: d
+                        .nodes
+                        .get(*a)
+                        .cloned()
+                        .unwrap_or_else(|| crate::debug::frame::Node::at("", Default::default())),
+                })
+                .collect(),
+        )
+    })
+}
+
+/// `INextStateFunctor.setElement(state)` (`ExplorationWorker`).
+pub fn debug_set_element(s: Arc<crate::debug::Snap>) {
+    SET_ELEMENT.with(|e| *e.borrow_mut() = Some(s));
+}
+
+/// `ExplorationWorker.halt()`.
+pub fn debug_halt() {
+    HALTED.with(|h| h.set(true));
+}
+
 fn int(n: i64) -> Value {
     Value::Int(n.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
 }
@@ -283,6 +340,16 @@ struct Node {
     level: i32,
     /// Index into `Model.actions`; None for initial states.
     action: Option<usize>,
+}
+
+impl Node {
+    fn clone_node(&self) -> Node {
+        Node {
+            state: self.state.clone(),
+            level: self.level,
+            action: self.action,
+        }
+    }
 }
 
 pub(crate) struct Sim<'m> {
@@ -653,6 +720,14 @@ impl<'a, 'm> Worker<'a, 'm> {
             action: Some(ai),
         };
         with_shared(|s| s.gen_states += 1);
+        if crate::debug::need_states() {
+            crate::debug::set_successor(Some(Arc::new(crate::debug::Snap {
+                vals: Arc::new(t.iter().cloned().map(Some).collect()),
+                level: tlevel as i64,
+                action: Some(crate::checker::action_info(&sim.spec, &sim.m.actions[ai])),
+                pred: crate::debug::current(),
+            })));
+        }
         // Invariants (evaluated in t: TLCGet("level") is t's level).
         let tname = sim.action_name(&tnode);
         sim.set_action(&tnode);
@@ -673,6 +748,8 @@ impl<'a, 'm> Worker<'a, 'm> {
         push();
         runtime().level.store(tlevel as i64, Relaxed);
         for (name, inv, ienv) in &sim.m.invariants {
+            // DebugTool.isValid(Action, state): state level.
+            crate::debug::set_mode(crate::debug::Mode::State);
             match sim.holds(inv, ienv, &t, None) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -731,6 +808,7 @@ impl<'a, 'm> Worker<'a, 'm> {
         sim.set_action(&tnode);
         push();
         for c in &sim.m.constraints {
+            crate::debug::set_mode(crate::debug::Mode::State);
             let r = sim.holds(c, &Env::empty(), &t, None);
             if !matches!(r, Ok(true)) {
                 pop();
@@ -761,8 +839,261 @@ impl<'a, 'm> Worker<'a, 'm> {
         if let Some(r) = action_root {
             crate::coverage::inc_secondary(r, 1);
         }
+        if crate::debug::need_states() {
+            // nextStates.addElement(t): the successors of the next-states frame.
+            crate::debug::state_added(Arc::new(crate::debug::Snap {
+                vals: Arc::new(t.iter().cloned().map(Some).collect()),
+                level: tlevel as i64,
+                action: Some(crate::checker::action_info(&sim.spec, &sim.m.actions[ai])),
+                pred: crate::debug::current(),
+            }));
+        }
         next.push(tnode);
         Ok(())
+    }
+
+    /// The debugger's copy of the current state (`TLCStateMutExt`).
+    fn debug_current(&self, path: &[Node]) {
+        if !crate::debug::attached() {
+            return;
+        }
+        let n = path.last().unwrap();
+        let sim = self.sim;
+        let action = Some(Arc::new(crate::debug::frame::ActInfo {
+            env: None,
+            ctx: vec![],
+            label: sim.info(n),
+            node: match n.action {
+                Some(a) => crate::checker::action_node(&sim.spec, &sim.m.actions[a]),
+                None => DBG_SIM.with(|d| {
+                    d.borrow()
+                        .as_ref()
+                        .and_then(|d| d.nodes.first().cloned())
+                        .unwrap_or_else(|| crate::debug::frame::Node::at("", Default::default()))
+                }),
+            },
+        }));
+        crate::debug::set_current(Some(Arc::new(crate::debug::Snap {
+            vals: Arc::new(n.state.iter().cloned().map(Some).collect()),
+            level: n.level as i64,
+            action,
+            pred: crate::debug::current(),
+        })));
+    }
+
+    /// `ExplorationWorker.simulateRandomTrace` (simulation with
+    /// `-debugger`): instead of one random subaction, all successors of the
+    /// current state are generated (through the debugger's next-states
+    /// frame) and one of them is chosen at random.
+    fn explore_random_trace(&mut self, inits: &mut Vec<Arc<Vec<Value>>>) -> TraceOutcome {
+        let sim = self.sim;
+        let spec = sim.spec.clone();
+        crate::debug::set_current(None);
+        // tool.getInitStates(functor): the initial states in the model are
+        // added to initStates (which keeps the simulator's initial states).
+        {
+            let constraints = &sim.m.constraints;
+            let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                if let Some(s) = st.iter().cloned().collect::<Option<Vec<Value>>>() {
+                    let mut in_model = true;
+                    for c in constraints {
+                        crate::debug::set_mode(crate::debug::Mode::State);
+                        if !sim.holds(c, &Env::empty(), &s, None)? {
+                            in_model = false;
+                            break;
+                        }
+                    }
+                    if in_model {
+                        if crate::debug::attached() {
+                            crate::debug::state_added(Arc::new(crate::debug::Snap {
+                                vals: Arc::new(st.to_vec()),
+                                level: 1,
+                                action: None,
+                                pred: None,
+                            }));
+                        }
+                        inits.push(Arc::new(s));
+                    }
+                }
+                Ok(true)
+            };
+            runtime().level.store(0, Relaxed);
+            let r = crate::debug::init_states(|| {
+                if crate::coverage::on() {
+                    let preds = crate::checker::cov_init_preds(&sim.m.init);
+                    crate::enumerate::init_states_cov(&spec, &preds, &mut sink)
+                } else {
+                    init_states(&spec, &sim.m.init, &mut sink)
+                }
+            });
+            if let Err(e) = r {
+                return TraceOutcome::Error(SimErr {
+                    kind: ErrKind::Runtime(e),
+                    trace: vec![],
+                });
+            }
+            if let Some(st) = SET_ELEMENT.with(|e| e.borrow_mut().take()) {
+                if let Some(full) = st.full() {
+                    inits.clear();
+                    inits.push(Arc::new(full));
+                }
+            }
+        }
+        let i = self.random_index(inits.len());
+        let mut path: Vec<Node> = vec![Node {
+            state: inits[i].clone(),
+            level: 1,
+            action: None,
+        }];
+        self.set_current(&path);
+        self.debug_current(&path);
+        let all = sim.m.actions.len();
+        let mut steps = 0i64;
+        while steps < self.max_depth as i64 {
+            steps += 1;
+            if exit_requested() {
+                return TraceOutcome::Stopped;
+            }
+            crate::eval::clear_deferred();
+            let mut next: Vec<Node> = vec![];
+            let cur = path.last().unwrap().state.clone();
+            let mut err: Option<SimErr> = None;
+            {
+                let cur_snap = crate::debug::current().unwrap_or_else(|| {
+                    Arc::new(crate::debug::Snap {
+                        vals: Arc::new(cur.iter().cloned().map(Some).collect()),
+                        level: path.last().unwrap().level as i64,
+                        action: None,
+                        pred: None,
+                    })
+                });
+                let _frame = crate::debug::next_states_begin(&cur_snap);
+                for index in 0..all {
+                    let a: &Action = &sim.m.actions[index];
+                    crate::debug::set_mode(crate::debug::Mode::Action);
+                    crate::debug::set_action(Some(crate::checker::action_info(&spec, a)));
+                    let r = {
+                        let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                            match self.add_element(&path, st, index, &mut next) {
+                                Ok(()) => Ok(true),
+                                Err(e) => {
+                                    // SimulationWorkerError (an InvariantViolatedException).
+                                    let msg = match &e.kind {
+                                        ErrKind::Normal(c, p) => mp::get_message(mp::NONE, *c, p),
+                                        _ => "Invariant violated".to_string(),
+                                    };
+                                    crate::debug::violated_with(&msg);
+                                    err = Some(e);
+                                    Ok(false)
+                                }
+                            }
+                        };
+                        runtime()
+                            .level
+                            .store(path.last().unwrap().level as i64, Relaxed);
+                        sim.set_action(path.last().unwrap());
+                        let root = if crate::coverage::on() {
+                            crate::coverage::clear_values();
+                            crate::coverage::with_model(|m| m.actions[index])
+                                .unwrap_or(crate::coverage::NONE)
+                        } else {
+                            crate::coverage::NONE
+                        };
+                        let mut sink2 = |st: &[Option<Value>]| {
+                            crate::coverage::with_cur(crate::coverage::NONE, || sink(st))
+                        };
+                        crate::coverage::with_cur(root, || {
+                            next_states(&spec, &a.ir, &a.env, &cur, &mut sink2)
+                        })
+                    };
+                    if err.is_some() {
+                        break;
+                    }
+                    if let Err(e) = r {
+                        err = Some(SimErr {
+                            kind: ErrKind::Runtime(e),
+                            trace: compress(&path),
+                        });
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = err {
+                return TraceOutcome::Error(e);
+            }
+            if HALTED.with(|h| h.replace(false)) {
+                return TraceOutcome::Done;
+            }
+            if let Some(st) = SET_ELEMENT.with(|e| e.borrow_mut().take()) {
+                // setElement(s): the successor (or the predecessor) the user chose.
+                if let Some(full) = st.full() {
+                    let cur_level = path.last().unwrap().level as i64;
+                    let found = if st.level <= cur_level && st.level > 0 {
+                        // A state of the trace (going back).
+                        None
+                    } else {
+                        next.iter()
+                            .position(|n| states_equal(&n.state, &full))
+                            .map(|k| next[k].clone_node())
+                    };
+                    let node = found.unwrap_or_else(|| Node {
+                        state: Arc::new(full),
+                        level: st.level as i32,
+                        action: path
+                            .iter()
+                            .find(|n| n.level as i64 == st.level)
+                            .and_then(|n| n.action),
+                    });
+                    next = vec![node];
+                }
+            }
+            if next.is_empty() {
+                if self.cfg.check_deadlock {
+                    return TraceOutcome::Error(SimErr {
+                        kind: ErrKind::Normal(ec::TLC_DEADLOCK_REACHED, vec![]),
+                        trace: compress(&path),
+                    });
+                }
+                break;
+            }
+            let k = self.random_index(next.len());
+            let s1 = next[k].clone_node();
+            crate::eval::exec_deferred(&s1.state);
+            let back = s1.level as i64 <= path.last().unwrap().level as i64 && s1.level > 0;
+            if back {
+                // A predecessor was selected: the behavior goes back.
+                path.truncate(s1.level as usize - 1);
+            }
+            path.push(s1);
+            if back {
+                // The behavior (TLCExt!Trace, the debugger's trace) is the path.
+                let sim = self.sim;
+                let names: Vec<String> = path[1..].iter().map(|n| sim.action_name(n)).collect();
+                let tr: Vec<(Arc<Vec<Value>>, usize)> = path
+                    .iter()
+                    .map(|n| (n.state.clone(), n.action.map(|a| a + 1).unwrap_or(0)))
+                    .collect();
+                with_shared(|s| {
+                    s.behavior = names;
+                    s.trace = tr;
+                });
+                runtime()
+                    .level
+                    .store(path.last().unwrap().level as i64, Relaxed);
+                sim.set_action(path.last().unwrap());
+                crate::debug::set_current(None);
+                for k in 1..=path.len() {
+                    self.debug_current(&path[..k]);
+                }
+                continue;
+            }
+            self.set_current(&path);
+            self.debug_current(&path);
+        }
+        if exit_requested() {
+            return TraceOutcome::Stopped;
+        }
+        self.finish_trace(path)
     }
 
     fn set_current(&self, path: &[Node]) {
@@ -879,6 +1210,13 @@ impl<'a, 'm> Worker<'a, 'm> {
         if exit_requested() {
             return TraceOutcome::Stopped;
         }
+        self.finish_trace(path)
+    }
+
+    /// The end of a behavior: its liveness check and statistics, and the
+    /// trace file.
+    fn finish_trace(&mut self, mut path: Vec<Node>) -> TraceOutcome {
+        let sim = self.sim;
         if let Some(lc) = self.live {
             let trace = compress(&path);
             if trace
@@ -905,7 +1243,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                 }
             }
             let printer = LivePrinter { sim, trace: &trace };
-            match livecheck1::check_trace(lc, &ts, &printer) {
+            match crate::debug::without(|| livecheck1::check_trace(lc, &ts, &printer)) {
                 Ok(Live1Result::Ok) => {}
                 Ok(Live1Result::Violated(ce)) => {
                     return TraceOutcome::Error(SimErr {
@@ -960,7 +1298,7 @@ impl<'a, 'm> Worker<'a, 'm> {
     }
 
     /// `SimulationWorker.run`: returns the first error (if any).
-    fn run(&mut self, inits: &[Arc<Vec<Value>>]) -> Option<SimErr> {
+    fn run(&mut self, inits: &mut Vec<Arc<Vec<Value>>>) -> Option<SimErr> {
         let mut first: Option<SimErr> = None;
         let mut deadline: Option<std::time::Instant> = None;
         loop {
@@ -972,7 +1310,12 @@ impl<'a, 'm> Worker<'a, 'm> {
                 s.trace_cnt = tc + 1;
             });
             runtime().diameter.store(tc + 1, Relaxed);
-            let r = self.simulate_random_trace(inits);
+            // Simulator: an ExplorationWorker when debugging.
+            let r = if crate::debug::configured() {
+                self.explore_random_trace(inits)
+            } else {
+                self.simulate_random_trace(inits)
+            };
             self.trace_cnt += 1;
             match r {
                 TraceOutcome::Error(e) if first.is_none() => {
@@ -1120,6 +1463,25 @@ pub fn simulate(
         );
     };
 
+    if crate::debug::configured() {
+        // TLCGlobals.simulator is set: DebugTool stops at frames.
+        let init_node = crate::debug::instance()
+            .and_then(|d| d.spec_info())
+            .and_then(|i| i.init)
+            .unwrap_or_else(|| crate::debug::frame::Node::at("", Default::default()));
+        let mut labels = vec![sim.info(&Node {
+            state: Arc::new(vec![]),
+            level: 1,
+            action: None,
+        })];
+        let mut nodes = vec![init_node];
+        for a in &m.actions {
+            labels.push(a.location(&spec));
+            nodes.push(crate::checker::action_node(&spec, a));
+        }
+        DBG_SIM.with(|d| *d.borrow_mut() = Some(DbgSim { labels, nodes }));
+        crate::debug::activate();
+    }
     // tool.checkAssumptions()
     runtime().level.store(0, Relaxed);
     if let Some(code) = crate::driver::check_assumptions(&spec) {
@@ -1135,12 +1497,16 @@ pub fn simulate(
         };
         crate::modules::set_current_state_fp(None);
         runtime().level.store(0, Relaxed);
-        let r = if crate::coverage::on() {
-            let preds = crate::checker::cov_init_preds(&m.init);
-            crate::enumerate::init_states_cov(&spec, &preds, &mut sink)
-        } else {
-            init_states(&spec, &m.init, &mut sink)
-        };
+        // Simulator.simulate: tool.getInitStates(StateVec) (the debugger's
+        // init-states frame, whose functor shows no states).
+        let r = crate::debug::init_states(|| {
+            if crate::coverage::on() {
+                let preds = crate::checker::cov_init_preds(&m.init);
+                crate::enumerate::init_states_cov(&spec, &preds, &mut sink)
+            } else {
+                init_states(&spec, &m.init, &mut sink)
+            }
+        });
         if let Err(e) = r {
             let code = print_eval_error(&e);
             summary(0);
@@ -1272,7 +1638,7 @@ pub fn simulate(
         };
         // SimulationWorker is an IdThread: its own TLCSet registers.
         crate::modules::set_worker_id(Some(id));
-        let r = w.run(&inits);
+        let r = w.run(&mut inits);
         crate::modules::set_worker_id(None);
         if let Some(e) = r {
             result = Some(e);

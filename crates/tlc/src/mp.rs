@@ -391,6 +391,7 @@ fn capture(s: &str, newline: bool) -> bool {
 
 /// `ToolIO.out.print(s)`
 pub fn print(s: &str) {
+    crate::debug::output(s);
     if !capture(s, false) {
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
@@ -401,6 +402,9 @@ pub fn print(s: &str) {
 
 /// `ToolIO.out.println(s)`
 pub fn println(s: &str) {
+    if crate::debug::configured() {
+        crate::debug::output(&format!("{}\n", s));
+    }
     if !capture(s, true) {
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
