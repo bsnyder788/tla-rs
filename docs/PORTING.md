@@ -161,7 +161,7 @@ Last updated 2026-11-16.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1063 pass, 3 fail, 143 ignored**, every single-worker test running under
+**1064 pass, 2 fail, 143 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 10 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 46 tests: distributed TLC, see "Distributed TLC";
@@ -184,7 +184,14 @@ Remaining failures:
 | Area | Tests | Notes |
 |---|---|---|
 | Java override classes | `evaluating_value_test`, `user_module_override_annotation_test` | need user-supplied Java classes (`@Evaluation` in the test class, `test-model/tlc2/overrides/*.class`); not portable as such |
-| Error reporting | `eval_exception_test` | trace and counts match Java; the nested-expression call stack differs (Java shows the state constraint, Rust the liveness `ENABLED` evaluation) |
+
+Error call stacks after a failed next-state step follow Java's exception
+types: in the `CallStackTool` re-run, a failure inside a method of a value that
+has a source (`member`, `equals`) is a `FingerprintException`, which the
+liveness step (`Worker.doNextCheckLiveness`) does not catch, so no liveness
+call stack is printed and ModelChecker replays the step instead
+(`eval_exception_test`). Constraints named in the configuration are evaluated
+as their definition's body (`SpecProcessor` stores `def.getBody()`).
 
 Ignored because of coverage gaps (`COVERAGE_GAPS` in the generator; they
 passed before only because the coverage asserts were no-ops): `github648_test`,

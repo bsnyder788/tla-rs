@@ -4,7 +4,7 @@ A Rust port of the [TLA+ tools](https://github.com/tlaplus/tlaplus) (SANY parser
 the TLC model checker and the PlusCal translator), aiming for behaviour identical to the Java implementation:
 same accepted language, state counts, messages, counterexamples and exit codes.
 
-**Status: work in progress.** 1063 tests pass, 3 fail and 143
+**Status: work in progress.** 1064 tests pass, 2 fail and 143
 are ignored (each with a reason); model checking with one or more workers, liveness
 (incl. periodic checks), simulation, DFID, coverage, SpecTE generation, the Json
 module, `TLCExt!CounterExample`, `-dumpTrace`/`-loadTrace`, `-dump` and the PlusCal

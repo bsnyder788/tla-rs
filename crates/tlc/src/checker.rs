@@ -79,6 +79,23 @@ impl Action {
 }
 
 /// The cost model of a property/constraint/action (coverage only).
+/// The predicate `Tool.isInModel`/`isInActions` evaluate for a constraint
+/// named in the configuration: its definition's body (SpecProcessor stores
+/// `def.getBody()`), so a call stack starts in the body rather than at the
+/// configuration's reference to the name. (The reference itself is kept in
+/// `Model` for coverage and `TLCGet("spec")`.)
+#[inline]
+fn constraint_body<'a>(spec: &'a Spec, c: &'a IrRef) -> &'a IrRef {
+    if let IrKind::Call(id, a) = &c.kind {
+        if a.is_empty() {
+            if let Some(b) = &spec.ops[*id].body {
+                return b;
+            }
+        }
+    }
+    c
+}
+
 fn cov_root(f: impl FnOnce(&crate::coverage::Model) -> Option<u32>) -> Option<u32> {
     if !crate::coverage::on() {
         return None;
@@ -2519,7 +2536,7 @@ impl Checker {
                 }
                 continue;
             }
-            if !self.holds(c, s, None)? {
+            if !self.holds(constraint_body(&self.m.spec, c), s, None)? {
                 return Ok(false);
             }
         }
@@ -2554,7 +2571,7 @@ impl Checker {
                 }
                 continue;
             }
-            if !self.holds(c, s0, Some(s1))? {
+            if !self.holds(constraint_body(&self.m.spec, c), s0, Some(s1))? {
                 return Ok(false);
             }
         }
@@ -3938,7 +3955,14 @@ impl Checker {
                 let _ = self.with_live(|l| l.add_next_state(&cur_st, cur_fp, &items));
                 let had_stack = crate::eval::callstack::has_stack();
                 let stack = crate::eval::callstack::take(&spec);
-                if had_stack {
+                // Under CallStackTool a failure inside a method of a value
+                // with a source is a FingerprintException, which
+                // doNextCheckLiveness does not catch (only EvalException |
+                // TLCRuntimeException): it escapes to Worker.run, nothing is
+                // printed, and keepCallStack stays set, so ModelChecker
+                // replays the step below.
+                let fingerprint_exc = !crate::eval::fpsrc::take_frames().is_empty();
+                if had_stack && !fingerprint_exc {
                     mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);
                     return Ok(Outcome::Error(code));
                 }

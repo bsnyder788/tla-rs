@@ -1062,8 +1062,23 @@ impl Value {
 
     // -------------------------------------------------- equality / order
 
-    /// TLC `equals`.
+    /// TLC `equals`. Like every Java `equals`, a failure is wrapped in a
+    /// `FingerprintException` when this value has a source.
+    #[inline]
     pub fn equals(&self, other: &Value) -> VResult<bool> {
+        match self.equals_inner(other) {
+            Ok(b) => Ok(b),
+            Err(e) => self.equals_failed(e),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn equals_failed(&self, e: EvalError) -> VResult<bool> {
+        crate::eval::fpsrc::wrap(self, Err(e))
+    }
+
+    fn equals_inner(&self, other: &Value) -> VResult<bool> {
         use Value::*;
         match (self, other) {
             (Bool(a), Bool(b)) => Ok(a == b),
