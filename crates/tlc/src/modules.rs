@@ -2110,8 +2110,37 @@ fn permute(idx: &mut Vec<usize>, k: usize, f: &mut dyn FnMut(&[usize])) {
     }
 }
 
+/// Distributed TLC (`TLCServer`, `TLCWorker`): TLC's registers and
+/// statistics are unavailable (no `IdThread`, `TLCGlobals.mainChecker` and
+/// `TLCGlobals.simulator` are null).
+pub static DISTRIBUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn distributed() -> bool {
+    DISTRIBUTED.load(AtOrd::Relaxed)
+}
+
 /// `TLCGetSet.TLCSet`.
 fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
+    if distributed() {
+        match k {
+            // `TLCGlobals.simulator.setAllValues(idx, val)` with a null
+            // simulator: MethodValue reports the NullPointerException.
+            Value::Int(i) if *i >= 0 => {
+                return Err(EvalError::code(
+                    ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE,
+                    vec![
+                        java_sig(Bi::TLCSet, false).unwrap_or_default(),
+                        "Cannot invoke \"tlc2.tool.Simulator.setAllValues(int, tlc2.value.impl.Value)\" because \"tlc2.TLCGlobals.simulator\" is null".into(),
+                    ],
+                ))
+            }
+            // Neither a worker thread, nor a checker or simulator to stop.
+            Value::Str(s) if s.as_str() == "exit" || s.as_str().starts_with("s:") => {
+                return Ok(TRUE)
+            }
+            _ => {}
+        }
+    }
     match k {
         Value::Int(i) if *i >= 0 => {
             set_register(*i as usize, v);
@@ -2182,6 +2211,33 @@ fn tlc_get(k: &Value) -> VResult<Value> {
     let r = runtime();
     use std::sync::atomic::Ordering::Relaxed;
     let undefined = |s: String| EvalError::code(ec::TLC_MODULE_TLCGET_UNDEFINED, vec![s]);
+    if distributed() {
+        // TLCGetEval without an IdThread, mainChecker or simulator.
+        match k {
+            Value::Int(i) if *i >= 0 => return Err(undefined(i.to_string())),
+            Value::Str(s)
+                if matches!(
+                    s.as_str(),
+                    "diameter"
+                        | "generated"
+                        | "distinct"
+                        | "queue"
+                        | "stats"
+                        | "config"
+                        | "all"
+                        | "all:named"
+                ) || s.as_str().starts_with("s:") =>
+            {
+                return Err(undefined(s.to_string()))
+            }
+            Value::Str(s) if s.as_str() == "level" => {
+                return i32::try_from(r.level.load(Relaxed))
+                    .map(Value::Int)
+                    .map_err(|_| overflow(r.level.load(Relaxed).to_string()))
+            }
+            _ => {}
+        }
+    }
     let to_int = |n: i64| -> VResult<Value> {
         i32::try_from(n)
             .map(Value::Int)

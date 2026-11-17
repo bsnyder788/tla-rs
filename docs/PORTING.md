@@ -40,6 +40,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/dump.rs` | `tlc2/util/StateWriter.java`, `DotStateWriter.java` (`-dump`) |
 | `crates/tlc/src/checkpoint.rs` | `ModelChecker.checkpoint`/`recover`, `CheckpointSettings`, `FileUtil.makeMetaDir`, the `beginChkpt`/`commitChkpt`/`recover` of `DiskStateQueue`, `Worker`/`ConcurrentTLCTrace`, `DiskFPSet`, `InternTable`, `AbstractDiskGraph` |
 | `crates/tlc/src/debug/` | `tlc2/debug/*` (TLCDebugger, AttachingDebugger, the stack frames, DebugTLCVariable, TLCSourceBreakpoint, TLCDebuggerExpression) and the hooks of `tlc2/tool/impl/DebugTool.java`; `dap.rs`: the Debug Adapter Protocol server (lsp4j's `DSPLauncher`) |
+| `crates/tlc/src/distributed/` | `tlc2/tool/distributed/**`: `server.rs` (`TLCServer`, `DistributedFPSetTLCServer`, `TLCServerThread`, the server's `TLCTrace`/`StateQueue`), `worker.rs` (`TLCWorker`, `TLCWorkerRMI`, `TLCWorkerSmartProxy`, `NextStateResult`, `TLCTimerTask`, `TLCWorkerAndFPSet`), `app.rs` (`TLCApp`/`DistApp`), `fp.rs` (`fp/*`: `FPSetRMI`, `IFPSetManager`, `FPSetManager`, `DynamicFPSetManager`, `NonDistributedFPSetManager`, the callables, `DistributedFPSet`), `selector.rs` (`selector/*`), `wire.rs` (the TCP protocol replacing RMI) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
@@ -147,15 +148,19 @@ Last updated 2026-11-16.
       directions, see "Checkpoints and recovery" below
 - [x] TLC debugger (`-debugger [nosuspend][,port=N][,nohalt]`, Debug Adapter
       Protocol), see "Debugger" below
-- [ ] distributed TLC, SANY XML exporter
+- [x] Distributed TLC (`tlc TLCServer`, `tlc TLCWorker`, `tlc DistributedFPSet`,
+      `tlc TLCWorkerAndFPSet`) with its own TCP protocol instead of RMI, see
+      "Distributed TLC" below
+- [ ] SANY XML exporter
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1011 pass, 3 fail, 143 ignored**, every single-worker test running under
+**1058 pass, 3 fail, 143 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 10 hand-ported `TLCDebuggerTestCase` tests;
+`tests/distributed.rs`, 46 tests: distributed TLC, see "Distributed TLC";
 `crates/tlc/tests/workers.rs`, 7 tests of
 our own for multiple workers; `checkpoint.rs`, 25 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
@@ -429,13 +434,164 @@ a deterministic point (checked every 64 states) and
 `checkpoint::set_test_periodic_ms` shortens the periodic work's schedule.
 
 Not ported: checkpoints of DFID (`DFIDModelChecker`, `-dfid` ignores
-`-recover` apart from the intern table) and of distributed TLC; JMX-forced
+`-recover` apart from the intern table); JMX-forced
 checkpoints (`checkpoint::force_checkpoint` is the port's equivalent). When
 recovering with fewer workers than the checkpoint, Java ignores the other
 workers' trace files; the port too, but it stops with
 `SYSTEM_CHECKPOINT_RECOVERY_CORRUPT` if a queued state's trace record is in
 one of them (Java fails later, when printing a trace). With more workers both
 fail with `FileNotFoundException` for the missing `<root>-<w>.chkpt`.
+
+## Distributed TLC
+
+`crates/tlc/src/distributed/` ports `tlc2.tool.distributed` (server, workers,
+distributed fingerprint sets, block selectors, smart proxy). The processes are
+subcommands of the `tlc` binary named after Java's main classes (the fully
+qualified names are accepted too):
+
+| Command | Java |
+|---|---|
+| `tlc TLCServer [-config f] [-deadlock] [-tool] [-recover dir] [-checkpoint n] [-metadir dir] [-fp n] [-fpbits n] [-fpmem x] [-maxSetSize n] [-terse] [-nowarning] [-coverage n] Spec` | `java tlc2.tool.distributed.TLCServer ...` (`TLCApp.create`'s options and errors) |
+| `tlc TLCWorker host` | `java tlc2.tool.distributed.TLCWorker host` |
+| `tlc DistributedFPSet host` | `java tlc2.tool.distributed.fp.DistributedFPSet host` |
+| `tlc TLCWorkerAndFPSet host` | `java tlc2.tool.distributed.fp.TLCWorkerAndFPSet host` |
+
+Java's system properties are environment variables of the same name:
+`tlc2.tool.distributed.TLCServer.port` (10997), `.expectedFPSetCount` (0:
+the server holds the fingerprint set; n > 0: `DistributedFPSetTLCServer`
+waits for n `DistributedFPSet`s), `.report` (progress interval, ms),
+`.vetoCleanup`; `tlc2.tool.distributed.TLCWorker.threadCount` (worker
+threads per worker process, default: the number of cores; each registers as
+a worker of its own, like Java's `TLCWorkerRunnable`s);
+`tlc2.tool.distributed.TLCTimerTask.timeout`;
+`tlc2.tool.distributed.selector.bsf.staticselector` / `unlimitingselector` /
+`limitingselector` and `tlc2.tool.distributed.TLCServerThread.BlockSize`;
+`tlc2.TLCGlobals.chkpt`; `java.rmi.server.hostname` (the address a
+fingerprint-set server advertises). Not a Java setting:
+`TLC_DISTRIBUTED_BIND` (the address the server and the fingerprint-set
+servers listen on, default all interfaces).
+
+**Protocol** (`wire.rs`; not interoperable with Java's processes). Java ships
+object graphs (`TLCState`s, `NextStateResult`, the `IFPSetManager` with its
+RMI stubs) with RMI and Java serialization, which the port does not
+reproduce. Instead, every connection carries length-prefixed frames
+(big-endian `u32` length, then the payload). A client's first frame is a hello
+(`"TLCD"`, protocol version 1, a role, role data), answered by a status:
+OK, *not bound* (the server is still computing its initial states, Java's
+`NotBoundException` for `TLCServerWORKER`; the worker prints "reachable but
+not ready yet" and retries after √i seconds like Java), or an error. Then
+requests (a tag byte and arguments) and replies (OK and a result, or an
+error message) alternate. Roles and their requests:
+
+* *control* (a worker process → server; Java's `TLCServerRMI` and `InternRMI`):
+  the fingerprint polynomial, the spec's name/configuration/deadlock flag,
+  the spec's files (`getFile`; the worker writes them into a temporary
+  directory like `RMIFilenameToStreamResolver`, standard modules come from
+  the worker's own copy), `intern(string)` (see below), the fingerprint-set
+  manager (blocks until all `DistributedFPSet`s registered) and `isDone`;
+* *worker* (`registerWorker`): after the hello (which carries the worker's
+  URI, `rmi://host:port/threadId` with the connection's local port), the
+  server sends `TLCWorkerRMI` calls on the connection: `getNextStates`
+  (states → per fingerprint set: the new states and their fingerprints, the
+  computation time and the number of successors; or a `WorkerException`
+  with its states), `isAlive`, `getCacheRateRatio`, `exit`;
+* *fpset* (`FPSetRMI` calls: put/contains, their block forms with bit
+  vectors, size, statesSeen, checkFPs, checkInvariant, checkpoint/recover,
+  close, exit) served by a `DistributedFPSet` (on a port of its own, like an
+  exported remote object) or by the server for its own fingerprint set
+  (`NonDistributedFPSetManager`: workers call `containsBlock` on the server);
+* *fpset register* (`registerFPSet`): host name and address.
+
+States are serialized with `.vos` (`ValueOutputStream`) in a wire variant
+(`ValueOutputStream::wire`): UTF-8 strings and model values by name, so the
+receiving process re-interns them. Workers obtain the tokens of all strings
+they intern from the server (`UniqueString.setSource(InternRMI)`,
+`tla_front::intern::set_source`), so all processes order strings and model
+values (and thus fingerprint sets, records, symmetric states) identically.
+
+Behaviour (Java's): the server parses the spec, recovers or computes the
+initial states (`DoInitFunctor`: constraints, fingerprint, invariants and
+implied inits of new or out-of-model states) without checking ASSUMEs, then
+prints `TLC server at <host> is ready`; each worker thread registers;
+`TLCServerThread`s hand out blocks of states chosen by the block selector
+(default `StatisticalBlockSelector`: by the `TLCWorkerSmartProxy`'s measured
+network overhead, at most 8192), the worker computes successors, drops those
+hitting its `SimpleCache`, sorts them by fingerprint (`TreeSet<Holder>`),
+partitions them by fingerprint set (`(fp & mask) % n`, the least significant
+bits; `DynamicFPSetManager` rounds the expected count up to a power of two
+for the mask), asks the sets which are new (`containsBlock`), checks
+invariants and implied actions (before the constraints, as Java) and returns
+them; the server adds them with `putBlock` and writes the trace. The main
+thread prints progress every report interval and checkpoints. Errors are a
+`WorkerException` (invariant/implied action/deadlock/incomplete successor, or
+an evaluation error): the server prints **only the error trace** (Java's
+`TLCServerThread` does not print the exception's message), the statistics
+without the depth, and finishes. Worker failures: a call that fails while
+the reply is read is "recoverable" (Java's `EOFException`):
+`TLC_DISTRIBUTED_EXCEED_BLOCKSIZE`, the states go back to the queue and the
+maximum block size is halved; any other failure is
+`TLC_DISTRIBUTED_WORKER_LOST`, the worker is deregistered and its states
+are re-queued; the keep-alive timers of server and workers (10 s, then
+every 60 s) detect silent peers. At the end the server prints each worker's
+statistics, exits the workers (`..., work completed at: <Date> Computed: n
+and a cache hit ratio of r, Thank you!`), reports success
+(`reportSuccess(distinct, checkFPs(), statesSeen)`), the summary, and exits
+the fingerprint sets (`<host>, work completed. Thank you!`). "States
+generated" is Java's `workerStatesGenerated + statesSeen`, where each call
+adds `statesComputed - nextStates.length` (the number of fingerprint sets,
+as in Java); the depth is `TLCTrace.getLevelForReporting()`, the length of
+the path to the last trace record written (approximate with several
+workers). The server's exit status is 0 (Java: "TODO Implement exit status
+for distributed TLC").
+
+Like Java, distributed TLC does not check liveness (temporal properties are
+ignored), coverage (`-coverage` prints a warning), ASSUMEs or
+POSTCONDITIONs; `TLCGet`/`TLCSet` have no registers or statistics (no
+`IdThread`, `mainChecker` or `simulator`): during the initial states the
+server reports `TLC_FEATURE_UNSUPPORTED` ("TLCSet & TLCGet operators not
+supported by distributed TLC."), on a worker the error ends the run with a
+trace. Checkpoints (`-checkpoint`, `tlc2.TLCGlobals.chkpt`) are taken by the
+server's main loop: `queue.chkpt` and pool files (`DiskStateQueue`, as for
+TLC), `<spec>.st` and `<spec>.st.chkpt` (the single-file `TLCTrace` with
+Java's record format), `vars.chkpt`; the server's own fingerprint set is
+recovered from the trace, a `DistributedFPSet` writes `<name>.fp.chkpt` in
+its temporary metadata directory (Java's `FPSet<millis>` directory: a new
+process cannot recover it, as in Java).
+
+**Java reference.** At the reference revision Java's distributed TLC does
+not run: fingerprint sets are no longer RMI-exported (`FPSet.unexportObject`
+is a no-op, "RMI not used"), so a worker fails with
+`NotSerializableException: tlc2.tool.fp.MultiFPSet` when it fetches the
+`FPSetManager`, and a `DistributedFPSet` fails the same way when it
+registers; `DistributedTLCTestCase` skips its tests (`assumeTrue(false)`,
+"broken with OffHeapDiskFPSet"). What can be compared (the server's output up
+to "ready", init errors, option errors, the worker's start-up) is identical
+apart from version strings and SANY's `Parsing file` lines; the rest follows
+Java's code.
+
+Not ported / differences: the in-jar model (`ModelInJar`), mail
+(`MailSender`), JMX (`TLCServerMXWrapper`, `TLCStatisticsMXBean`), custom
+block-selector factories (`tlc2.tool.distributed.selector.factory`),
+`tlc2.tool.distributed.TLCWorker.unsorted`; worker URIs use the worker
+connection's port; values are transferred in their `.vos` form (lazy sets
+such as `SUBSET S` arrive enumerated, operator values cannot be sent,
+like `.vos`); the worker-side error message of a lost server
+(`TLC_DISTRIBUTED_SERVER_NOT_RUNNING`) carries the port's I/O error text.
+
+Tests: `tests/distributed.rs` ports `DieHardDistributedTLCTest`,
+`EWD840DistributedTLCTest`, `EWD840DistributedWithFPSetTLCTest`,
+`TSnapShotDistributedTLCTest` (the server in-process with a recorder, workers
+and fingerprint sets as `tlc` processes on a free port of 127.0.0.1; the
+DieHard and TSnapShot ports use one worker thread and `BlockSelector` so
+that the search is breadth-first and the result deterministic),
+`TLCSetTest`, `DistributedDoInitFunctorEvalExceptionTest`
+(`TLCServerTestCase`), `TLCWorkerSmartProxyTest`, `DynamicFPSetManagerTest`,
+`FPSetManagerTest`, and our own tests: equal distinct-state counts with 1-3
+workers, 1-3 threads and 0-3 fingerprint sets, a trace with several
+workers, deadlock, ignored liveness, a worker killed mid-run, a checkpoint of
+a killed server recovered by a new one, `TLCWorkerAndFPSet`.
+`DistributedDoInitFunctorInvariant(Continue)Test` are `ModelCheckerTestCase`s
+in Java (plain TLC) and stay generated ports.
 
 ## Known divergences (not yet ported)
 

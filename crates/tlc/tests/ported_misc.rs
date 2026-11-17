@@ -5582,7 +5582,7 @@ fn checkpoint_when_time_bound_test() {
 
 /// Java: `tlc2.tool.distributed.DistributedDoInitFunctorEvalExceptionTest#testSpec`
 #[test]
-#[ignore = "port: overrides setUp() in TLCServerTestCase"]
+#[ignore = "port: hand-ported in tests/distributed.rs"]
 fn distributed_do_init_functor_eval_exception_test() {
     let t = Setup::new("DoInitFunctorEvalException")
         .path("DoInitFunctor")
@@ -5652,7 +5652,7 @@ fn distributed_do_init_functor_invariant_test() {
 
 /// Java: `tlc2.tool.distributed.TLCSetTest#testSpec`
 #[test]
-#[ignore = "port: overrides setUp() in TLCServerTestCase"]
+#[ignore = "port: hand-ported in tests/distributed.rs"]
 fn tlc_set_test() {
     let t = Setup::new("TLCSet").run();
     t.check(

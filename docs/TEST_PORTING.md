@@ -15,10 +15,10 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
 | ModelCheckerTestCase (generated) | 706 | 708 | 708 | 129 |
-| Unit tests ported by hand | 23 | 267 | 267 | 13 |
+| Unit tests ported by hand | 30 | 304 | 304 | 13 |
 | Ported in `crates/tla-front/tests` (data-driven) | 24 | 43 | see below | see below |
-| Not yet ported | 137 | 865 | 0 | - |
-| **All** | 890 | 1883 | 975 | 142 |
+| Not yet ported | 130 | 828 | 0 | - |
+| **All** | 890 | 1883 | 1012 | 142 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -43,7 +43,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 2 | port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported |
 | 2 | ignored in Java: https://github.com/tlaplus/tlaplus/pull/588#issuecomment-821745313 |
 | 2 | port: anonymous class |
-| 2 | port: overrides setUp() in TLCServerTestCase |
+| 2 | port: hand-ported in tests/distributed.rs |
 | 2 | port: local of type ILiveCheck |
 | 1 | ignored in Java: excluded in customBuild.xml (takes too long); its TLC_STATS/TLC_SEARCH_DEPTH assertions are " |
 | 1 | ignored in Java: excluded in customBuild.xml as a known test failure (TLC stops with an Assert failure, exit 1 |
@@ -490,10 +490,10 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.coverage.LCoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.coverage.MCoverageTest` | `ported_coverage.rs` | 1 | ported |
 | `tlc2.tool.coverage.OCoverageTest` | `ported_coverage.rs` | 1 | ported |
-| `tlc2.tool.distributed.DistributedDoInitFunctorEvalExceptionTest` | `ported_misc.rs` | 1 | ignored: port: overrides setUp() in TLCServerTestCase |
+| `tlc2.tool.distributed.DistributedDoInitFunctorEvalExceptionTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/distributed.rs |
 | `tlc2.tool.distributed.DistributedDoInitFunctorInvariantContinueTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.distributed.DistributedDoInitFunctorInvariantTest` | `ported_misc.rs` | 1 | ported |
-| `tlc2.tool.distributed.TLCSetTest` | `ported_misc.rs` | 1 | ignored: port: overrides setUp() in TLCServerTestCase |
+| `tlc2.tool.distributed.TLCSetTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/distributed.rs |
 | `tlc2.tool.doinitfunctor.DoInitFunctorEvalExceptionTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.doinitfunctor.DoInitFunctorInvariantContinueTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.doinitfunctor.DoInitFunctorInvariantMinimalErrorStackTest` | `ported_misc.rs` | 1 | ported |
@@ -864,13 +864,13 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.checkpoint.CheckpointRecoverySettingsTest` | 2 | `crates/tlc/tests/checkpoint.rs` | hand-ported (TLC runs through tlc::driver) |
 | `tlc2.tool.checkpoint.CheckpointSettingsTest` | 7 | `crates/tlc/tests/checkpoint.rs` | hand-ported against tlc::checkpoint::CheckpointSettings |
 | `tlc2.tool.coverage.OpApplNodeWrapperTest` | 4 | - | not yet ported: coverage internals: not implemented |
-| `tlc2.tool.distributed.DieHardDistributedTLCTest` | 1 | - | not yet ported: distributed TLC (RMI): out of scope |
-| `tlc2.tool.distributed.EWD840DistributedTLCTest` | 1 | - | not yet ported: distributed TLC (RMI): out of scope |
-| `tlc2.tool.distributed.EWD840DistributedWithFPSetTLCTest` | 1 | - | not yet ported: distributed TLC (RMI): out of scope |
-| `tlc2.tool.distributed.TLCWorkerSmartProxyTest` | 9 | - | not yet ported: distributed TLC (RMI): out of scope |
-| `tlc2.tool.distributed.TSnapShotDistributedTLCTest` | 1 | - | not yet ported: distributed TLC (RMI): out of scope |
-| `tlc2.tool.distributed.fp.DynamicFPSetManagerTest` | 19 | - | not yet ported: distributed TLC (RMI): out of scope |
-| `tlc2.tool.distributed.fp.FPSetManagerTest` | 5 | - | not yet ported: distributed TLC (RMI): out of scope |
+| `tlc2.tool.distributed.DieHardDistributedTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
+| `tlc2.tool.distributed.EWD840DistributedTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
+| `tlc2.tool.distributed.EWD840DistributedWithFPSetTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
+| `tlc2.tool.distributed.TLCWorkerSmartProxyTest` | 9 | `distributed.rs` | ported by hand (9 tests, 0 ignored) |
+| `tlc2.tool.distributed.TSnapShotDistributedTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
+| `tlc2.tool.distributed.fp.DynamicFPSetManagerTest` | 19 | `distributed.rs` | ported by hand (19 tests, 0 ignored) |
+| `tlc2.tool.distributed.fp.FPSetManagerTest` | 5 | `distributed.rs` | ported by hand (5 tests, 0 ignored) |
 | `tlc2.tool.fp.AbstractHeapBasedDiskFPSetTest` | 15 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
 | `tlc2.tool.fp.Bug1481LSBDiskFPSetTest` | 2 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
 | `tlc2.tool.fp.Bug210DiskFPSetTest` | 1 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |

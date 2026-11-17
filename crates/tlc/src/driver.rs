@@ -586,6 +586,10 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
 }
 
 pub fn main_with_args(args: &[String]) -> i32 {
+    // Distributed TLC: `tlc TLCServer ...`, `tlc TLCWorker host`, ...
+    if let Some(code) = crate::distributed::dispatch(args) {
+        return code;
+    }
     match parse_args(args) {
         Ok(o) => run(&o),
         Err(e) => {
@@ -773,7 +777,7 @@ fn cfg_path(opts: &Options) -> std::path::PathBuf {
 /// configuration are the first strings in the `UniqueString` table (their
 /// tokens 1, 2, ... are part of the model values' fingerprints). Intern them
 /// first; errors are reported later, when the configuration is processed.
-fn pre_intern_model_values(opts: &Options) {
+pub(crate) fn pre_intern_model_values(opts: &Options) {
     if let Ok(cfg) = config::parse_file(&cfg_path(opts).to_string_lossy()) {
         for mv in &cfg.model_values {
             crate::value::intern(mv);
@@ -2322,100 +2326,10 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
             "DiskStateQueue",
         ),
     }
-    mp::print_message(ec::TLC_SANY_START, &[]);
-    // SANY: report parse errors, semantic errors and linter warnings exactly
-    // as SANY does, before compiling.
-    {
-        let sany_failed = |start| {
-            mp::print_message(ec::TLC_STARTING, &[]);
-            mp::print_error(ec::TLC_PARSING_FAILED, &[]);
-            finish(start);
-            ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED)
-        };
-        match load_spec(opts) {
-            Err(e) => {
-                let spec = opts.spec.display().to_string();
-                let root = spec.strip_suffix(".tla").unwrap_or(&spec).to_string();
-                if let Some(out) = tla_front::sany_parse_failure_output(&root, &e) {
-                    mp::println(&out);
-                    return sany_failed(start);
-                }
-            }
-            Ok(ms) => {
-                let rep = tla_front::semantic::sany_report(&ms);
-                if !rep.output.is_empty() {
-                    mp::println(rep.output.strip_suffix('\n').unwrap_or(&rep.output));
-                }
-                if rep.failed {
-                    return sany_failed(start);
-                }
-            }
-        }
-    }
-    let compiled = match compile_phase(opts) {
+    let built = match front_end(opts, start, true) {
         Ok(b) => b,
-        Err((code, params)) if code == SANY_SEMANTIC_ERROR => {
-            let mut errs = tla_front::semantic::Errors::new();
-            errs.add(4204, Some(&params[0]), params[1].clone());
-            mp::println(&format!("Semantic errors:\n\n{}", errs));
-            mp::print_message(ec::TLC_STARTING, &[]);
-            mp::print_error(ec::TLC_PARSING_FAILED, &[]);
-            finish(start);
-            return ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED);
-        }
-        Err((code, params)) if code == ec::TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM => {
-            // Raised by TLC's SpecProcessor, i.e. after SANY and "Starting...".
-            mp::print_message(ec::TLC_SANY_END, &[]);
-            mp::print_message(ec::TLC_STARTING, &[]);
-            mp::print_error(code, &params);
-            finish(start);
-            return ec::error_constant_to_exit_status(code);
-        }
-        Err((code, params)) => {
-            // If SANY's semantic analysis rejects the spec, report it the way
-            // SANY/TLC do ("Semantic errors: ... Parsing or semantic analysis
-            // failed."). The semantic pass is only consulted on failure since it
-            // is not yet complete enough to gate every run.
-            if let Ok(ms) = load_spec(opts) {
-                let errs = tla_front::semantic::analyze(&ms);
-                if errs.is_failure() {
-                    mp::println(&format!("Semantic errors:\n\n{}", errs));
-                    mp::print_message(ec::TLC_STARTING, &[]);
-                    mp::print_error(ec::TLC_PARSING_FAILED, &[]);
-                    finish(start);
-                    return ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED);
-                }
-            }
-            mp::print_error(code, &params);
-            return ec::error_constant_to_exit_status(code);
-        }
+        Err(code) => return code,
     };
-    mp::print_message(ec::TLC_SANY_END, &[]);
-    // The effective deadlock setting includes the cfg's CHECK_DEADLOCK.
-    if let Some(Value::Record(r)) = crate::eval::runtime().config.lock().unwrap().as_mut() {
-        let r = std::sync::Arc::make_mut(r);
-        if let Some(i) = r.names.iter().position(|n| n.as_str() == "deadlock") {
-            r.values[i] = Value::Bool(opts.check_deadlock && compiled.cfg.get_check_deadlock());
-        }
-    }
-    mp::print_message(ec::TLC_STARTING, &[]);
-    let built = match process_phase(compiled, opts) {
-        Ok(b) => b,
-        Err((code, params)) => {
-            mp::print_error(code, &params);
-            finish(start);
-            return ec::error_constant_to_exit_status(code);
-        }
-    };
-    crate::spec_te::set_spec(&built.model.spec, &built.cfg);
-    if crate::coverage::on() {
-        create_cost_model(&built, opts);
-    }
-    if let Err((code, params)) = setup_features(&built, opts) {
-        mp::print_error(code, &params);
-        finish(start);
-        return ec::error_constant_to_exit_status(code);
-    }
     if let Some(d) = &opts.debugger {
         // DebugTool/AttachingDebugger: listen for a front-end.
         crate::debug::start(d);
@@ -2493,7 +2407,111 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
     }
 }
 
-fn finish(start: std::time::Instant) {
+/// `TLC.process` up to the model checker: SANY (its output and errors),
+/// `SpecProcessor` ("Starting..."), coverage and the model's features. On
+/// failure the error was reported and the exit status is returned.
+/// `spec_te`: the spec is registered for trace-explorer spec generation.
+pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Result<Built, i32> {
+    mp::print_message(ec::TLC_SANY_START, &[]);
+    // SANY: report parse errors, semantic errors and linter warnings exactly
+    // as SANY does, before compiling.
+    {
+        let sany_failed = |start| {
+            mp::print_message(ec::TLC_STARTING, &[]);
+            mp::print_error(ec::TLC_PARSING_FAILED, &[]);
+            finish(start);
+            ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED)
+        };
+        match load_spec(opts) {
+            Err(e) => {
+                let spec = opts.spec.display().to_string();
+                let root = spec.strip_suffix(".tla").unwrap_or(&spec).to_string();
+                if let Some(out) = tla_front::sany_parse_failure_output(&root, &e) {
+                    mp::println(&out);
+                    return Err(sany_failed(start));
+                }
+            }
+            Ok(ms) => {
+                let rep = tla_front::semantic::sany_report(&ms);
+                if !rep.output.is_empty() {
+                    mp::println(rep.output.strip_suffix('\n').unwrap_or(&rep.output));
+                }
+                if rep.failed {
+                    return Err(sany_failed(start));
+                }
+            }
+        }
+    }
+    let compiled = match compile_phase(opts) {
+        Ok(b) => b,
+        Err((code, params)) if code == SANY_SEMANTIC_ERROR => {
+            let mut errs = tla_front::semantic::Errors::new();
+            errs.add(4204, Some(&params[0]), params[1].clone());
+            mp::println(&format!("Semantic errors:\n\n{}", errs));
+            mp::print_message(ec::TLC_STARTING, &[]);
+            mp::print_error(ec::TLC_PARSING_FAILED, &[]);
+            finish(start);
+            return Err(ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED));
+        }
+        Err((code, params)) if code == ec::TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM => {
+            // Raised by TLC's SpecProcessor, i.e. after SANY and "Starting...".
+            mp::print_message(ec::TLC_SANY_END, &[]);
+            mp::print_message(ec::TLC_STARTING, &[]);
+            mp::print_error(code, &params);
+            finish(start);
+            return Err(ec::error_constant_to_exit_status(code));
+        }
+        Err((code, params)) => {
+            // If SANY's semantic analysis rejects the spec, report it the way
+            // SANY/TLC do ("Semantic errors: ... Parsing or semantic analysis
+            // failed."). The semantic pass is only consulted on failure since it
+            // is not yet complete enough to gate every run.
+            if let Ok(ms) = load_spec(opts) {
+                let errs = tla_front::semantic::analyze(&ms);
+                if errs.is_failure() {
+                    mp::println(&format!("Semantic errors:\n\n{}", errs));
+                    mp::print_message(ec::TLC_STARTING, &[]);
+                    mp::print_error(ec::TLC_PARSING_FAILED, &[]);
+                    finish(start);
+                    return Err(ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED));
+                }
+            }
+            mp::print_error(code, &params);
+            return Err(ec::error_constant_to_exit_status(code));
+        }
+    };
+    mp::print_message(ec::TLC_SANY_END, &[]);
+    // The effective deadlock setting includes the cfg's CHECK_DEADLOCK.
+    if let Some(Value::Record(r)) = crate::eval::runtime().config.lock().unwrap().as_mut() {
+        let r = std::sync::Arc::make_mut(r);
+        if let Some(i) = r.names.iter().position(|n| n.as_str() == "deadlock") {
+            r.values[i] = Value::Bool(opts.check_deadlock && compiled.cfg.get_check_deadlock());
+        }
+    }
+    mp::print_message(ec::TLC_STARTING, &[]);
+    let built = match process_phase(compiled, opts) {
+        Ok(b) => b,
+        Err((code, params)) => {
+            mp::print_error(code, &params);
+            finish(start);
+            return Err(ec::error_constant_to_exit_status(code));
+        }
+    };
+    if spec_te {
+        crate::spec_te::set_spec(&built.model.spec, &built.cfg);
+    }
+    if crate::coverage::on() {
+        create_cost_model(&built, opts);
+    }
+    if let Err((code, params)) = setup_features(&built, opts) {
+        mp::print_error(code, &params);
+        finish(start);
+        return Err(ec::error_constant_to_exit_status(code));
+    }
+    Ok(built)
+}
+
+pub(crate) fn finish(start: std::time::Instant) {
     let ms = start.elapsed().as_millis() as i64;
     mp::print_message(ec::TLC_FINISHED, &[format_duration(ms)]);
 }

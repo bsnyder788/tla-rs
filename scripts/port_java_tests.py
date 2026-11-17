@@ -2133,6 +2133,10 @@ HAND_PORTED_CLASSES = {
         "Debug02Test", "Debug03Test", "Debug03SimTest", "Debug04SimTest",
         "EWD840DebuggerTest", "EWD840DebuggerSimTest", "EWD840ErrorDebuggerTest",
         "EWD840ErrorActionDebuggerTest", "EWD998TraceDebuggerTest", "ExpressionBreakpointTest")},
+    # TLCServerTestCase: runs tlc2.tool.distributed.TLCServer in-process
+    # (keyed by the fully qualified name: tlc2.tool.TLCSetTest is another test).
+    **{"tlc2.tool.distributed." + c: "hand-ported in tests/distributed.rs" for c in (
+        "TLCSetTest", "DistributedDoInitFunctorEvalExceptionTest")},
 }
 
 IGNORED_BASES = {
@@ -2201,8 +2205,9 @@ def convert_class(classes, cls):
         if base in names:
             class_reasons[:] = [why]
             notes.append("BASE_IGNORED")
-    if cls.name in HAND_PORTED_CLASSES:
-        class_reasons[:] = [HAND_PORTED_CLASSES[cls.name]]
+    hand = HAND_PORTED_CLASSES.get(cls.package + "." + cls.name) or HAND_PORTED_CLASSES.get(cls.name)
+    if hand:
+        class_reasons[:] = [hand]
         notes.append("BASE_IGNORED")
     coverage_purpose = "AbstractCoverageTest" in names or cls.package.endswith(".coverage")
     builder = class_builder(chain, notes, class_reasons)
@@ -2692,7 +2697,7 @@ PKG_NOTES = OrderedDict([
     ("tlc2.model", "trace-explorer model utilities: not ported"),
     ("tlc2.module", "standard-module overrides unit tests: to be ported against builtins.rs"),
     ("tlc2.output", "message printing / trace output unit tests: candidates for porting against mp.rs"),
-    ("tlc2.tool.distributed", "distributed TLC (RMI): out of scope"),
+    ("tlc2.tool.distributed", "distributed TLC: hand-ported in tests/distributed.rs (TCP protocol instead of RMI)"),
     ("tlc2.tool.fp", "FPSet implementations (Java off-heap/disk data structures): no Rust counterpart"),
     ("tlc2.tool.queue", "disk state queue implementations: no Rust counterpart"),
     ("tlc2.tool.checkpoint", "checkpointing: ported (crates/tlc/src/checkpoint.rs)"),

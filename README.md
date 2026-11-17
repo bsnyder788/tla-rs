@@ -4,11 +4,12 @@ A Rust port of the [TLA+ tools](https://github.com/tlaplus/tlaplus) (SANY parser
 the TLC model checker and the PlusCal translator), aiming for behaviour identical to the Java implementation:
 same accepted language, state counts, messages, counterexamples and exit codes.
 
-**Status: work in progress.** 1011 tests pass, 3 fail and 143
+**Status: work in progress.** 1058 tests pass, 3 fail and 143
 are ignored (each with a reason); model checking with one or more workers, liveness
 (incl. periodic checks), simulation, DFID, coverage, SpecTE generation, the Json
 module, `TLCExt!CounterExample`, `-dumpTrace`/`-loadTrace`, `-dump` and the PlusCal
-translator are ported, as are checkpoints and recovery and the debugger (`-debugger`, Debug Adapter Protocol). See [docs/PORTING.md](docs/PORTING.md) for the
+translator are ported, as are checkpoints and recovery, the debugger (`-debugger`, Debug Adapter Protocol)
+and distributed TLC (server, workers and fingerprint-set servers, with a TCP protocol of its own instead of Java's RMI). See [docs/PORTING.md](docs/PORTING.md) for the
 architecture, the Java→Rust mapping, parity rules and roadmap, and
 [docs/TEST_PORTING.md](docs/TEST_PORTING.md) for the state of the ported test suite.
 
@@ -31,6 +32,24 @@ Supported TLC options include `-config`, `-deadlock`, `-workers` (a number or
 [nosuspend][,port=N][,nohalt]` and the SpecTE
 options (`-generateSpecTE`, `-noGenerateSpecTE`, `-teSpecOutDir`). A few
 others are accepted and ignored.
+
+### Distributed TLC
+
+```sh
+# on the server (spec and config are read here; workers fetch them)
+env 'tlc2.tool.distributed.TLCServer.port=10997' ./target/release/tlc TLCServer -deadlock Spec
+# on each worker machine (threads: tlc2.tool.distributed.TLCWorker.threadCount, default #cores)
+./target/release/tlc TLCWorker server-host
+# optional: distributed fingerprint sets (start the server with
+#   tlc2.tool.distributed.TLCServer.expectedFPSetCount=n in its environment)
+./target/release/tlc DistributedFPSet server-host
+```
+
+The subcommands mirror Java's `tlc2.tool.distributed.TLCServer`, `TLCWorker`,
+`fp.DistributedFPSet` and `fp.TLCWorkerAndFPSet`; Java system properties are
+environment variables of the same name (set them with `env 'name=value' ...`).
+The processes talk a protocol of their own and cannot be mixed with Java's.
+See "Distributed TLC" in [docs/PORTING.md](docs/PORTING.md).
 
 ## Tests
 

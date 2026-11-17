@@ -173,6 +173,8 @@ pub struct ValueOutputStream {
     /// Values whose pointers are handle keys, kept alive while writing.
     keep: Vec<Value>,
     closed: bool,
+    /// Distributed TLC's wire format (see [`ValueOutputStream::wire`]).
+    wire: bool,
 }
 
 impl ValueOutputStream {
@@ -200,7 +202,19 @@ impl ValueOutputStream {
             size: 0,
             keep: Vec::new(),
             closed: false,
+            wire: false,
         }
+    }
+
+    /// An in-memory stream in distributed TLC's wire format: `.vos`, except
+    /// that strings are written as UTF-8 (`.vos` keeps the low byte of each
+    /// UTF-16 unit) and model values by name (not by their creation index),
+    /// so that a [`ValueInputStream::wire`] in another process reads them
+    /// back unchanged.
+    pub fn wire() -> ValueOutputStream {
+        let mut s = Self::in_memory(false);
+        s.wire = true;
+        s
     }
 
     pub fn write_short(&mut self, x: i16) {
@@ -268,6 +282,13 @@ impl ValueOutputStream {
 
     /// `UniqueString.write(dos)`.
     fn write_unique_string(&mut self, s: IStr) {
+        if self.wire {
+            self.write_int(s.tok() as i32);
+            self.write_int(-1);
+            self.write_int(s.as_str().len() as i32);
+            self.buf.extend_from_slice(s.as_str().as_bytes());
+            return;
+        }
         note_written(s);
         let bytes = java_low_bytes(s.as_str());
         self.write_int(s.tok() as i32);
@@ -296,6 +317,10 @@ impl ValueOutputStream {
                     self.write_byte(DUMMYVALUE);
                     self.write_nat(index);
                 }
+            }
+            Value::Model(m) if self.wire => {
+                self.write_byte(MODELVALUE);
+                self.write_unique_string(m.name);
             }
             Value::Model(_) => {
                 self.write_byte(MODELVALUE);
@@ -514,6 +539,8 @@ pub struct ValueInputStream {
     data: Vec<u8>,
     pos: usize,
     handles: Vec<Handle>,
+    /// Distributed TLC's wire format (see [`ValueOutputStream::wire`]).
+    wire: bool,
 }
 
 fn eof() -> io::Error {
@@ -543,7 +570,24 @@ impl ValueInputStream {
             data,
             pos: 0,
             handles: Vec::new(),
+            wire: false,
         })
+    }
+
+    /// A stream over bytes written by [`ValueOutputStream::wire`] (strings
+    /// and model values are interned in this process).
+    pub fn wire(data: Vec<u8>) -> ValueInputStream {
+        ValueInputStream {
+            data,
+            pos: 0,
+            handles: Vec::new(),
+            wire: true,
+        }
+    }
+
+    /// True iff all bytes were read.
+    pub fn at_end(&self) -> bool {
+        self.pos >= self.data.len()
     }
 
     fn take(&mut self, n: usize) -> io::Result<&[u8]> {
@@ -633,6 +677,11 @@ impl ValueInputStream {
         if slen < 0 {
             return Err(io::Error::other("negative string length"));
         }
+        if self.wire {
+            let b = self.take(slen as usize)?;
+            let s = std::str::from_utf8(b).map_err(io::Error::other)?;
+            return Ok(intern(s));
+        }
         let b = self.take(slen as usize)?.to_vec();
         let s = java_chars_of_bytes(&b);
         Ok(if external {
@@ -665,6 +714,10 @@ impl ValueInputStream {
                 let index = self.get_index();
                 self.assign(Handle::Val(res.clone()), index);
                 Ok(res)
+            }
+            MODELVALUE if self.wire => {
+                let name = self.read_unique_string(true)?;
+                Ok(Value::model(name.as_str()))
             }
             MODELVALUE => model_value_at(self.read_short()?),
             INTERVALVALUE => {

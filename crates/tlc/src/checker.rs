@@ -4181,6 +4181,18 @@ impl Checker {
     /// Reconstruct the states on the path to trace record `idx` by replaying
     /// fingerprints (like TLCTrace.getTrace).
     fn reconstruct(&self, idx: u64) -> VResult<Vec<(Vec<Value>, String)>> {
+        let fps = self.path_fps(idx);
+        reconstruct_path(
+            &self.m.spec,
+            &self.m.init,
+            &self.m.actions,
+            &self.m.fp,
+            &fps,
+        )
+    }
+
+    /// The fingerprints of the path to trace record `idx` (initial state first).
+    fn path_fps(&self, idx: u64) -> Vec<u64> {
         let mut fps = vec![];
         let mut cur = idx;
         loop {
@@ -4192,89 +4204,18 @@ impl Checker {
             cur = r.parent;
         }
         fps.reverse();
-        reconstruct_path(
-            &self.m.spec,
-            &self.m.init,
-            &self.m.actions,
-            &self.m.fp,
-            &fps,
-        )
+        fps
     }
 
     /// `printTrace(s1, s2)` with an incompletely specified successor `s2`.
     fn print_trace_partial(&self, idx: u64, st: &[Option<Value>], info: &str) -> VResult<()> {
-        let spec = self.m.spec.clone();
-        mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
-        let states = self.reconstruct(idx)?;
-        let n = states.len();
-        let mut last: Option<Shown> = None;
-        for (k, (s, i)) in states.iter().enumerate() {
-            let shown = Shown::plain(Arc::new(s.clone()));
-            print_shown(
-                &spec,
-                k + 1,
-                i,
-                &shown,
-                if k == 0 { None } else { last.as_ref() },
-            );
-            last = Some(shown);
-        }
-        let val = |v: &Option<Value>| {
-            v.as_ref()
-                .map(crate::pretty::ppr)
-                .unwrap_or_else(|| "null".into())
-        };
-        let mut out = String::new();
-        if spec.vars.len() == 1 {
-            out.push_str(&format!("{} = {}\n", spec.vars[0].as_str(), val(&st[0])));
-        } else {
-            for (i, v) in spec.vars.iter().enumerate() {
-                out.push_str(&format!("/\\ {} = {}\n", v.as_str(), val(&st[i])));
-            }
-        }
-        crate::spec_te::record_partial_state(n + 1, st);
-        mp::print_state(
-            ec::TLC_STATE_PRINT2,
-            &[(n + 1).to_string(), info.to_string(), out],
-        );
-        Ok(())
+        print_trace_path_partial(&self.m, &self.path_fps(idx), st, info)
     }
 
     /// `TLCTrace.printTrace(s1, s2)`: the path to trace record `idx` (s1),
     /// optionally followed by the successor `extra` (s2).
     fn print_trace(&self, idx: u64, extra: Option<&[Value]>) -> VResult<()> {
-        let spec = self.m.spec.clone();
-        mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
-        let states = self.reconstruct(idx)?;
-        let s1_initial = states.len() == 1;
-        let mut all: Vec<(Arc<Vec<Value>>, String)> =
-            states.into_iter().map(|(s, i)| (Arc::new(s), i)).collect();
-        if let Some(s) = extra {
-            let prev = all.last().unwrap().0.clone();
-            let info = self.step_label(&prev, s)?;
-            all.push((Arc::new(s.to_vec()), info));
-        }
-        let n = all.len();
-        let mut last: Option<Shown> = None;
-        for k in 0..n {
-            let cur = &all[k].0;
-            let shown = if s1_initial && extra.is_none() {
-                Shown::plain(cur.clone())
-            } else {
-                let succ = if k + 1 < n {
-                    all[k + 1].0.clone()
-                } else {
-                    cur.clone()
-                };
-                let prefix: Vec<Arc<Vec<Value>>> = all[..=k].iter().map(|x| x.0.clone()).collect();
-                eval_alias_trace(&spec, cur, &succ, k + 1, &prefix)
-            };
-            // The final state of a safety trace is printed in full.
-            let prev = if k + 1 == n { None } else { last.as_ref() };
-            print_shown(&spec, k + 1, &all[k].1, &shown, prev);
-            last = Some(shown);
-        }
-        Ok(())
+        print_trace_path(&self.m, &self.path_fps(idx), extra)
     }
 }
 
@@ -4299,28 +4240,7 @@ impl Checker {
     /// `Tool.getState(s, s0)`: the label of the first action that generates
     /// `s` from `prev`.
     fn step_label(&self, prev: &[Value], s: &[Value]) -> VResult<String> {
-        let spec = self.m.spec.clone();
-        for (ai, a) in self.m.actions.iter().enumerate() {
-            let mut hit = false;
-            let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
-                if let Some(x) = complete(st) {
-                    if x.len() == s.len()
-                        && x.iter()
-                            .zip(s.iter())
-                            .all(|(a, b)| a.equals(b).unwrap_or(false))
-                    {
-                        // Tool.getState(s1, s): all successors are generated.
-                        hit = true;
-                    }
-                }
-                Ok(true)
-            };
-            recon_next_states(&spec, &self.m.actions, ai, prev, &mut sink)?;
-            if hit {
-                return Ok(a.location(&spec));
-            }
-        }
-        Ok("<Action>".to_string())
+        step_label_of(&self.m, prev, s)
     }
 
     /// `Worker.doPostCondition`: check the postconditions with the
@@ -4347,6 +4267,115 @@ impl Checker {
         let steps = ce_steps(&spec, &self.m.actions, &all);
         let _ = check_post_conditions_ce(&spec, crate::ce::build(&steps, None, console));
     }
+}
+
+/// `TLCTrace.printTrace(s1, s2)` with an incompletely specified successor
+/// `s2`; `fps` is the path to s1 (initial state first).
+pub(crate) fn print_trace_path_partial(
+    m: &Model,
+    fps: &[u64],
+    st: &[Option<Value>],
+    info: &str,
+) -> VResult<()> {
+    let spec = m.spec.clone();
+    mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
+    let states = reconstruct_path(&m.spec, &m.init, &m.actions, &m.fp, fps)?;
+    let n = states.len();
+    let mut last: Option<Shown> = None;
+    for (k, (s, i)) in states.iter().enumerate() {
+        let shown = Shown::plain(Arc::new(s.clone()));
+        print_shown(
+            &spec,
+            k + 1,
+            i,
+            &shown,
+            if k == 0 { None } else { last.as_ref() },
+        );
+        last = Some(shown);
+    }
+    let val = |v: &Option<Value>| {
+        v.as_ref()
+            .map(crate::pretty::ppr)
+            .unwrap_or_else(|| "null".into())
+    };
+    let mut out = String::new();
+    if spec.vars.len() == 1 {
+        out.push_str(&format!("{} = {}\n", spec.vars[0].as_str(), val(&st[0])));
+    } else {
+        for (i, v) in spec.vars.iter().enumerate() {
+            out.push_str(&format!("/\\ {} = {}\n", v.as_str(), val(&st[i])));
+        }
+    }
+    crate::spec_te::record_partial_state(n + 1, st);
+    mp::print_state(
+        ec::TLC_STATE_PRINT2,
+        &[(n + 1).to_string(), info.to_string(), out],
+    );
+    Ok(())
+}
+
+/// `TLCTrace.printTrace(s1, s2)`: the path `fps` to s1 (initial state
+/// first), optionally followed by the successor `extra` (s2).
+pub(crate) fn print_trace_path(m: &Model, fps: &[u64], extra: Option<&[Value]>) -> VResult<()> {
+    let spec = m.spec.clone();
+    mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
+    let states = reconstruct_path(&m.spec, &m.init, &m.actions, &m.fp, fps)?;
+    let s1_initial = states.len() == 1;
+    let mut all: Vec<(Arc<Vec<Value>>, String)> =
+        states.into_iter().map(|(s, i)| (Arc::new(s), i)).collect();
+    if let Some(s) = extra {
+        let prev = all.last().unwrap().0.clone();
+        let info = step_label_of(m, &prev, s)?;
+        all.push((Arc::new(s.to_vec()), info));
+    }
+    let n = all.len();
+    let mut last: Option<Shown> = None;
+    for k in 0..n {
+        let cur = &all[k].0;
+        let shown = if s1_initial && extra.is_none() {
+            Shown::plain(cur.clone())
+        } else {
+            let succ = if k + 1 < n {
+                all[k + 1].0.clone()
+            } else {
+                cur.clone()
+            };
+            let prefix: Vec<Arc<Vec<Value>>> = all[..=k].iter().map(|x| x.0.clone()).collect();
+            eval_alias_trace(&spec, cur, &succ, k + 1, &prefix)
+        };
+        // The final state of a safety trace is printed in full.
+        let prev = if k + 1 == n { None } else { last.as_ref() };
+        print_shown(&spec, k + 1, &all[k].1, &shown, prev);
+        last = Some(shown);
+    }
+    Ok(())
+}
+
+/// `Tool.getState(s, s0)`: the label of the first action that generates `s`
+/// from `prev`.
+pub(crate) fn step_label_of(m: &Model, prev: &[Value], s: &[Value]) -> VResult<String> {
+    let spec = m.spec.clone();
+    for (ai, a) in m.actions.iter().enumerate() {
+        let mut hit = false;
+        let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+            if let Some(x) = complete(st) {
+                if x.len() == s.len()
+                    && x.iter()
+                        .zip(s.iter())
+                        .all(|(a, b)| a.equals(b).unwrap_or(false))
+                {
+                    // Tool.getState(s1, s): all successors are generated.
+                    hit = true;
+                }
+            }
+            Ok(true)
+        };
+        recon_next_states(&spec, &m.actions, ai, prev, &mut sink)?;
+        if hit {
+            return Ok(a.location(&spec));
+        }
+    }
+    Ok("<Action>".to_string())
 }
 
 /// Java `Math.round(double)`.

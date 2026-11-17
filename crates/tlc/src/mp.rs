@@ -325,6 +325,85 @@ fn local_utc_offset_secs(_epoch_secs: i64) -> i64 {
     0
 }
 
+/// The local time zone's abbreviation (e.g. `PST`) at `epoch_secs`.
+#[cfg(unix)]
+fn local_zone_name(epoch_secs: i64) -> String {
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: std::os::raw::c_long,
+        tm_zone: *const std::os::raw::c_char,
+    }
+    extern "C" {
+        fn tzset();
+        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
+    }
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    let t: i64 = epoch_secs;
+    // SAFETY: see local_utc_offset_secs; tm_zone points to static storage.
+    unsafe {
+        tzset();
+        if localtime_r(&t, &mut tm).is_null() || tm.tm_zone.is_null() {
+            return "GMT".into();
+        }
+        std::ffi::CStr::from_ptr(tm.tm_zone)
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+#[cfg(not(unix))]
+fn local_zone_name(_epoch_secs: i64) -> String {
+    "GMT".into()
+}
+
+/// `new java.util.Date().toString()`: `EEE MMM dd HH:mm:ss zzz yyyy`.
+pub fn java_date() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let local = secs + local_utc_offset_secs(secs);
+    let days = local.div_euclid(86_400);
+    let rem = local.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    const DOW: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MON: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{} {} {:02} {:02}:{:02}:{:02} {} {}",
+        DOW[days.rem_euclid(7) as usize],
+        MON[(m - 1) as usize],
+        d,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60,
+        local_zone_name(secs),
+        y
+    )
+}
+
 /// `MP.format(long)`: `new DecimalFormat("###,###.###").format(l)`.
 pub fn format(l: i64) -> String {
     let digits = l.unsigned_abs().to_string();

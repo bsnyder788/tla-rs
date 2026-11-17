@@ -9,6 +9,7 @@ pub mod config;
 pub mod coverage;
 pub mod debug;
 pub mod dfid;
+pub mod distributed;
 pub mod driver;
 pub mod dump;
 pub mod ec;

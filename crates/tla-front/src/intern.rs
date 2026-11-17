@@ -81,6 +81,24 @@ fn table() -> &'static RwLock<Table> {
     })
 }
 
+/// `UniqueString.setSource(InternRMI)`: where the tokens of new strings come
+/// from. Distributed TLC's workers obtain them from the server so that every
+/// process orders (and fingerprints) strings and model values identically.
+pub type InternSource = Box<dyn Fn(&str) -> u32 + Send + Sync>;
+
+static SOURCE: RwLock<Option<InternSource>> = RwLock::new(None);
+
+/// Install (or remove) the source of the tokens of strings interned from now
+/// on (`UniqueString.setSource`). Must be called before anything is interned.
+pub fn set_source(src: Option<InternSource>) {
+    *SOURCE.write().unwrap() = src;
+}
+
+/// Number of interned strings.
+pub fn count() -> usize {
+    table().read().unwrap().map.len()
+}
+
 pub fn intern(s: &str) -> IStr {
     if let Some(d) = table().read().unwrap().map.get(s) {
         return IStr(d);
@@ -89,12 +107,19 @@ pub fn intern(s: &str) -> IStr {
     if let Some(d) = t.map.get(s) {
         return IStr(d);
     }
+    let tok = match SOURCE.read().unwrap().as_ref() {
+        Some(src) => {
+            let tok = src(s);
+            t.next = t.next.max(tok + 1);
+            tok
+        }
+        None => {
+            t.next += 1;
+            t.next - 1
+        }
+    };
     let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
-    let d: &'static IStrData = Box::leak(Box::new(IStrData {
-        tok: t.next,
-        s: leaked,
-    }));
-    t.next += 1;
+    let d: &'static IStrData = Box::leak(Box::new(IStrData { tok, s: leaked }));
     t.map.insert(leaked, d);
     IStr(d)
 }
