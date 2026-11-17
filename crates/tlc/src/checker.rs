@@ -299,6 +299,21 @@ fn split_actions_op(
                 return;
             }
         }
+        // An operator overridden by the user (an `OpValue`): `new
+        // Action(this, next, con, (OpDefNode) opNode)`.
+        IrKind::Builtin(b, _) if b.user_level().is_some() => {
+            let u = crate::overrides::user_op(spec, *b);
+            out.push(Action {
+                name: Some(u.name().to_string()),
+                params: vec![],
+                ir: ir.clone(),
+                env: env.clone(),
+                loc: None,
+                op: u.fallback,
+                dbg_ctx: dctx.clone(),
+            });
+            return;
+        }
         IrKind::Let(defs, body) => {
             // The action's env outlives a single state: LET slots must not cache.
             let e2 = crate::eval::push_let_nocache(env, defs);

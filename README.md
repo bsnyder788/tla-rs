@@ -4,9 +4,9 @@ A Rust port of the [TLA+ tools](https://github.com/tlaplus/tlaplus) (SANY parser
 the TLC model checker and the PlusCal translator), aiming for behaviour identical to the Java implementation:
 same accepted language, state counts, messages, counterexamples and exit codes.
 
-**Status: work in progress.** 1064 tests pass, 2 fail and 143
+**Status: work in progress.** 1080 tests pass, none fail and 141
 are ignored (each with a reason); model checking with one or more workers, liveness
-(incl. periodic checks), simulation, DFID, coverage, SpecTE generation, the Json
+(incl. periodic checks), simulation, DFID, coverage, SpecTE generation, user operator overrides (as a library API), the Json
 module, `TLCExt!CounterExample`, `-dumpTrace`/`-loadTrace`, `-dump` and the PlusCal
 translator are ported, as are checkpoints and recovery, the debugger (`-debugger`, Debug Adapter Protocol),
 distributed TLC (server, workers and fingerprint-set servers, with a TCP protocol of its own instead of Java's RMI)
@@ -56,6 +56,54 @@ The subcommands mirror Java's `tlc2.tool.distributed.TLCServer`, `TLCWorker`,
 environment variables of the same name (set them with `env 'name=value' ...`).
 The processes talk a protocol of their own and cannot be mixed with Java's.
 See "Distributed TLC" in [docs/PORTING.md](docs/PORTING.md).
+
+### Operator overrides (TLC as a library)
+
+Java TLC lets users replace TLA+ definitions by Java methods on the classpath
+(`@TLAPlusOperator`, `@Evaluation`, `@TLAPlusCallable`, classes named like a
+module). The Rust port offers the same mechanism to programs that embed the
+`tlc` crate: register Rust functions for a run and TLC matches, validates and
+reports them like Java (`Loading ... operator override ...`, `Failed to match
+...`), with the same precedence, levels and error wrapping:
+
+```rust
+use std::sync::Arc;
+use tlc::overrides::{Evaluation, OverrideSet, TlaPlusOperator, UserOverrides};
+use tlc::value::{Value, TRUE};
+
+let ovr = UserOverrides::new().set(
+    OverrideSet::new("my.Overrides")
+        // @TLAPlusOperator: Sum(a, b) of module MySpec, on evaluated arguments.
+        .operator(TlaPlusOperator::new("Sum", "MySpec", 2, |args| {
+            match (&args[0], &args[1]) {
+                (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a + b)),
+                _ => Err(tlc::overrides::runtime_error("Sum: integers expected")),
+            }
+        }))
+        // @Evaluation: the action Step binds x' (lazy arguments, the states,
+        // s1.bind); Ok(None) falls back to Step's TLA+ definition.
+        .evaluation(
+            Evaluation::new("Step", "MySpec", |ctx| {
+                let x = ctx.s0_value("x").unwrap();
+                if let Value::Int(i) = x {
+                    ctx.bind("x", Value::Int((i + 1) % 10))?;
+                    return Ok(Some(TRUE));
+                }
+                Ok(None)
+            })
+            .min_level(2),
+        ),
+);
+let mut opts = tlc::driver::parse_args(&["-workers".into(), "4".into(), "MySpec.tla".into()]).unwrap();
+opts.user_overrides = Some(Arc::new(ovr));
+let exit_code = tlc::driver::run(&opts);
+```
+
+Registration is per run (in `Options`), the functions are `Send + Sync` and run
+on TLC's worker threads, and a run without user overrides is unaffected. The
+`tlc` binary itself registers none (there is no classpath scanning or plugin
+loading). See "User overrides" in [docs/PORTING.md](docs/PORTING.md) for the
+mapping to Java's annotations and the exact semantics.
 
 ## Tests
 

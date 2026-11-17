@@ -14,11 +14,11 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 129 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 127 |
 | Unit tests ported by hand | 30 | 304 | 304 | 13 |
 | Ported in `crates/tla-front/tests` (data-driven) | 29 | 75 | see below | see below |
 | Not yet ported | 125 | 796 | 0 | - |
-| **All** | 890 | 1883 | 1012 | 142 |
+| **All** | 890 | 1883 | 1012 | 140 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -42,7 +42,6 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 2 | port: unknown identifier `Values` |
 | 2 | port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported |
 | 2 | ignored in Java: https://github.com/tlaplus/tlaplus/pull/588#issuecomment-821745313 |
-| 2 | port: anonymous class |
 | 2 | port: hand-ported in tests/distributed.rs |
 | 2 | port: local of type ILiveCheck |
 | 1 | ignored in Java: excluded in customBuild.xml (takes too long); its TLC_STATS/TLC_SEARCH_DEPTH assertions are " |
@@ -51,6 +50,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 1 | ignored in Java: never run by the Java build (not **/*Test*.java); with more than one worker (availableProcess |
 | 1 | port: overrides getStateWriter() in DotConstrainedTest |
 | 1 | port: overrides beforeSetUp() in ElevatedSanyWarning |
+| 1 | ignored in Java: TESpec Bug - Monolith |
 
 ## ModelCheckerTestCase descendants (generated)
 
@@ -463,8 +463,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.UnicodeRecordFingerprintTest` | `ported_tool.rs` | 1 | ignored: ignored in Java: FP64 only uses the low byte of each char |
 | `tlc2.tool.UnicodeStringFingerprintTest` | `ported_tool.rs` | 1 | ignored: ignored in Java: FP64 only uses the low byte of each char |
 | `tlc2.tool.UserModuleOverrideAnnotationTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.UserModuleOverrideFromJarTest` | `ported_tool.rs` | 1 | ignored: port: anonymous class |
-| `tlc2.tool.UserModuleOverrideTest` | `ported_tool.rs` | 1 | ignored: port: anonymous class |
+| `tlc2.tool.UserModuleOverrideFromJarTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.UserModuleOverrideTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.ValueSemanticsAssumeTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.ViewMapTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.ViewMapTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |

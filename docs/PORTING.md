@@ -42,6 +42,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/checkpoint.rs` | `ModelChecker.checkpoint`/`recover`, `CheckpointSettings`, `FileUtil.makeMetaDir`, the `beginChkpt`/`commitChkpt`/`recover` of `DiskStateQueue`, `Worker`/`ConcurrentTLCTrace`, `DiskFPSet`, `InternTable`, `AbstractDiskGraph` |
 | `crates/tlc/src/debug/` | `tlc2/debug/*` (TLCDebugger, AttachingDebugger, the stack frames, DebugTLCVariable, TLCSourceBreakpoint, TLCDebuggerExpression) and the hooks of `tlc2/tool/impl/DebugTool.java`; `dap.rs`: the Debug Adapter Protocol server (lsp4j's `DSPLauncher`) |
 | `crates/tlc/src/distributed/` | `tlc2/tool/distributed/**`: `server.rs` (`TLCServer`, `DistributedFPSetTLCServer`, `TLCServerThread`, the server's `TLCTrace`/`StateQueue`), `worker.rs` (`TLCWorker`, `TLCWorkerRMI`, `TLCWorkerSmartProxy`, `NextStateResult`, `TLCTimerTask`, `TLCWorkerAndFPSet`), `app.rs` (`TLCApp`/`DistApp`), `fp.rs` (`fp/*`: `FPSetRMI`, `IFPSetManager`, `FPSetManager`, `DynamicFPSetManager`, `NonDistributedFPSetManager`, the callables, `DistributedFPSet`), `selector.rs` (`selector/*`), `wire.rs` (the TCP protocol replacing RMI) |
+| `crates/tlc/src/overrides.rs` | `tlc2/overrides/*` (`ITLCOverrides`, `@TLAPlusOperator`, `@Evaluation`, `@TLAPlusCallable`), `SpecProcessor.processModuleOverrides`, `TLAClass`, `MethodValue`/`EvaluatingValue`/`PriorityEvaluatingValue`/`CallableValue` for user classes |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
@@ -70,7 +71,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 
 ## Status / roadmap
 
-Last updated 2026-11-16.
+Last updated 2026-11-17.
 
 - [x] Lexer/parser: port of SANY's grammar incl. Unicode, proofs, subexpression
       selectors; 668/672 test-model files parse (the 4 rejects are rejected by SANY too)
@@ -157,17 +158,22 @@ Last updated 2026-11-16.
       specs Java exports (also with `-t`, `-r`, `-u`), see "SANY XML exporter"
       below
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
+- [x] User operator overrides (Java: override classes on the classpath,
+      `tlc2.overrides`): a Rust API for programs embedding the `tlc` crate, with
+      Java's matching rules, messages, precedence, levels and error wrapping,
+      see "User overrides" below
 
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1064 pass, 2 fail, 143 ignored**, every single-worker test running under
+**1080 pass, 0 fail, 141 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 10 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 46 tests: distributed TLC, see "Distributed TLC";
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/workers.rs`, 7 tests of
-our own for multiple workers; `checkpoint.rs`, 25 tests: hand ports of
+our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
+user-override API; `checkpoint.rs`, 25 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
 `DiskStateQueueCheckpointTest`, `FileUtilTest` and our checkpoint/recovery
 round trips and Java-interoperability tests; `counterexample.rs`, 18 tests comparing
@@ -179,11 +185,9 @@ tests: all pass (`semantic.rs`: 129 pass, 6 ignored; `xml_exporter.rs`: 37 tests
 the hand-ported `tla2sany.xml` tests and a comparison with Java's output for the
 specs of `tests/xml/manifest.txt`).
 
-Remaining failures:
-
-| Area | Tests | Notes |
-|---|---|---|
-| Java override classes | `evaluating_value_test`, `user_module_override_annotation_test` | need user-supplied Java classes (`@Evaluation` in the test class, `test-model/tlc2/overrides/*.class`); not portable as such |
+Remaining failures: none. (`evaluating_value_test` and
+`user_module_override_annotation_test`, which need Java override classes, pass
+with the Rust ports of those classes, see "User overrides".)
 
 Error call stacks after a failed next-state step follow Java's exception
 types: in the `CallStackTool` re-run, a failure inside a method of a value that
@@ -201,6 +205,144 @@ passed before only because the coverage asserts were no-ops): `github648_test`,
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are
 ignored via `JAVA_BUILD_EXCLUDED` in `scripts/port_java_tests.py`.
+
+## User overrides
+
+Java TLC replaces TLA+ definitions by Java methods found on the classpath
+(`SpecProcessor.processModuleOverrides`). The port does not run Java classes;
+a program embedding the `tlc` crate registers Rust functions instead, per run,
+in `driver::Options::user_overrides` (`crates/tlc/src/overrides.rs`; usage in
+README.md). Nothing is registered by the `tlc` binary: a run without user
+overrides compiles exactly as before (the hot paths only gained match arms for
+the new `Bi` variants; single-worker benchmark times are unchanged, see below).
+
+| Java | Rust (`tlc::overrides`) |
+|---|---|
+| the index classes: `tlc2.overrides.TLCOverrides` on the classpath, or `-Dtlc2.overrides.TLCOverrides=a:b:...` (each an `ITLCOverrides`, after TLC's own `TLCBuiltInOverrides`) | `UserOverrides` (its `OverrideSet`s in order) |
+| a class returned by `ITLCOverrides.get()` | `OverrideSet::new(<class name>)`, `.resource(<class file URL>)`; methods in `getDeclaredMethods()` order |
+| `@TLAPlusOperator(identifier, module, minLevel, warn)` static method on `Value`s | `TlaPlusOperator::new(identifier, module, arity, Fn(&[Value]) -> Result<Value, EvalError>)` `.min_level()`, `.warn()`, `.signature()` |
+| `@Evaluation(definition, module, minLevel, warn, silent, priority)` method `(Tool, ExprOrOpArgNode[], Context, TLCState s0, TLCState s1, int control, CostModel)` | `Evaluation::new(definition, module, Fn(&mut EvalContext) -> Result<Option<Value>, EvalError>)` `.min_level()`, `.warn()`, `.silent()`, `.priority()`, `.signature()` |
+| `@TLAPlusCallable(definition, module, minLevel, warn)` returning a `Callable` | `TlaPlusCallable::new(definition, module, Fn(&[Value]) -> Result<Callable, EvalError>)` |
+| a class named like a module (`TLAClass.loadClass(name)`: `<Module>.class` next to the spec, on the library path or the classpath) | `ModuleOverride::new(module).method(name, arity, signature, f)`, `.resource(url)` |
+| `tool.eval(args[i], c, s0, s1, control, cm)` | `EvalContext::eval_arg(i)` |
+| `tool.evalPure(opDef, args, ...)`; returning `null` | `EvalContext::eval_definition()`; returning `Ok(None)` |
+| `s0.lookup(x)`, `s1.lookup(x)`, `s1.bind(x, v)` (`s0.bind` of the partial initial state) | `s0_value("x")`, `s1_value("x")`, `bind("x", v)` |
+| `control` (`EvalControl`) | `control()` (`eval_control::INIT`, `PRIMED`, `ENABLED`, ...) |
+| a Java exception (`RuntimeException`), an `EvalException` | `overrides::runtime_error(msg)` / `EvalError::new`, `overrides::eval_exception(msg)`; errors of TLC's value operations keep their kind; panics are caught like exceptions |
+
+Matching and messages (`processModuleOverrides`, with Java's parameters and
+message classes, printed after "Starting..."):
+
+* Module classes first, in SANY's module order: each method is matched by
+  name and arity against the definitions the root module sees that the module
+  defines (`opname2arity`); `TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE_LOADED`
+  (message) or `_MISMATCH` (warning), with the class file's URL and `<Java
+  Method: sig>`.
+* Then the sets in order. `@Evaluation`/`@TLAPlusCallable`: unknown module
+  `_MODULE_MISMATCH`, unknown definition (`ModuleNode.getOpDef`: the module's
+  definitions and those it EXTENDS) `_IDENTIFIER_MISMATCH` (messages, if
+  `warn`), with `Module!definition`, the resource URL and `<Java Method: sig>`;
+  `_LOADED` unless `silent` (callables: always). `@TLAPlusOperator`: unknown
+  module / definition are warnings with `identifier, module, sig`; an arity
+  different from the definition's is `_MISMATCH` (warning, `name, class name,
+  <Java Method: sig>`) and the override is not loaded; `_LOADED` (message) if
+  `warn`.
+* A later override of the same definition replaces an earlier one, except
+  that `@Evaluation`s are combined into a `PriorityEvaluatingValue`: tried by
+  increasing priority (Java's stable order: the newest first for the first
+  pair, then in registration order) until one returns a value, then the TLA+
+  definition. A user `@Evaluation` of a definition that has one of TLC's
+  built-in `@Evaluation`s (`TLCGet`, `Trace`, `TLCDefer`, `TLCCache`,
+  `PickSuccessor`, `AssertError`, `TLCEval`, `CounterExample`, `_TLCState`,
+  `TLCEvalDefinition`) is combined with it (priority 100). Different
+  `minLevel`s in one chain fail like Java (`Assert.fail(EC.GENERAL)`).
+  Errors are wrapped with the signature of the method that created the chain.
+* User overrides take precedence over TLC's built-in overrides (Java loads
+  `TLCBuiltInOverrides` first) and apply wherever the definition is used,
+  including through INSTANCE (Java sets them on the definition's body and
+  looks through `SubstInNode`s).
+
+Semantics:
+
+* `@TLAPlusOperator` and module methods are `MethodValue`s: arguments are
+  evaluated first; errors that are `EvalException`s pass through, all others
+  become `TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE` (signature, message). They can
+  be passed as operator arguments.
+* `@Evaluation`: the arguments are unevaluated (`eval_arg`); every error,
+  including those of `eval_arg` and of the TLA+ fallback, is wrapped in
+  `TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE` (`EvaluatingValue.eval`).
+* State binding: where TLC computes states (`getInitStatesAppl` /
+  `getNextStatesAppl`: the override is a conjunct/disjunct of the initial
+  predicate or of an action, also in the "all variables assigned" mode), the
+  override receives the state under construction (`s1`, or the partial
+  initial state as `s0`, control `INIT`) and `bind` sets a variable in it.
+  Like Java, the binding is not undone when TLC backtracks: it stays for the
+  rest of the action (and, for the initial predicate, is still there for the
+  next initial state); a later `x' = e` compares. The value must be a
+  boolean (`TLC_EXPECTED_EXPRESSION_IN_COMPUTING` text with the location).
+  Under ENABLED, `s1` is a `TLCStateFun` and `bind` fails with Java's
+  "TLCStateFun.bind: This is a TLC bug.". Elsewhere (invariants, a value
+  position such as `x' = IF A THEN ...`) binding fails (Java would mutate
+  whatever state it was given).
+* Levels: an override application has level max(arguments, `minLevel`)
+  (`getLevelBound`): with `minLevel` 0, definitions using it are constant
+  and evaluated once (Java: `processConstantDefns`), so overrides that read
+  or bind states should declare `min_level(1)` or `min_level(2)` (as Java's
+  `PickSuccessor` does).
+* An action that is an override application is named after the definition
+  (`new Action(this, next, con, (OpDefNode) opNode)`: coverage prints
+  `<A line .. (l c l c)>`); coverage counts the application like TLC's own
+  Java-implemented operators.
+* `@TLAPlusCallable`: arguments evaluated, the function's callable attached
+  to `s1`, value TRUE. Only the simulator runs the callable of the successor
+  it selects, and only if `s1` was a complete state (an action constraint or
+  implied action evaluated on the successor; TLC's work state does not carry
+  callables over to the successor's copy), as for `TLCExt!TLCDefer`; other
+  modes drop it. (`TLAPlusExecutor`, the Java API for which callables exist,
+  is not ported.)
+* Thread safety: functions are `Send + Sync` and run on the worker threads
+  (`-workers N`), concurrently. The debugger treats overrides like TLC's own
+  Java-implemented operators.
+
+Tests: `ported_tool.rs` runs `EvaluatingValueTest`,
+`UserModuleOverrideAnnotationTest`, `UserModuleOverrideTest` and
+`UserModuleOverrideFromJarTest` with the Rust ports of the classes on Java's
+test classpath (`tests/common/overrides.rs`: `TLCTestOverrides` =
+`EvaluatingValueTest.action` + `UserModuleOverrideAnnotationImpl`, the
+`UserModuleOverride` and `UserModuleOverrideFromJar` module classes; the
+harness extracts `UserModuleOverrideFromJar.jar`, whose `.tla` Java resolves
+from the classpath). The generator adds `.java_overrides()` to the tests in
+`JAVA_OVERRIDE_TESTS` (Java's build sets these classes for every test; the
+port only for these four). Their console output (messages, statistics,
+coverage) equals Java's run with the real classes (`java
+-Dtlc2.overrides.TLCOverrides=tlc2.overrides.TLCOverrides:tlc2.overrides.TLCTestOverrides
+-cp tla2tools.jar:<classes>`), apart from the order of the methods
+(`getDeclaredMethods()` is unordered and varies between Java runs) and
+differences that every run has (final progress line, run time format).
+`tests/user_overrides.rs` tests the API: messages, `warn`/`silent`,
+precedence over built-ins (`Naturals!+`), module classes, `@Evaluation`
+bindings with 1 and 4 workers, initial-state bindings and fallbacks,
+priorities and the combination with `TLCGet`, `minLevel` and constant
+caching, errors (wrapping, pass-through, panics, binding outside state
+computation), non-boolean values, ENABLED, callables in model checking and
+simulation; the expected behavior was checked against Java with equivalent
+Java override classes.
+
+Not ported / differences: loading overrides at run time (Java's classpath
+discovery; a `dlopen`-based plugin would need a stable C ABI for values and
+for the `@Evaluation` context and is not provided: embed the crate instead);
+a user class named like a standard module replaces TLC's own class for that
+module in Java (its other operators revert to their TLA+ definitions), while
+the port only replaces the definitions the user provides; unnamed `INSTANCE`
+imports are not searched by `ModuleNode.getOpDef`-style lookups;
+configuration names (`INIT`, `NEXT`, `INVARIANT`, ...) that name an
+overridden definition use the override (Java reports the value);
+`PriorityEvaluatingValue`'s fallback evaluates the definition with its
+arguments (Java evaluates the body in the caller's context); an
+`@Evaluation` falling back to its definition inside a parameterized INSTANCE
+fails; final static zero-arity `MethodValue`s (evaluated once at load time in
+Java) are evaluated per use; `TLAPlusExecutor`; distributed TLC (no API to
+pass overrides to `TLCServer`/workers).
 
 ## Debugger
 

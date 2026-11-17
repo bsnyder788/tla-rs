@@ -1919,7 +1919,7 @@ fn eval_exception_test() {
 /// Java: `tlc2.tool.EvaluatingValueTest#testSpec`
 #[test]
 fn evaluating_value_test() {
-    let t = Setup::new("EvaluatingValueTest").run();
+    let t = Setup::new("EvaluatingValueTest").java_overrides().run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -7628,7 +7628,9 @@ fn unicode_string_fingerprint_test() {
 /// Java: `tlc2.tool.UserModuleOverrideAnnotationTest#testSpec`
 #[test]
 fn user_module_override_annotation_test() {
-    let t = Setup::new("UserModuleOverrideAnnotation").run();
+    let t = Setup::new("UserModuleOverrideAnnotation")
+        .java_overrides()
+        .run();
     let _ = t
         .recorder
         .recorded(ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE_MODULE_MISMATCH); // result unused in Java
@@ -7657,14 +7659,13 @@ fn user_module_override_annotation_test() {
 
 /// Java: `tlc2.tool.UserModuleOverrideFromJarTest#testSpec`
 #[test]
-#[ignore = "port: anonymous class"]
 fn user_module_override_from_jar_test() {
-    let t = Setup::new("UserModuleOverrideBase").run();
+    let t = Setup::new("UserModuleOverrideBase").java_overrides().run();
     let mut mismatches = t
         .recorder
         .get_records(ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE_MISMATCH);
     t.check_eq(2, mismatches.len(), "assertEquals(2, mismatches.size());");
-    // TODO port (anonymous class): Collections.sort(mismatches, new Comparator<String[]>() {@Override public int compare(String[]o1, String[]o2) {return o1[0].compareTo(o2[0]);}});
+    mismatches.sort_by(|o1, o2| o1[0].cmp(&o2[0]));
     let mut strs = mismatches[0].clone();
     t.check_eq("Get2", strs[0].as_str(), "assertEquals(\"Get2\", strs[0]);");
     t.check(
@@ -7702,14 +7703,13 @@ fn user_module_override_from_jar_test() {
 
 /// Java: `tlc2.tool.UserModuleOverrideTest#testSpec`
 #[test]
-#[ignore = "port: anonymous class"]
 fn user_module_override_test() {
-    let t = Setup::new("UserModuleOverride").run();
+    let t = Setup::new("UserModuleOverride").java_overrides().run();
     let mut mismatches = t
         .recorder
         .get_records(ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE_MISMATCH);
     t.check_eq(2, mismatches.len(), "assertEquals(2, mismatches.size());");
-    // TODO port (anonymous class): Collections.sort(mismatches, new Comparator<String[]>() {@Override public int compare(String[]o1, String[]o2) {return o1[0].compareTo(o2[0]);}});
+    mismatches.sort_by(|o1, o2| o1[0].cmp(&o2[0]));
     let mut strs = mismatches[0].clone();
     t.check_eq("Get2", strs[0].as_str(), "assertEquals(\"Get2\", strs[0]);");
     t.check(

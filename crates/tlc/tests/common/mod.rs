@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 pub mod dbg;
+pub mod overrides;
 
 use std::fmt::Debug;
 use std::path::PathBuf;
@@ -101,6 +102,11 @@ pub struct Setup {
     pub unzip: Option<(String, String)>,
     /// `runWithDebugger()` overridden to return false.
     pub no_debugger: bool,
+    /// User operator overrides (Java: override classes on the classpath).
+    pub overrides: Option<Arc<tlc::overrides::UserOverrides>>,
+    /// Jars on the classpath whose TLA+ modules TLC resolves (extracted
+    /// into a temporary directory added to the module search path).
+    pub lib_jars: Vec<PathBuf>,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
@@ -304,6 +310,8 @@ impl Setup {
             stop_after: None,
             unzip: None,
             no_debugger: false,
+            overrides: None,
+            lib_jars: vec![],
         }
     }
     /// `doCheckpoint()` overridden (minutes).
@@ -325,6 +333,18 @@ impl Setup {
     /// `runWithDebugger()` overridden to return false.
     pub fn no_debugger(mut self) -> Self {
         self.no_debugger = true;
+        self
+    }
+    /// The override classes of Java's test classpath (`customBuild.xml`):
+    /// see `common/overrides.rs`.
+    pub fn java_overrides(mut self) -> Self {
+        self.overrides = Some(overrides::java_test_classpath());
+        self.lib_jars.push(overrides::from_jar());
+        self
+    }
+    /// Run TLC with these user overrides.
+    pub fn overrides(mut self, o: tlc::overrides::UserOverrides) -> Self {
+        self.overrides = Some(Arc::new(o));
         self
     }
     /// `doDump()` overridden.
@@ -602,7 +622,27 @@ impl Setup {
         }));
         args.push(dir.join(&self.spec).to_string_lossy().to_string());
 
-        let lib_paths = self.lib_paths.clone();
+        let mut lib_paths = self.lib_paths.clone();
+        // Jars on the classpath: their modules are resolved from the
+        // extracted archive (removed after the run).
+        let jar_dirs: Vec<PathBuf> = self
+            .lib_jars
+            .iter()
+            .enumerate()
+            .map(|(k, jar)| {
+                let dest = std::env::temp_dir().join(format!(
+                    "tlc-jar-{}-{}-{}",
+                    std::process::id(),
+                    name,
+                    k
+                ));
+                let _ = std::fs::remove_dir_all(&dest);
+                unzip(jar, &dest);
+                dest
+            })
+            .collect();
+        lib_paths.extend(jar_dirs.iter().cloned());
+        let user_overrides = self.overrides.clone();
         // System.setProperty("tlc2.TLC.stopAfter", ...) (cleared after the run).
         tlc::checkpoint::set_stop_after(self.stop_after);
         let (tx, rx) = mpsc::channel();
@@ -615,13 +655,14 @@ impl Setup {
                 mp::set_thread_recorder(rec2.clone());
                 mp::begin_capture();
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if lib_paths.is_empty() {
+                    if lib_paths.is_empty() && user_overrides.is_none() {
                         tlc::driver::main_with_args(&args)
                     } else {
                         // getResolver(): look up modules in additional directories.
                         match tlc::driver::parse_args(&args) {
                             Ok(mut o) => {
                                 o.extra_paths.extend(lib_paths.iter().cloned());
+                                o.user_overrides = user_overrides.clone();
                                 tlc::driver::run(&o)
                             }
                             Err(_) => tlc::driver::main_with_args(&args),
@@ -647,6 +688,11 @@ impl Setup {
         }
         if let Some(d) = &pcal_dir {
             if res.is_ok() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+        if res.is_ok() {
+            for d in &jar_dirs {
                 let _ = std::fs::remove_dir_all(d);
             }
         }

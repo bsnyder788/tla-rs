@@ -664,6 +664,8 @@ class P:
                 return ("newarr_sized", typ, size)
             a = self.args()
             if self.ptext() == "{":
+                if typ.startswith("Comparator") and not a:
+                    return self.comparator()
                 raise Untranslatable("anonymous class")
             return ("new", typ, a)
         if t.text == "{":
@@ -678,6 +680,26 @@ class P:
                 return ("call", None, t.text, self.args())
             return ("name", t.text)
         raise Untranslatable("unexpected token %r" % t.text)
+
+    def comparator(self):
+        """An anonymous `Comparator` comparing one component of two arrays
+        (`o1[k].compareTo(o2[k])`): ("cmp_index", k)."""
+        start = self.i
+        depth = 0
+        while True:
+            t = self.next()
+            if t.text == "{":
+                depth += 1
+            elif t.text == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+        body = " ".join(x.text for x in self.t[start:self.i])
+        m = re.search(r"int compare \( (?:final )?[\w<>\[\] ]+? (\w+) , (?:final )?[\w<>\[\] ]+? (\w+) \) "
+                      r"\{ return (\w+) \[ (\d+) \] \. compareTo \( (\w+) \[ (\d+) \] \) ; \} \}$", body)
+        if not m or (m.group(3), m.group(5)) != (m.group(1), m.group(2)) or m.group(4) != m.group(6):
+            raise Untranslatable("anonymous class")
+        return ("cmp_index", int(m.group(4)))
 
     def array_init(self):
         self.expect("{")
@@ -1600,6 +1622,14 @@ def tr_simple(ctx, toks, em, ind, java):
         raise Untranslatable("expression statement")
     _, obj, name, args = e
     q = rust_str_lit(java)
+    if obj == ("name", "Collections") and name == "sort" and len(args) == 2 and args[1][0] == "cmp_index":
+        # Collections.sort(records, <compare component k>)
+        c, t = tr(ctx, args[0])
+        if t not in (RECS, VSTR) or not re.match(r"^[a-z_][a-z0-9_]*$", c):
+            raise Untranslatable("sort of %s" % t)
+        k = args[1][1]
+        em.emit(ind, "%s.sort_by(|o1, o2| o1[%d].cmp(&o2[%d]));" % (c, k, k))
+        return
     if obj is not None and is_recorder(ctx, obj):
         c, t = tr(ctx, e)
         em.emit(ind, "let _ = %s; // result unused in Java" % c)
@@ -2090,6 +2120,18 @@ HANDLED_BASE_SETUP = {"SuiteTestCase", "SuiteETestCase", "DiffTraceTestCase", "G
 # Tests Java's build never runs and that fail against Java TLC too (not
 # @Ignore'd in the source): excluded in customBuild.xml, or whose file names
 # do not match its JUnit pattern **/*Test*.java.
+# Tests whose Java classes rely on user override classes on the test
+# classpath (`customBuild.xml`: `test-model/`, `UserModuleOverrideFromJar.jar`,
+# `-Dtlc2.overrides.TLCOverrides=...:tlc2.overrides.TLCTestOverrides`); the
+# Rust ports of these classes are registered by `Setup::java_overrides()`
+# (`crates/tlc/tests/common/overrides.rs`).
+JAVA_OVERRIDE_TESTS = {
+    "EvaluatingValueTest",
+    "UserModuleOverrideAnnotationTest",
+    "UserModuleOverrideTest",
+    "UserModuleOverrideFromJarTest",
+}
+
 JAVA_BUILD_EXCLUDED = {
     "StackTestTest": "excluded in customBuild.xml as a known test failure (TLC stops with an Assert failure, exit 14, before TLC_FINISHED)",
     "TestPCandStackTest": "excluded in customBuild.xml as a known test failure (test-model/pcal/TestPCandStack.tla does not exist)",
@@ -2523,6 +2565,8 @@ def render_setup(ctx, s, builder):
         code += ".pcal(&[])" if pc_ in ("[]", "([] as [&str; 0])") else ".pcal(&%s)" % pc_
     for _, b in builder:
         code += b
+    if ctx.cls is not None and ctx.cls.name in JAVA_OVERRIDE_TESTS:
+        code += ".java_overrides()"
     return code
 
 

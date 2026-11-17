@@ -131,6 +131,24 @@ pub enum Bi {
     ReplaceFirstSubSeq,
     /// FiniteSetsExt!FoldSet (`foldSet`: the set's elements in TLC order).
     FoldSet,
+    /// A user override of a definition with a value-level operator
+    /// (`@TLAPlusOperator`, or a method of a class named like the module):
+    /// applied to its evaluated arguments (`MethodValue`). See `overrides.rs`.
+    UserOp(UserRef),
+    /// A user `@Evaluation` override (`EvaluatingValue`): lazy arguments.
+    UserEval(UserRef),
+    /// A user `@TLAPlusCallable` override (`CallableValue`).
+    UserCallable(UserRef),
+}
+
+/// A user override in `Spec::user_ops` (index), with the arity and the
+/// `minLevel` of the overridden definition so that levels and operator
+/// references need no spec lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UserRef {
+    pub idx: u32,
+    pub arity: u16,
+    pub level: u8,
 }
 
 impl Bi {
@@ -138,6 +156,7 @@ impl Bi {
     pub fn arity(self) -> usize {
         use Bi::*;
         match self {
+            UserOp(r) | UserEval(r) | UserCallable(r) => r.arity as usize,
             Boolean | StringSet | Nat | Int | Real | Infinity | JavaTime | Any | EmptyBag
             | Trace | CounterExample => 0,
             Subset | Union | Domain | Neg | Seq | Len | Head | Tail | IsFiniteSet | Cardinality
@@ -168,7 +187,19 @@ impl Bi {
                 | TLCEval
                 | IOSerialize
                 | ReplaceFirstSubSeq
+                | UserEval(_)
+                | UserCallable(_)
         )
+    }
+
+    /// The `minLevel` of a user override (Java's `getLevelBound` takes the
+    /// maximum of the arguments' levels and `minLevel`).
+    #[inline]
+    pub fn user_level(self) -> Option<u8> {
+        match self {
+            Bi::UserOp(r) | Bi::UserEval(r) | Bi::UserCallable(r) => Some(r.level),
+            _ => None,
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -270,6 +301,8 @@ impl Bi {
             FoldSet => "FoldSet",
             AreConnectedIn => "areConnectedIn",
             IsStronglyConnected => "isStronglyConnected",
+            // The definition's name is in `Spec::user_ops`.
+            UserOp(_) | UserEval(_) | UserCallable(_) => "<user override>",
         }
     }
 }
@@ -387,6 +420,20 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         // same set.
         ("Graphs", "AreConnectedIn") => AreConnectedIn,
         ("Graphs", "IsStronglyConnected") => IsStronglyConnected,
+        _ => return None,
+    })
+}
+
+/// The built-in overrides that are `@Evaluation`s in Java
+/// (`TLCBuiltInOverrides`), with their `minLevel` and `priority`: a user
+/// `@Evaluation` of the same definition is combined with them into a
+/// `PriorityEvaluatingValue`.
+pub fn builtin_evaluation(b: Bi) -> Option<(u8, i32)> {
+    use Bi::*;
+    Some(match b {
+        TLCGet | Trace | CounterExample | TLCTraceState => (1, 100),
+        PickSuccessor => (2, 100),
+        TLCDefer | TLCCache | TLCEvalDefinition | AssertError | TLCEval => (0, 100),
         _ => return None,
     })
 }

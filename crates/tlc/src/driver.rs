@@ -70,6 +70,10 @@ pub struct Options {
     pub te: crate::spec_te::TeArgs,
     /// `-coverage n`: coverage report interval in minutes (-1: disabled).
     pub coverage: i64,
+    /// Operator overrides registered by the program running TLC (Java: the
+    /// override classes on the classpath, `tlc2.overrides.TLCOverrides`);
+    /// see [`crate::overrides`].
+    pub user_overrides: Option<Arc<crate::overrides::UserOverrides>>,
 }
 
 /// An operator of a module that TLC adds to the spec for a command-line
@@ -214,6 +218,7 @@ impl Options {
             gzip: false,
             te: crate::spec_te::TeArgs::default(),
             coverage: -1,
+            user_overrides: None,
         }
     }
 }
@@ -711,6 +716,8 @@ pub struct Compiled {
     pub constraints: Vec<IrRef>,
     pub action_constraints: Vec<IrRef>,
     pub extra: ExtraNames,
+    /// The user overrides (messages printed by `process_phase`).
+    pub user: Option<Arc<crate::overrides::Resolution>>,
 }
 
 /// ALIAS, VIEW, SYMMETRY, POSTCONDITION, _POSSIBLE and command-line invariants.
@@ -899,6 +906,10 @@ fn build_overrides(
             }
         }
     }
+    // SpecProcessor.processModuleOverrides: the user's overrides.
+    if let Some(u) = opts.user_overrides.as_ref().filter(|u| !u.is_empty()) {
+        ov.user = Some(Arc::new(crate::overrides::resolve(u, ms)));
+    }
     Ok(ov)
 }
 
@@ -929,6 +940,7 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
         config::parse_file(&cfg_path.to_string_lossy()).map_err(|e| (e.code, e.params.clone()))?;
 
     let ov = build_overrides(opts, &ms, &cfg)?;
+    let user = ov.user.clone();
     // SANY semantic errors in any definition (referenced or not).
     {
         let mut check = Compiler::new(&ms, ov.clone());
@@ -1162,6 +1174,7 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
         constraints,
         action_constraints,
         extra,
+        user,
     })
 }
 
@@ -1310,6 +1323,10 @@ fn debug_constants(
 
 /// Process the configuration (SpecProcessor.processConfig) and build the model.
 pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
+    // SpecProcessor.processModuleOverrides (after "Starting...").
+    if let Some(u) = &c.user {
+        u.print()?;
+    }
     let spec = c.spec;
     let p = specproc::process(&spec, &c.names)?;
     // SpecProcessor.processConstantDefns: `CONSTANT C <- D` evaluates D; a

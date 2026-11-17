@@ -133,6 +133,8 @@ pub struct Overrides {
     /// `ParameterizedSpecObj.processConstantsForModule`: `-dumpTrace` and
     /// `-loadTrace` set the file constants of their modules).
     pub mod_values: HashMap<(String, String), Value>,
+    /// User overrides matched against the spec's modules (`overrides.rs`).
+    pub user: Option<Arc<crate::overrides::Resolution>>,
 }
 
 impl std::fmt::Debug for Spec {
@@ -151,6 +153,8 @@ pub struct Spec {
     pub root_ops: HashMap<String, OpId>,
     pub root_values: HashMap<String, Value>,
     pub assumes: Vec<(IrRef, Option<String>)>,
+    /// User overrides referenced by `Bi::UserOp`/`UserEval`/`UserCallable`.
+    pub user_ops: Vec<crate::overrides::UserOp>,
 }
 
 impl Spec {
@@ -188,6 +192,10 @@ pub struct Compiler<'a> {
     injected: std::collections::HashSet<String>,
     /// Operators with an override that falls back to their definition.
     fallback_overrides: HashMap<OpId, Bi>,
+    /// User overrides referenced so far (`Spec::user_ops`).
+    user_ops: Vec<crate::overrides::UserOp>,
+    /// Value-level user overrides by `Resolved` (one entry each).
+    user_shared: HashMap<*const crate::overrides::Resolved, Bi>,
 }
 
 fn err<T>(msg: impl Into<String>, module: &str, span: Span) -> CResult<T> {
@@ -225,6 +233,8 @@ impl<'a> Compiler<'a> {
             current_op: None,
             overridden_defs: HashMap::new(),
             fallback_overrides: HashMap::new(),
+            user_ops: vec![],
+            user_shared: HashMap::new(),
             injected: {
                 fn ext(ms: &ModuleSet, m: &str, out: &mut std::collections::HashSet<String>) {
                     if !out.insert(m.to_string()) {
@@ -356,6 +366,31 @@ impl<'a> Compiler<'a> {
                             });
                             Entry::InstDef(self.inst_defs.len() - 1)
                         }
+                        _ if self
+                            .ov
+                            .user
+                            .as_ref()
+                            .is_some_and(|u| u.get(module, &d.name).is_some()) =>
+                        {
+                            // A user override (SpecProcessor.processModuleOverrides
+                            // sets it on the definition's body, so it applies
+                            // wherever the definition is used, also through
+                            // INSTANCE): it takes precedence over TLC's own.
+                            let r = self
+                                .ov
+                                .user
+                                .as_ref()
+                                .unwrap()
+                                .get(module, &d.name)
+                                .unwrap()
+                                .clone();
+                            Entry::Bi(self.user_entry(
+                                r,
+                                d.clone(),
+                                id,
+                                inst.as_ref().map(|i| i.total).unwrap_or(0),
+                            ))
+                        }
                         _ => {
                             if let Some(b) =
                                 if is_std || crate::builtins::has_community_overrides(module) {
@@ -443,6 +478,36 @@ impl<'a> Compiler<'a> {
         }
         self.ctxs[id].ns = ns;
         Ok(id)
+    }
+
+    /// The builtin standing for a user override of definition `d` (in
+    /// context `ctx`). The definition is compiled too: an `@Evaluation`
+    /// evaluates it when it returns no value (`evalPure`), and it names
+    /// actions.
+    fn user_entry(
+        &mut self,
+        r: Arc<crate::overrides::Resolved>,
+        d: Rc<ast::OpDef>,
+        ctx: usize,
+        prefix: usize,
+    ) -> Bi {
+        if !r.is_evaluation() {
+            if let Some(b) = self.user_shared.get(&Arc::as_ptr(&r)) {
+                return *b;
+            }
+            // The definition (for the name and location of an action).
+            let op = self.new_op(d, ctx, prefix);
+            let u = crate::overrides::UserOp::new(r.clone(), Some(op));
+            let b = u.bi(self.user_ops.len());
+            self.user_ops.push(u);
+            self.user_shared.insert(Arc::as_ptr(&r), b);
+            return b;
+        }
+        let op = self.new_op(d, ctx, prefix);
+        let u = crate::overrides::UserOp::new(r, Some(op));
+        let b = u.bi(self.user_ops.len());
+        self.user_ops.push(u);
+        b
     }
 
     fn new_op(&mut self, d: Rc<ast::OpDef>, ctx: usize, prefix: usize) -> OpId {
@@ -667,6 +732,7 @@ impl<'a> Compiler<'a> {
             root_ops,
             root_values,
             assumes,
+            user_ops: self.user_ops,
         };
         mark_primed_all(&mut spec);
         Ok(spec)
@@ -1864,6 +1930,11 @@ fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
         Call(id, args) => {
             ops.get(*id).copied().unwrap_or(true) || args.iter().any(|a| uses_state(a, ops))
         }
+        // A user override: the arguments' levels and its minLevel
+        // (SymbolNodeValueLookupProvider.getLevelBound).
+        Builtin(b, args) if b.user_level().is_some() => {
+            b.user_level().unwrap() >= 1 || args.iter().any(|a| uses_state(a, ops))
+        }
         // TLCGet is annotated minLevel = 1 (@Evaluation in TLCGetSet.java): it
         // is never part of a precomputed constant definition.
         Builtin(Bi::TLCGet, _) => true,
@@ -2001,6 +2072,10 @@ pub fn primed(ir: &IrRef, ops: &[bool]) -> bool {
             for a in args {
                 primed(a, ops);
             }
+            true
+        }
+        Builtin(b, _) if b.user_level().is_some_and(|l| l >= 2) => {
+            visit_children(ir, ops);
             true
         }
         _ => visit_children(ir, ops),

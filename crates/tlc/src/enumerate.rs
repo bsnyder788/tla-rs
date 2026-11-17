@@ -119,17 +119,21 @@ impl<'a, 's> Gen<'a, 's> {
     fn eval_b(&self, ir: &IrRef, env: &Env) -> VResult<bool> {
         match self.eval_v(ir, env)? {
             Value::Bool(b) => Ok(b),
-            v => Err(EvalError::new(match self.mode {
-                Mode::Init => format!(
-                    "In evaluation, the initial-state predicate evaluated to the non-boolean value:\n{}",
-                    ppr(&v)
-                ),
-                Mode::Next => format!(
-                    "In computing next states, TLC expected a boolean expression,\nbut instead found {}.",
-                    ppr(&v)
-                ),
-            })),
+            v => Err(self.not_bool(&v)),
         }
+    }
+
+    fn not_bool(&self, v: &Value) -> EvalError {
+        EvalError::new(match self.mode {
+            Mode::Init => format!(
+                "In evaluation, the initial-state predicate evaluated to the non-boolean value:\n{}",
+                ppr(v)
+            ),
+            Mode::Next => format!(
+                "In computing next states, TLC expected a boolean expression,\nbut instead found {}.",
+                ppr(v)
+            ),
+        })
     }
 
     fn ctx(&self) -> Ctx<'_> {
@@ -261,7 +265,7 @@ impl<'a, 's> Gen<'a, 's> {
                         ContKind::Items(items, env) => {
                             let mut all = true;
                             for it in items.iter() {
-                                if !self.eval_b(it, env)? {
+                                if !self.eval_b_item(it, env)? {
                                     all = false;
                                     break;
                                 }
@@ -271,7 +275,7 @@ impl<'a, 's> Gen<'a, 's> {
                         ContKind::Forall(body, envs) => {
                             let mut all = true;
                             for e in envs.iter() {
-                                if !self.eval_b(body, e)? {
+                                if !self.eval_b_item(body, e)? {
                                     all = false;
                                     break;
                                 }
@@ -825,6 +829,9 @@ impl<'a, 's> Gen<'a, 's> {
             }
             Lit(Value::Bool(true)) => self.resume(cont),
             Lit(Value::Bool(false)) => Ok(()),
+            Builtin(b @ crate::builtins::Bi::UserEval(_), args) => {
+                self.user_eval(ir, *b, args, env, cont)
+            }
             // Tool.getNextStatesAppl/getInitStatesAppl: an operator TLC
             // implements in Java (OpValue) is applied to its evaluated
             // arguments; there is no evaluation of (no frame for) the
@@ -859,6 +866,99 @@ impl<'a, 's> Gen<'a, 's> {
                     Ok(())
                 }
             }
+        }
+    }
+
+    /// A user `@Evaluation` applied as (part of) the initial predicate or
+    /// the next-state relation (`getInitStatesAppl`/`getNextStatesAppl`
+    /// with an `EvaluatingValue`): the override may bind variables of the
+    /// state under construction (`s1.bind`, or `s0.bind` of the partial
+    /// initial state); its value must be a boolean.
+    #[inline(never)]
+    fn user_eval(
+        &mut self,
+        ir: &IrRef,
+        b: crate::builtins::Bi,
+        args: &[IrRef],
+        env: &Env,
+        cont: Option<&Cont>,
+    ) -> VResult<()> {
+        match self.user_eval_value(ir, b, args, env)? {
+            Value::Bool(true) => self.resume(cont),
+            Value::Bool(false) => Ok(()),
+            v => Err(self.user_not_bool(ir, &v)),
+        }
+    }
+
+    /// `Assert.fail(EC.TLC_EXPECTED_EXPRESSION_IN_COMPUTING, {..., pred})`
+    /// of `getInitStatesAppl`/`getNextStatesApplUsrDefOp` for an `OpValue`.
+    fn user_not_bool(&self, ir: &IrRef, v: &Value) -> EvalError {
+        EvalError::new(format!(
+            "In computing {}, TLC expected a boolean expression,\nbut instead found {}.\n{}",
+            if self.mode == Mode::Init {
+                "initial states"
+            } else {
+                "next states"
+            },
+            ppr(v),
+            crate::checker::location(self.spec, ir)
+        ))
+    }
+
+    /// A conjunct evaluated as a boolean once all variables are assigned
+    /// (`getInitStates`/`getNextStatesAllAssigned`): a user `@Evaluation`
+    /// still receives the state (`ps` / `s1`) and may bind its variables.
+    fn eval_b_item(&mut self, ir: &IrRef, env: &Env) -> VResult<bool> {
+        if let IrKind::Builtin(b @ crate::builtins::Bi::UserEval(_), args) = &ir.kind {
+            return match self.user_eval_value(ir, *b, args, env)? {
+                Value::Bool(x) => Ok(x),
+                v => Err(self.user_not_bool(ir, &v)),
+            };
+        }
+        self.eval_b(ir, env)
+    }
+
+    fn user_eval_value(
+        &mut self,
+        ir: &IrRef,
+        b: crate::builtins::Bi,
+        args: &[IrRef],
+        env: &Env,
+    ) -> VResult<Value> {
+        use crate::overrides::{eval_control, GenTarget};
+        let init = self.mode == Mode::Init;
+        let empty: [Value; 0] = [];
+        let s0: &[Value] = if init { &empty } else { self.s0 };
+        let ctx = Ctx {
+            spec: self.spec,
+            s0: if init {
+                StateView::None
+            } else {
+                StateView::Full(s0)
+            },
+            s1: StateView::None,
+            primed: init,
+        };
+        let control = if self.enabled_mode {
+            eval_control::ENABLED
+        } else if init {
+            eval_control::INIT
+        } else {
+            eval_control::CLEAR
+        };
+        let target = GenTarget {
+            st: &mut self.st,
+            init,
+            enabled: self.enabled_mode,
+        };
+        let run = || crate::overrides::eval_user(&ctx, ir, b, args, env, Some(target), control);
+        if init
+            && crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed)
+                == crate::eval::HOOK_DEBUG
+        {
+            crate::debug::with_init(run)
+        } else {
+            run()
         }
     }
 
@@ -1040,6 +1140,9 @@ impl<'a, 's> Gen<'a, 's> {
             },
             Unchanged(e) if self.mode == Mode::Next && !self.enabled_mode => {
                 self.unchanged_cov(e, env, cont)
+            }
+            Builtin(b @ crate::builtins::Bi::UserEval(_), args) => {
+                self.user_eval(ir, *b, args, env, cont)
             }
             // A standard-module operator (MethodValue) or a constant
             // definition: OpValue.eval / the value, the node is not counted.
@@ -1330,7 +1433,7 @@ impl<'a, 's> Gen<'a, 's> {
                             ContKind::Items(items, env) => {
                                 let mut all = true;
                                 for it in items.iter() {
-                                    if !self.eval_b(it, env)? {
+                                    if !self.eval_b_item(it, env)? {
                                         all = false;
                                         break;
                                     }
@@ -1340,7 +1443,7 @@ impl<'a, 's> Gen<'a, 's> {
                             ContKind::Forall(body, envs) => {
                                 let mut all = true;
                                 for e in envs.iter() {
-                                    if !self.eval_b(body, e)? {
+                                    if !self.eval_b_item(body, e)? {
                                         all = false;
                                         break;
                                     }

@@ -451,6 +451,9 @@ impl Closure {
     fn name0(&self) -> String {
         match &self.kind {
             ClosureKind::Op(id) => self.spec.ops[*id].name.clone(),
+            ClosureKind::Builtin(b) if b.user_level().is_some() => {
+                crate::overrides::user_op(&self.spec, *b).name().to_string()
+            }
             ClosureKind::Builtin(b) => b.name().to_string(),
             ClosureKind::Lambda(..) => "LAMBDA".to_string(),
             ClosureKind::Let(d, j, _) => d[*j].name.clone(),
@@ -2666,13 +2669,17 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
 // (`s1.execCallable()`). States are identified by their value slices, i.e.
 // object identity as in Java.
 
-struct Deferred {
-    spec: Arc<Spec>,
-    ir: IrRef,
-    env: Env,
-    s0: Option<Arc<Vec<Option<Value>>>>,
-    s1: Option<Arc<Vec<Option<Value>>>>,
-    primed: bool,
+enum Deferred {
+    Expr {
+        spec: Arc<Spec>,
+        ir: IrRef,
+        env: Env,
+        s0: Option<Arc<Vec<Option<Value>>>>,
+        s1: Option<Arc<Vec<Option<Value>>>>,
+        primed: bool,
+    },
+    /// The callable of a user `@TLAPlusCallable` (`CallableValue`).
+    Callable(Mutex<Option<crate::overrides::Callable>>),
 }
 
 thread_local! {
@@ -2684,7 +2691,7 @@ fn defer(ctx: &Ctx, ir: &IrRef, env: &Env) {
     if !crate::simulate::is_simulating() {
         return;
     }
-    let d = Arc::new(Deferred {
+    let d = Arc::new(Deferred::Expr {
         spec: ctx.spec.clone(),
         ir: ir.clone(),
         env: env.clone(),
@@ -2706,6 +2713,23 @@ fn defer(ctx: &Ctx, ir: &IrRef, env: &Env) {
     });
 }
 
+/// `s1.setCallable(cl)` of a user `@TLAPlusCallable`: kept (for the
+/// simulator) only if `s1` is a complete state.
+pub(crate) fn defer_callable(ctx: &Ctx, cl: crate::overrides::Callable) {
+    if !crate::simulate::is_simulating() {
+        return;
+    }
+    if let StateView::Full(s) = &ctx.s1 {
+        let key = s.as_ptr() as usize;
+        let d = Arc::new(Deferred::Callable(Mutex::new(Some(cl))));
+        DEFERRED.with(|l| {
+            let mut l = l.borrow_mut();
+            l.retain(|(k, _)| *k != key);
+            l.push((key, d));
+        });
+    }
+}
+
 /// Forget the callables set while generating the previous successors.
 pub fn clear_deferred() {
     DEFERRED.with(|l| l.borrow_mut().clear());
@@ -2721,20 +2745,36 @@ pub fn exec_deferred(s: &[Value]) {
         l.clear();
         d
     });
-    if let Some(d) = d {
-        fn view(s: &Option<Arc<Vec<Option<Value>>>>) -> StateView<'_> {
-            match s.as_deref() {
-                Some(s) => StateView::Partial(s),
-                None => StateView::None,
+    match d.as_deref() {
+        Some(Deferred::Expr {
+            spec,
+            ir,
+            env,
+            s0,
+            s1,
+            primed,
+        }) => {
+            fn view(s: &Option<Arc<Vec<Option<Value>>>>) -> StateView<'_> {
+                match s.as_deref() {
+                    Some(s) => StateView::Partial(s),
+                    None => StateView::None,
+                }
+            }
+            let ctx = Ctx {
+                spec,
+                s0: view(s0),
+                s1: view(s1),
+                primed: *primed,
+            };
+            let _ = eval(&ctx, ir, env);
+        }
+        Some(Deferred::Callable(cl)) => {
+            let cl = cl.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(cl) = cl {
+                let _ = cl();
             }
         }
-        let ctx = Ctx {
-            spec: &d.spec,
-            s0: view(&d.s0),
-            s1: view(&d.s1),
-            primed: d.primed,
-        };
-        let _ = eval(&ctx, &d.ir, &d.env);
+        None => {}
     }
 }
 
@@ -3003,10 +3043,45 @@ pub fn reset_tlceval_cache() {
     *TLCEVAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// An operator's definition applied to (lazy) arguments
+/// (`Tool.evalPure`, for user overrides).
+pub(crate) fn eval_call_pub(ctx: &Ctx, id: OpId, args: &[IrRef], env: &Env) -> VResult<Value> {
+    if ctx.spec.ops[id].nargs != args.len() {
+        return Err(EvalError::new(format!(
+            "The definition of {} cannot be evaluated here (parameterized INSTANCE)",
+            ctx.spec.ops[id].name
+        )));
+    }
+    eval_call(ctx, id, args, env)
+}
+
+/// A builtin applied to (lazy) arguments (a built-in `@Evaluation`
+/// combined with user evaluations).
+pub(crate) fn eval_builtin_pub(
+    ctx: &Ctx,
+    ir: &IrRef,
+    b: Bi,
+    args: &[IrRef],
+    env: &Env,
+) -> VResult<Value> {
+    eval_builtin_ir(ctx, ir, b, args, env)
+}
+
 #[inline(never)]
 fn eval_builtin_ir(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
     // Lazy/short-circuit builtins.
     if b.lazy_args() {
+        if let Bi::UserEval(_) | Bi::UserCallable(_) = b {
+            return crate::overrides::eval_user(
+                ctx,
+                ir,
+                b,
+                args,
+                env,
+                None,
+                crate::overrides::eval_control::CLEAR,
+            );
+        }
         if let Some(r) = eval_lazy_builtin(ctx, b, args, env) {
             return r;
         }

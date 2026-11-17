@@ -25,6 +25,7 @@ pub mod livecheck1;
 pub mod liveness;
 pub mod modules;
 pub mod mp;
+pub mod overrides;
 pub mod parallel;
 pub mod pretty;
 pub mod simulate;

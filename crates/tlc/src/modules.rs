@@ -237,7 +237,7 @@ pub(crate) fn wrap_evaluation(method: &str, e: EvalError) -> EvalError {
 }
 
 /// `MethodValue.eval`: pass `EvalException`s through, wrap everything else.
-fn wrap_override(sig: &str, e: EvalError) -> EvalError {
+pub(crate) fn wrap_override(sig: &str, e: EvalError) -> EvalError {
     if e.eval_exception {
         return e;
     }
@@ -2035,6 +2035,10 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 }
             });
             Value::set_from(out)?
+        }
+        // User overrides (their errors are wrapped there).
+        UserOp(_) | UserEval(_) | UserCallable(_) => {
+            return crate::overrides::eval_user_values(ctx, b, a)
         }
     })
 }

@@ -231,7 +231,11 @@ impl<'a> Leveler<'a> {
                 l
             }
             _ => {
-                let mut l = 0;
+                // A user override: at least its minLevel (getLevelBound).
+                let mut l = match &ir.kind {
+                    Builtin(b, _) => b.user_level().unwrap_or(0),
+                    _ => 0,
+                };
                 let mut kids = vec![];
                 crate::compile::for_children(ir, &mut |c| kids.push(c.clone()));
                 for c in kids {
