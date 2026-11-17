@@ -4,12 +4,13 @@ A Rust port of the [TLA+ tools](https://github.com/tlaplus/tlaplus) (SANY parser
 the TLC model checker and the PlusCal translator), aiming for behaviour identical to the Java implementation:
 same accepted language, state counts, messages, counterexamples and exit codes.
 
-**Status: work in progress.** 1058 tests pass, 3 fail and 143
+**Status: work in progress.** 1063 tests pass, 3 fail and 143
 are ignored (each with a reason); model checking with one or more workers, liveness
 (incl. periodic checks), simulation, DFID, coverage, SpecTE generation, the Json
 module, `TLCExt!CounterExample`, `-dumpTrace`/`-loadTrace`, `-dump` and the PlusCal
-translator are ported, as are checkpoints and recovery, the debugger (`-debugger`, Debug Adapter Protocol)
-and distributed TLC (server, workers and fingerprint-set servers, with a TCP protocol of its own instead of Java's RMI). See [docs/PORTING.md](docs/PORTING.md) for the
+translator are ported, as are checkpoints and recovery, the debugger (`-debugger`, Debug Adapter Protocol),
+distributed TLC (server, workers and fingerprint-set servers, with a TCP protocol of its own instead of Java's RMI)
+and SANY's XML exporter. See [docs/PORTING.md](docs/PORTING.md) for the
 architecture, the Java→Rust mapping, parity rules and roadmap, and
 [docs/TEST_PORTING.md](docs/TEST_PORTING.md) for the state of the ported test suite.
 
@@ -19,7 +20,12 @@ architecture, the Java→Rust mapping, parity rules and roadmap, and
 cargo build --release
 ./target/release/tlc -config Spec.cfg Spec.tla      # same CLI as `java tlc2.TLC`
 ./target/release/pcal Spec.tla                      # same CLI as `java pcal.trans`
+./target/release/tlc XMLExporter Spec.tla           # same CLI as `java tla2sany.xml.XMLExporter`
 ```
+
+`tlc XMLExporter [-o] [-t] [-r] [-u] [-I dir] Spec.tla` exports SANY's semantic
+graph as XML, byte-for-byte as Java's exporter (see "SANY XML exporter" in
+[docs/PORTING.md](docs/PORTING.md)).
 
 Supported TLC options include `-config`, `-deadlock`, `-workers` (a number or
 `auto`), `-fp`, `-seed`, `-simulate`,
@@ -65,6 +71,7 @@ The Java JUnit tests are ported into `crates/tlc/tests/` (models copied from ups
 python3 scripts/run_tests.py --jobs 6 --timeout 300          # every test in its own process; report in target/test-report.txt
 JAVA=java python3 scripts/diff_vs_java.py crates/tlc/tests/test-model --jobs 6   # output diff against tla2tools.jar
 python3 scripts/compare_pcal.py --test-args                    # PlusCal translations vs pcal.trans
+python3 scripts/compare_xml.py --java-cache /tmp/xml-java      # XML export vs tla2sany.xml.XMLExporter
 ```
 
 ## Benchmarks

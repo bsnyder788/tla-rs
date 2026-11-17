@@ -16,8 +16,8 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 |---|---:|---:|---:|---:|
 | ModelCheckerTestCase (generated) | 706 | 708 | 708 | 129 |
 | Unit tests ported by hand | 30 | 304 | 304 | 13 |
-| Ported in `crates/tla-front/tests` (data-driven) | 24 | 43 | see below | see below |
-| Not yet ported | 130 | 828 | 0 | - |
+| Ported in `crates/tla-front/tests` (data-driven) | 29 | 75 | see below | see below |
+| Not yet ported | 125 | 796 | 0 | - |
 | **All** | 890 | 1883 | 1012 | 142 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
@@ -835,11 +835,11 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tla2sany.semantic.TestSubexpressionSelectors` | 3 | `crates/tla-front/tests/semantic.rs` | ignored: inspects resolved semantic nodes through the Java API |
 | `tla2sany.st.LocationTest` | 3 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
 | `tla2sany.utilities.VectorTest` | 4 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
-| `tla2sany.xml.TestDecimalXMLExport` | 1 | - | not yet ported: SANY XML exporter: not ported |
-| `tla2sany.xml.TestXMLExporterErrors` | 7 | - | not yet ported: SANY XML exporter: not ported |
-| `tla2sany.xml.TestXMLExporterHelpText` | 2 | - | not yet ported: SANY XML exporter: not ported |
-| `tla2sany.xml.TestXMLExporterModule` | 20 | - | not yet ported: SANY XML exporter: not ported |
-| `tla2sany.xml.TestXMLExporterStringEscapes` | 2 | - | not yet ported: SANY XML exporter: not ported |
+| `tla2sany.xml.TestDecimalXMLExport` | 1 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (test_decimal_xml_export) |
+| `tla2sany.xml.TestXMLExporterErrors` | 7 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (7 tests) |
+| `tla2sany.xml.TestXMLExporterHelpText` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
+| `tla2sany.xml.TestXMLExporterModule` | 20 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (20 tests; DOM queries and schema validation with tla_front::xml/xsd) |
+| `tla2sany.xml.TestXMLExporterStringEscapes` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
 | `tlc2.REPLTest` | 1 | - | not yet ported: TLC front-end / option parsing: not ported |
 | `tlc2.TLCTest` | 10 | - | not yet ported: TLC front-end / option parsing: not ported |
 | `tlc2.debug.DebugTLCVariableTest` | 4 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |

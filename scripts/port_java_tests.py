@@ -2690,7 +2690,8 @@ PKG_NOTES = OrderedDict([
     ("org.apache.commons", "vendored third-party library test: out of scope"),
     ("pcal", "PlusCal translator unit tests: the translator is ported (crates/pcal, verified "
              "byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not"),
-    ("tla2sany.xml", "SANY XML exporter: not ported"),
+    ("tla2sany.xml", "SANY XML exporter: ported (tla_front::xml, `tlc XMLExporter`), tests hand-ported in "
+                     "crates/tla-front/tests/xml_exporter.rs; output verified byte-for-byte with scripts/compare_xml.py"),
     ("tla2sany", "SANY parser / semantic analysis unit tests: to be ported against tla-front"),
     ("tlc2.debug", "TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, "
                    "GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses)"),
@@ -2751,6 +2752,12 @@ PORTED_ELSEWHERE = OrderedDict([
         "ignored: inspects InstanceNode objects through the Java API")),
     ("tla2sany.semantic.NestedModuleInstanceTest", (_FS + "semantic.rs",
         "ignored: inspects InstanceNode objects through the Java API")),
+    ("tla2sany.xml.TestXMLExporterModule", (_FS + "xml_exporter.rs",
+        "hand-ported (20 tests; DOM queries and schema validation with tla_front::xml/xsd)")),
+    ("tla2sany.xml.TestXMLExporterErrors", (_FS + "xml_exporter.rs", "hand-ported (7 tests)")),
+    ("tla2sany.xml.TestXMLExporterHelpText", (_FS + "xml_exporter.rs", "hand-ported (2 tests)")),
+    ("tla2sany.xml.TestXMLExporterStringEscapes", (_FS + "xml_exporter.rs", "hand-ported (2 tests)")),
+    ("tla2sany.xml.TestDecimalXMLExport", (_FS + "xml_exporter.rs", "hand-ported (test_decimal_xml_export)")),
 ])
 
 

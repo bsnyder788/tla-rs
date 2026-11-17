@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<modules>
+  <RootModule>Empty</RootModule>
+  <context>
+    <entry>
+      <UID>304</UID>
+      <ModuleNode>
+        <location>
+          <column>
+            <begin>1</begin>
+            <end>76</end>
+          </column>
+          <line>
+            <begin>1</begin>
+            <end>2</end>
+          </line>
+          <filename>Empty</filename>
+        </location>
+        <uniquename>Empty</uniquename>
+        <extends/>
+      </ModuleNode>
+    </entry>
+  </context>
+  <ModuleNodeRef>
+    <UID>304</UID>
+  </ModuleNodeRef>
+</modules>

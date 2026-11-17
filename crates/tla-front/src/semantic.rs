@@ -490,6 +490,9 @@ pub fn analyze_file(path: &Path, extra_paths: &[PathBuf]) -> Errors {
                     None,
                     e.msg.clone(),
                 );
+            } else if e.msg.starts_with("Circular dependency among .tla files") {
+                // SpecObj.nonCircularityTest (the loader detects it).
+                errors.add(code::MODULE_DEPENDENCIES_ARE_CIRCULAR, None, e.msg.clone());
             } else if let Some(name) = e.msg.strip_prefix("Cannot find source file for module ") {
                 errors.add(
                     code::MODULE_FILE_CANNOT_BE_FOUND,
@@ -2937,6 +2940,9 @@ pub struct SanyReport {
     /// Exactly what SANY prints after the "Semantic processing of module"
     /// lines: warning and error blocks and the linter's warnings.
     pub output: String,
+    /// The part of `output` SANY logs at its ERROR level (the error blocks;
+    /// what `tla2sany.xml.XMLExporter` shows).
+    pub error_output: String,
     /// Whether semantic analysis failed (TLC then reports
     /// "Parsing or semantic analysis failed.").
     pub failed: bool,
@@ -3030,6 +3036,7 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
         }
     }
     let mut out = String::new();
+    let mut error_output = String::new();
     let mut shown = Errors::new();
     for m in &order {
         let mine: Vec<&ErrorDetails> = msgs
@@ -3055,10 +3062,12 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
             }
             let es = shown.error_details();
             if !es.is_empty() {
-                out.push_str(&format!("Semantic errors:\n\n*** Errors: {}\n\n", es.len()));
+                let mut block = format!("Semantic errors:\n\n*** Errors: {}\n\n", es.len());
                 for e in es {
-                    out.push_str(&format!("{}\n\n\n", e));
+                    block.push_str(&format!("{}\n\n\n", e));
                 }
+                out.push_str(&block);
+                error_output.push_str(&block);
             }
         }
     }
@@ -3123,6 +3132,7 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
     }
     SanyReport {
         output: out,
+        error_output,
         failed,
         errors: shown,
     }

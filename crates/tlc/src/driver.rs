@@ -586,6 +586,13 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
 }
 
 pub fn main_with_args(args: &[String]) -> i32 {
+    // SANY's XML exporter: `tlc XMLExporter ...` (`java tla2sany.xml.XMLExporter`).
+    if matches!(
+        args.first().map(String::as_str),
+        Some("XMLExporter" | "tla2sany.xml.XMLExporter")
+    ) {
+        return tla_front::xml::main_with_args(&args[1..]);
+    }
     // Distributed TLC: `tlc TLCServer ...`, `tlc TLCWorker host`, ...
     if let Some(code) = crate::distributed::dispatch(args) {
         return code;

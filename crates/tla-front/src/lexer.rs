@@ -416,6 +416,9 @@ pub struct Lexer<'a> {
     pos: usize,
     line: u32,
     col: u32,
+    /// When set, the comments (JavaCC special tokens) seen since the last
+    /// token, and the comments preceding each token produced so far.
+    comments: Option<(Vec<String>, Vec<Vec<String>>)>,
 }
 
 fn is_letter(c: u8) -> bool {
@@ -432,6 +435,14 @@ impl<'a> Lexer<'a> {
             pos: 0,
             line: 1,
             col: 1,
+            comments: None,
+        }
+    }
+
+    /// Record a comment special token `src[start..end]`.
+    fn special(&mut self, start: usize, end: usize) {
+        if let Some((cur, _)) = &mut self.comments {
+            cur.push(String::from_utf8_lossy(&self.src[start..end]).into_owned());
         }
     }
 
@@ -538,11 +549,24 @@ impl<'a> Lexer<'a> {
             if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
                 self.bump();
             } else if c == b'\\' && self.peek(1) == b'*' {
+                let start = self.pos;
                 while !self.at_end() && self.peek(0) != b'\n' && self.peek(0) != b'\r' {
                     self.bump();
                 }
+                if self.comments.is_some() && !self.at_end() {
+                    // The special token includes the line terminator.
+                    let n = if self.peek(0) == b'\r' && self.peek(1) == b'\n' {
+                        2
+                    } else {
+                        1
+                    };
+                    self.special(start, self.pos + n);
+                }
             } else if c == b'(' && self.peek(1) == b'*' {
                 let l = self.line;
+                // SANY's IN_COMMENT/EMBEDDED states: every nested `(*` and
+                // every `*)` ends a special token.
+                let mut seg = self.pos;
                 self.bump_n(2);
                 let mut depth = 1;
                 while depth > 0 {
@@ -556,9 +580,17 @@ impl<'a> Lexer<'a> {
                     if self.peek(0) == b'(' && self.peek(1) == b'*' {
                         self.bump_n(2);
                         depth += 1;
+                        if self.comments.is_some() {
+                            self.special(seg, self.pos);
+                            seg = self.pos;
+                        }
                     } else if self.peek(0) == b'*' && self.peek(1) == b')' {
                         self.bump_n(2);
                         depth -= 1;
+                        if self.comments.is_some() {
+                            self.special(seg, self.pos);
+                            seg = self.pos;
+                        }
                     } else {
                         self.bump();
                     }
@@ -601,7 +633,17 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn tokenize_collect(mut self) -> Result<(Vec<Token>, Vec<Vec<String>>), LexError> {
+        let toks = self.tokenize_inner()?;
+        let all = self.comments.take().map(|(_, a)| a).unwrap_or_default();
+        Ok((toks, all))
+    }
+
     pub fn tokenize(mut self) -> Result<Vec<Token>, LexError> {
+        self.tokenize_inner()
+    }
+
+    fn tokenize_inner(&mut self) -> Result<Vec<Token>, LexError> {
         self.skip_to_module_start();
         let mut out = Vec::new();
         // Open MODULE headers minus closed modules; text after the root module's
@@ -630,6 +672,9 @@ impl<'a> Lexer<'a> {
             }
             let is_end = matches!(tok, Tok::End);
             let image = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
+            if let Some((cur, all)) = &mut self.comments {
+                all.push(std::mem::take(cur));
+            }
             out.push(Token {
                 tok,
                 line,
@@ -988,6 +1033,16 @@ fn utf8_len(first: u8) -> usize {
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
     Lexer::new(src).tokenize()
+}
+
+/// [`tokenize`], also returning for each token (except the final `Eof`) the
+/// comments right before it (`SyntaxTreeNode.comments`: the images of the
+/// JavaCC special tokens, a nested comment split at each inner `(*` and
+/// `*)`, a `\*` comment including its line terminator).
+pub fn tokenize_with_comments(src: &str) -> Result<(Vec<Token>, Vec<Vec<String>>), LexError> {
+    let mut lx = Lexer::new(src);
+    lx.comments = Some((vec![], vec![]));
+    lx.tokenize_collect()
 }
 
 #[cfg(test)]

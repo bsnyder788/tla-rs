@@ -13,6 +13,8 @@ pub mod parser;
 pub mod selectors;
 pub mod semantic;
 pub mod varorder;
+pub mod xml;
+pub mod xsd;
 
 pub use varorder::java_variable_order;
 
@@ -51,6 +53,9 @@ pub const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../std/_TLAPlusCounterExample.tla"),
     ),
 ];
+
+/// `tla2sany.drivers.SANY.version`.
+pub const SANY_VERSION: &str = "Version 2.2 created 08 July 2020";
 
 pub fn is_standard_module(name: &str) -> bool {
     STANDARD_MODULES.iter().any(|(n, _)| *n == name)
@@ -189,7 +194,31 @@ pub fn load_with_extra(
     let mut sp = vec![dir];
     sp.extend(extra_paths.iter().cloned());
     sp.extend(library_paths());
-    let mut set = load_with(root, sp, Some(root_file.to_path_buf()), extra)?;
+    let mut set = load_with(root, sp, Some(root_file.to_path_buf()), extra, None)?;
+    set.root_file = Some(root_file.to_path_buf());
+    intern_string_literals(&set);
+    selectors::rewrite(&mut set);
+    Ok(set)
+}
+
+/// Load the already parsed root module `root` (read from `root_file`),
+/// searching modules in exactly `search_path` and then among the bundled
+/// standard modules (SANY's `SimpleFilenameToStream` as `XMLExporter` sets
+/// it up: no spec directory, no `TLA_LIBRARY`).
+/// `root_display` is the root file's name as given (`ParseUnit.getFileName`).
+pub fn load_root_with_search_path(
+    root: Module,
+    root_file: &Path,
+    root_display: &str,
+    search_path: Vec<PathBuf>,
+) -> Result<ModuleSet, FrontError> {
+    let mut set = load_with(
+        root,
+        search_path,
+        Some(root_file.to_path_buf()),
+        &[],
+        Some(root_display.to_string()),
+    )?;
     set.root_file = Some(root_file.to_path_buf());
     intern_string_literals(&set);
     selectors::rewrite(&mut set);
@@ -197,7 +226,7 @@ pub fn load_with_extra(
 }
 
 pub fn load_from(root: Module, search_path: Vec<PathBuf>) -> Result<ModuleSet, FrontError> {
-    let set = load_with(root, search_path, None, &[])?;
+    let set = load_with(root, search_path, None, &[], None)?;
     intern_string_literals(&set);
     Ok(set)
 }
@@ -209,6 +238,17 @@ pub fn load_from(root: Module, search_path: Vec<PathBuf>) -> Result<ModuleSet, F
 /// the `Generator` visits the syntax tree. (Identifiers and numbers are
 /// interned earlier, by the lexer, when the files are parsed.)
 pub fn intern_string_literals(set: &ModuleSet) {
+    for n in &semantic_order(set) {
+        if let Some(m) = set.modules.get(n) {
+            intern_module_strings(m);
+        }
+    }
+}
+
+/// SANY's `SpecObj.semanticAnalysisVector` (`calculateDependencies`): the
+/// file modules in the order their semantic graphs are generated (extendees,
+/// then instancees, then the module itself, starting from the root).
+pub(crate) fn semantic_order(set: &ModuleSet) -> Vec<String> {
     use ast::*;
     // Names of nested modules (not separate files).
     let mut nested: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -308,11 +348,7 @@ pub fn intern_string_literals(set: &ModuleSet) {
     }
     let mut order = vec![];
     calc(set, &set.root, &nested, &mut vec![], &mut order);
-    for n in &order {
-        if let Some(m) = set.modules.get(n) {
-            intern_module_strings(m);
-        }
-    }
+    order
 }
 
 /// Visit `e` and its subexpressions (pre-order, LET definitions included).
@@ -551,6 +587,7 @@ fn load_with(
     search_path: Vec<PathBuf>,
     root_file: Option<PathBuf>,
     extra: &[String],
+    root_display: Option<String>,
 ) -> Result<ModuleSet, FrontError> {
     let mut set = ModuleSet {
         root: root.name.clone(),
@@ -561,6 +598,13 @@ fn load_with(
         parsed: HashMap::new(),
         injected: extra.to_vec(),
     };
+    let root_name = root.name.clone();
+    let root_display = root_display.unwrap_or_else(|| {
+        set.root_file
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| format!("{}.tla", root.name))
+    });
     let root = Rc::new(root);
     register(&mut set, root.clone());
     // SpecObj.loadSpec: repeatedly resolve the first unresolved EXTENDS name
@@ -569,12 +613,18 @@ fn load_with(
     // (findNextUnresolvedInstantiation). Parse order determines the order in
     // which identifiers are interned.
     let mut resolved: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    // ParseUnit relatives (extendees, then instancees) of the file modules,
+    // for SpecObj.nonCircularityTest.
+    let mut pu_ext: HashMap<String, Vec<String>> = HashMap::new();
+    let mut pu_inst: HashMap<String, Vec<String>> = HashMap::new();
     loop {
+        let mut is_ext = true;
         let next = {
             let mut seen = std::collections::HashSet::new();
             next_unresolved(&set, &root.name, extra, &resolved, true, &mut seen)
         }
         .or_else(|| {
+            is_ext = false;
             let mut seen = std::collections::HashSet::new();
             next_unresolved(&set, &root.name, extra, &resolved, false, &mut seen)
         });
@@ -602,9 +652,99 @@ fn load_with(
             );
             register(&mut set, md);
         }
+        let from_pu = file_module_of(&set, &from);
+        if is_ext {
+            pu_ext.entry(from_pu).or_default().push(dep.clone());
+        } else {
+            pu_inst.entry(from_pu).or_default().push(dep.clone());
+        }
+        if let Some(cycle) = circular_path(&dep, &pu_ext, &pu_inst) {
+            let name = |m: &String| {
+                if *m == root_name {
+                    root_display.clone()
+                } else {
+                    format!("{}.tla", m)
+                }
+            };
+            let mut path: Vec<String> = cycle.iter().map(name).collect();
+            path.push(name(&cycle[0]));
+            let msg = format!(
+                "Circular dependency among .tla files; dependency cycle is:\n\n  {}",
+                path.join(" --> ")
+            );
+            return Err(FrontError {
+                file: root_display.clone(),
+                msg: msg.clone(),
+                line: 0,
+                col: 0,
+                sany_report: None,
+                sany_fatal: Some(format!("Unknown location\n\n{}", msg)),
+            });
+        }
         resolved.entry(from).or_default().insert(dep);
     }
     Ok(set)
+}
+
+/// The file module (`ParseUnit`) a module belongs to.
+fn file_module_of(set: &ModuleSet, name: &str) -> String {
+    fn has(m: &Module, name: &str) -> bool {
+        m.units.iter().any(|u| match u {
+            Unit::Module(inner) => inner.name == name || has(inner, name),
+            _ => false,
+        })
+    }
+    for m in set.modules.values() {
+        if m.name != name && has(m, name) && !is_inner_module(set, &m.name) {
+            return m.name.clone();
+        }
+    }
+    name.to_string()
+}
+
+/// `SpecObj.nonCircularityTest`: a path of parse units from `start` back to
+/// itself, if any.
+fn circular_path(
+    start: &str,
+    ext: &HashMap<String, Vec<String>>,
+    inst: &HashMap<String, Vec<String>>,
+) -> Option<Vec<String>> {
+    fn body(
+        start: &str,
+        cand: &str,
+        ext: &HashMap<String, Vec<String>>,
+        inst: &HashMap<String, Vec<String>>,
+        visited: &mut std::collections::HashSet<String>,
+        path: &mut Vec<String>,
+    ) -> bool {
+        if !visited.insert(cand.to_string()) {
+            return false;
+        }
+        let mut refs: Vec<String> = ext.get(cand).cloned().unwrap_or_default();
+        for i in inst.get(cand).into_iter().flatten() {
+            if !refs.contains(i) {
+                refs.push(i.clone());
+            }
+        }
+        for r in refs {
+            if r == start {
+                return true;
+            }
+            path.push(r.clone());
+            if body(start, &r, ext, inst, visited, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut path = vec![start.to_string()];
+    if body(start, start, ext, inst, &mut visited, &mut path) {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 /// Extendees, instancees and inner modules of a module (`ModulePointer`).
@@ -791,7 +931,7 @@ pub fn sany_parse_failure_output(root: &str, e: &FrontError) -> Option<String> {
 }
 
 /// `ParseUnit`: the top-level module of a file must be named like the file.
-fn check_file_name(m: &Module, path: &Path) -> Result<(), FrontError> {
+pub(crate) fn check_file_name(m: &Module, path: &Path) -> Result<(), FrontError> {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())

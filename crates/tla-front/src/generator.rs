@@ -89,6 +89,26 @@ pub(crate) struct ModInfo {
     pub mod_id: ModId,
     /// LOCAL definitions (instantiation skips them, EXTENDS does not see them).
     pub param_free: bool,
+    /// The keys of the module's `Context` (name, is a module name, local)
+    /// in insertion order.
+    pub ctx_keys: Vec<(String, bool, bool)>,
+}
+
+impl ModInfo {
+    /// The names of the module's symbols (not module names) in the order
+    /// in which `Context.getByClass` enumerates them (its `Hashtable`).
+    pub(crate) fn java_order(&self) -> Vec<String> {
+        let hashes: Vec<i32> = self
+            .ctx_keys
+            .iter()
+            .map(|(n, _, _)| java_string_hash(&java_symbol_name(n)))
+            .collect();
+        java_hashtable_order(&hashes)
+            .into_iter()
+            .filter(|&i| !self.ctx_keys[i].1)
+            .map(|i| self.ctx_keys[i].0.clone())
+            .collect()
+    }
 }
 
 #[allow(dead_code)]
@@ -153,6 +173,86 @@ pub(crate) struct Scope {
     pub file: Rc<str>,
     /// Order in which module-level symbols were added (context order).
     pub ctx_order: Vec<String>,
+    /// The keys of SANY's module `Context` hashtable in insertion order
+    /// (name, is a module name): symbols and inner-module names, including
+    /// those merged from extended modules.
+    pub java_keys: Vec<(String, bool)>,
+    pub java_key_set: HashSet<(String, bool)>,
+    /// Names put into this module's own Context (a nested module also sees
+    /// the symbols of the enclosing modules).
+    pub own: HashSet<String>,
+}
+
+impl Scope {
+    /// Record a key put into the module's `Context`.
+    pub(crate) fn java_key(&mut self, n: &str, is_mod: bool) {
+        let k = (n.to_string(), is_mod);
+        if self.java_key_set.insert(k.clone()) {
+            self.java_keys.push(k);
+        }
+    }
+}
+
+/// The SANY (`UniqueString`) name of a symbol given its Rust name:
+/// operator names in canonical spelling, also in compound names `I!J!op`.
+pub(crate) fn java_symbol_name(n: &str) -> String {
+    let c = crate::parser::sany_canonical(n);
+    if c != n || !n.contains('!') {
+        return c.to_string();
+    }
+    match n.rfind('!') {
+        Some(i) if i > 0 && i + 1 < n.len() && !n[..i].ends_with('!') => {
+            format!(
+                "{}!{}",
+                java_symbol_name(&n[..i]),
+                crate::parser::sany_canonical(&n[i + 1..])
+            )
+        }
+        _ => n.to_string(),
+    }
+}
+
+/// `java.lang.String.hashCode`.
+pub(crate) fn java_string_hash(s: &str) -> i32 {
+    let mut h: i32 = 0;
+    for u in s.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u as i32);
+    }
+    h
+}
+
+/// The enumeration order of a `java.util.Hashtable` (default capacity 11,
+/// load factor 0.75) into which the keys with the given hashes were put in
+/// this order (each key once): indices into `hashes`.
+pub(crate) fn java_hashtable_order(hashes: &[i32]) -> Vec<usize> {
+    let mut cap: usize = 11;
+    let mut threshold: usize = 8;
+    let mut tab: Vec<Vec<usize>> = vec![vec![]; cap];
+    let idx = |h: i32, cap: usize| ((h & 0x7FFF_FFFF) as usize) % cap;
+    for (k, h) in hashes.iter().enumerate() {
+        let count = k;
+        if count >= threshold {
+            // Hashtable.rehash
+            let ncap = cap * 2 + 1;
+            let mut ntab: Vec<Vec<usize>> = vec![vec![]; ncap];
+            for i in (0..cap).rev() {
+                // Chains are stored head first; moving each entry to the
+                // head of its new chain reverses their relative order.
+                for &e in &tab[i] {
+                    ntab[idx(hashes[e], ncap)].insert(0, e);
+                }
+            }
+            tab = ntab;
+            cap = ncap;
+            threshold = (ncap as f64 * 0.75) as usize;
+        }
+        tab[idx(*h, cap)].insert(0, k);
+    }
+    let mut out = vec![];
+    for i in (0..cap).rev() {
+        out.extend(tab[i].iter().copied());
+    }
+    out
 }
 
 impl Scope {
@@ -281,27 +381,49 @@ impl<'a> Analyzer<'a> {
 
     // ---------------------------------------------------------- tokens
 
-    pub(crate) fn file_tokens(&mut self, file: &str) -> Rc<Vec<crate::lexer::Token>> {
-        if let Some(t) = self.tokens.get(file) {
+    /// The tokens of the file module of scope `sc` (for a module defined
+    /// after the root module in the root file, the extracted module text,
+    /// as SANY's `MonolithSpecExtractor` parses it).
+    pub(crate) fn scope_tokens(&mut self, sc: &Scope) -> Rc<Vec<crate::lexer::Token>> {
+        self.file_tokens(&sc.file.clone(), &sc.file_mod.clone())
+    }
+
+    pub(crate) fn file_tokens(&mut self, file: &str, module: &str) -> Rc<Vec<crate::lexer::Token>> {
+        let key = format!("{}#{}", file, module);
+        if let Some(t) = self.tokens.get(&key) {
             return t.clone();
         }
-        let src = std::fs::read_to_string(file).ok().or_else(|| {
-            crate::STANDARD_MODULES
-                .iter()
-                .find(|(n, _)| format!("{}.tla", n) == file)
-                .map(|(_, s)| s.to_string())
-        });
+        let src = std::fs::read_to_string(file)
+            .ok()
+            .map(|text| {
+                let stem = std::path::Path::new(file)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if stem != module {
+                    if let Some(m) = crate::extract_monolith_module(&text, module) {
+                        return m;
+                    }
+                }
+                text
+            })
+            .or_else(|| {
+                crate::STANDARD_MODULES
+                    .iter()
+                    .find(|(n, _)| format!("{}.tla", n) == file)
+                    .map(|(_, s)| s.to_string())
+            });
         let toks = Rc::new(
             src.and_then(|s| crate::lexer::tokenize(&s).ok())
                 .unwrap_or_default(),
         );
-        self.tokens.insert(file.to_string(), toks.clone());
+        self.tokens.insert(key, toks.clone());
         toks
     }
 
     /// The tokens within `span` of the module's file.
     pub(crate) fn tokens_in(&mut self, sc: &Scope, span: Span) -> Vec<crate::lexer::Token> {
-        let toks = self.file_tokens(&sc.file.clone());
+        let toks = self.scope_tokens(sc);
         let start = toks.partition_point(|t| (t.line, t.col) < (span.line, span.col));
         let mut out = vec![];
         for t in &toks[start..] {
@@ -311,6 +433,27 @@ impl<'a> Analyzer<'a> {
             out.push(t.clone());
         }
         out
+    }
+
+    /// The first token of `span` (without copying the tokens in between).
+    pub(crate) fn first_token(&mut self, sc: &Scope, span: Span) -> Option<crate::lexer::Token> {
+        let toks = self.scope_tokens(sc);
+        let i = toks.partition_point(|t| (t.line, t.col) < (span.line, span.col));
+        toks.get(i)
+            .filter(|t| (t.end_line, t.end_col) <= (span.end_line, span.end_col))
+            .cloned()
+    }
+
+    /// The last token of `span`.
+    pub(crate) fn last_token(&mut self, sc: &Scope, span: Span) -> Option<crate::lexer::Token> {
+        let toks = self.scope_tokens(sc);
+        let j = toks.partition_point(|t| (t.end_line, t.end_col) <= (span.end_line, span.end_col));
+        if j == 0 {
+            return None;
+        }
+        toks.get(j - 1)
+            .filter(|t| (t.line, t.col) >= (span.line, span.col))
+            .cloned()
     }
 
     pub(crate) fn tok_span(t: &crate::lexer::Token) -> Span {
@@ -334,10 +477,10 @@ impl<'a> Analyzer<'a> {
         sc.loc(span)
     }
 
-    /// Location of the field name `name` of a record constructor (the last
+    /// The span of the field name `name` of a record constructor (the last
     /// such identifier before the field's value).
-    pub(crate) fn field_loc(&mut self, sc: &Scope, rec: Span, val: Span, name: &str) -> String {
-        let toks = self.file_tokens(&sc.file.clone());
+    pub(crate) fn field_span(&mut self, sc: &Scope, rec: Span, val: Span, name: &str) -> Span {
+        let toks = self.scope_tokens(sc);
         let before = |t: &crate::lexer::Token, l: u32, c: u32| (t.line, t.col) < (l, c);
         let mut found = None;
         for t in toks.iter() {
@@ -351,7 +494,7 @@ impl<'a> Analyzer<'a> {
                 found = Some(Self::tok_span(t));
             }
         }
-        sc.loc(found.unwrap_or(val))
+        found.unwrap_or(val)
     }
 
     // ---------------------------------------------------------- modules
@@ -403,6 +546,8 @@ impl<'a> Analyzer<'a> {
         if !sc.syms.contains_key(n) {
             sc.ctx_order.push(n.to_string());
         }
+        sc.java_key(n, false);
+        sc.own.insert(n.to_string());
         self.ctx_add_node(sc, s.node);
         sc.syms.insert(n.to_string(), s);
     }
@@ -459,6 +604,9 @@ impl<'a> Analyzer<'a> {
         let saved_let_rec =
             std::mem::replace(&mut self.st.let_recursive, Rc::new(m.let_recursive.clone()));
         self.in_progress.push(m.name.clone());
+        if outer_is_none {
+            self.g.start_generator();
+        }
         let mod_id = self.g.add_mod(&m.name);
         let (outer_syms, outer_locals) = match outer {
             Some((s, l)) => (s, l),
@@ -474,17 +622,34 @@ impl<'a> Analyzer<'a> {
             file_level: outer_is_none,
             file: m.file.clone(),
             ctx_order: vec![],
+            java_keys: vec![],
+            java_key_set: HashSet::new(),
+            own: HashSet::new(),
         };
+        if outer_is_none {
+            // SymbolTable: a file module's Context starts as a copy of the
+            // built-in context (`Context.duplicate`, newest first).
+            for (n, _) in JAVA_BUILTINS.iter().rev() {
+                sc.java_key(n, false);
+            }
+        }
         let mut info = ModInfo {
             mod_id,
             ..Default::default()
         };
         let mloc = sc.loc(m.span);
+        self.g.mods[mod_id].loc = Rc::from(mloc.as_str());
         // EXTENDS
         for e in &m.extends {
             let Some(ei) = self.info_for(e, &mloc) else {
                 continue;
             };
+            for (n, is_mod, local) in &ei.ctx_keys {
+                if !local {
+                    sc.java_key(n, *is_mod);
+                }
+            }
+            self.g.mods[mod_id].extends.push(ei.mod_id);
             for (n, s) in &ei.exports {
                 self.merge_extend(&mut sc, n, s);
                 info.exports.push((n.clone(), s.clone()));
@@ -573,7 +738,7 @@ impl<'a> Analyzer<'a> {
                 }
                 Unit::Def(d) => {
                     if let Some(sym) = self.definition(&mut sc, d, true) {
-                        if !d.local {
+                        if !sym.local {
                             info.exports.push((d.name.clone(), sym));
                         }
                     }
@@ -708,6 +873,7 @@ impl<'a> Analyzer<'a> {
                     let locals = sc.locals.clone();
                     let ii = self.module(inner, Some((syms, locals)), file_mod);
                     self.g.mods[mod_id].inner.push(ii.mod_id);
+                    sc.java_key(&inner.name, true);
                 }
                 Unit::Separator => {}
             }
@@ -730,6 +896,32 @@ impl<'a> Analyzer<'a> {
             );
         }
         info.param_free = info.decls.is_empty();
+        info.ctx_keys = sc
+            .java_keys
+            .iter()
+            .map(|(n, is_mod)| {
+                let local = !*is_mod && sc.syms.get(n).is_some_and(|s| s.local);
+                (n.clone(), *is_mod, local)
+            })
+            .collect();
+        // ModuleNode.getConstantDecls / getVariableDecls.
+        {
+            let mut consts = vec![];
+            let mut vars = vec![];
+            for n in info.java_order() {
+                if let Some(s) = sc.syms.get(&n) {
+                    match self.g.kind(s.node) {
+                        NK::Decl(DeclKind::Constant) => consts.push(s.node),
+                        NK::Decl(DeclKind::Variable) => vars.push(s.node),
+                        _ => {}
+                    }
+                }
+            }
+            consts.reverse();
+            vars.reverse();
+            self.g.mods[mod_id].java_consts = consts;
+            self.g.mods[mod_id].java_vars = vars;
+        }
         self.in_progress.pop();
         // Level checking (SANY: only if there were no errors so far).
         if outer_is_none {
@@ -764,7 +956,8 @@ impl<'a> Analyzer<'a> {
     /// The span of an ASSUME statement (from its keyword) given its
     /// expression.
     fn assume_span(&mut self, sc: &Scope, e: Span) -> Span {
-        let toks = self.file_tokens(&sc.file.clone());
+        let e = self.paren_span(sc, e);
+        let toks = self.scope_tokens(sc);
         let end = toks.partition_point(|t| (t.line, t.col) < (e.line, e.col));
         for t in toks[..end].iter().rev() {
             if let crate::lexer::Tok::Kw(k) = &t.tok {
@@ -789,6 +982,12 @@ impl<'a> Analyzer<'a> {
             }
             Some(old) => {
                 if old.origin == s.origin {
+                    // Already visible from an enclosing module: still part
+                    // of this (nested) module's own Context.
+                    if !sc.own.contains(n) {
+                        sc.own.insert(n.to_string());
+                        self.ctx_add_node(sc, s.node);
+                    }
                     return;
                 }
                 let kind_of = |s: &Sym| {
@@ -978,6 +1177,8 @@ impl<'a> Analyzer<'a> {
         self.st.unresolved_sum += ds.len() as i32;
         for d in ds {
             let loc = sc.loc(d.span);
+            // buildParameter's OpDeclNode (not kept).
+            self.g.skip_uids(1);
             let params: Vec<Id> = (0..d.arity)
                 .map(|_| self.g.add(NK::FormalParam, "", 0, ""))
                 .collect();
@@ -1127,6 +1328,96 @@ impl<'a> Analyzer<'a> {
         (node, s)
     }
 
+    /// Locations of the parameters of the definition `d` (the syntax nodes
+    /// `processOperator` / `processModuleDefinition` give the
+    /// `FormalParamNode`s: `f(_, _)` and `_+_` include their underscores).
+    pub(crate) fn def_param_locs(
+        &mut self,
+        sc: &Scope,
+        d: &OpDef,
+        params: &[Param],
+    ) -> Vec<String> {
+        use crate::lexer::Tok;
+        let fallback = || vec![sc.loc(d.span); params.len()];
+        if params.is_empty() {
+            return vec![];
+        }
+        // The tokens of the left-hand side (up to `==`).
+        let all = self.scope_tokens(sc);
+        let start = all.partition_point(|t| (t.line, t.col) < (d.span.line, d.span.col));
+        let mut toks: Vec<crate::lexer::Token> = vec![];
+        for t in &all[start..] {
+            if (t.end_line, t.end_col) > (d.span.end_line, d.span.end_col)
+                || matches!(&t.tok, Tok::Sym(x) if x == "==")
+            {
+                break;
+            }
+            toks.push(t.clone());
+        }
+        if matches!(toks.first().map(|t| &t.tok), Some(Tok::Kw("LOCAL"))) {
+            toks.remove(0);
+        }
+        if toks.is_empty() {
+            return fallback();
+        }
+        let span_of = |a: &crate::lexer::Token, b: &crate::lexer::Token| Span {
+            line: a.line,
+            col: a.col,
+            end_line: b.end_line,
+            end_col: b.end_col,
+        };
+        let is_open = |t: &crate::lexer::Token| matches!(&t.tok, Tok::Sym(s) if s == "(");
+        if toks.len() > 1 && is_open(&toks[1]) && matches!(&toks[0].tok, Tok::Ident(_)) {
+            // Name(p1, ..., pn)
+            let mut out = vec![];
+            let mut depth = 0;
+            let mut start: Option<usize> = None;
+            for i in 1..toks.len() {
+                let t = &toks[i];
+                let sym = match &t.tok {
+                    Tok::Sym(s) => s.as_str(),
+                    _ => "",
+                };
+                if sym == "(" {
+                    depth += 1;
+                    if depth == 1 {
+                        continue;
+                    }
+                }
+                if depth == 1 && (sym == "," || sym == ")") {
+                    if let Some(st) = start.take() {
+                        out.push(sc.loc(span_of(&toks[st], &toks[i - 1])));
+                    }
+                    if sym == ")" {
+                        break;
+                    }
+                    continue;
+                }
+                if sym == ")" {
+                    depth -= 1;
+                }
+                if start.is_none() {
+                    start = Some(i);
+                }
+            }
+            if out.len() == params.len() {
+                return out;
+            }
+            return fallback();
+        }
+        let tl = |t: &crate::lexer::Token| sc.loc(Self::tok_span(t));
+        if params.len() == 2 && toks.len() >= 3 {
+            return vec![tl(&toks[0]), tl(&toks[2])];
+        }
+        if params.len() == 1 && toks.len() >= 2 {
+            if toks[0].image == params[0].name() {
+                return vec![tl(&toks[0])];
+            }
+            return vec![tl(&toks[1])];
+        }
+        fallback()
+    }
+
     /// Check a definition and add it to the scope (module level when
     /// `top`, else as a local, e.g. in LET). Returns the symbol. LET-level
     /// module definitions append their instance node to `insts`.
@@ -1152,8 +1443,9 @@ impl<'a> Analyzer<'a> {
                     _ => None,
                 };
                 let mut pnodes = vec![];
-                for p in params {
-                    let (pn, ps) = self.new_param(sc, p.name(), p.arity(), &loc);
+                let plocs = self.def_param_locs(sc, d, params);
+                for (p, ploc) in params.iter().zip(&plocs) {
+                    let (pn, ps) = self.new_param(sc, p.name(), p.arity(), ploc);
                     pnodes.push(pn);
                     self.add_symbol(sc, p.name(), ps);
                 }
@@ -1209,7 +1501,8 @@ impl<'a> Analyzer<'a> {
                         let od = self.g.opdef_mut(n).unwrap();
                         od.body = Some(body_node);
                         od.labels = labels.map(Rc::new);
-                        od.local = d.local;
+                        // endOpDefNode keeps the declaration's localness
+                        // (false): a LOCAL recursive operator is not local.
                     }
                     self.g.nodes[n].loc = Rc::from(loc.as_str());
                     self.g.nodes[n].arity = params.len() as i32;
@@ -1234,12 +1527,15 @@ impl<'a> Analyzer<'a> {
                     // Replaces the RECURSIVE declaration's symbol.
                     let mut s = sym.clone();
                     s.origin = rec.unwrap().origin;
+                    s.local = false;
                     if let Some(slot) = sc.locals.iter_mut().rev().find(|(k, _)| *k == d.name) {
                         slot.1 = s.clone();
                     } else {
                         sc.syms.insert(d.name.clone(), s.clone());
                     }
-                    self.ctx_add_node(sc, node);
+                    if top {
+                        self.ctx_add_node(sc, node);
+                    }
                     if let Some(lo) = let_out.as_deref_mut() {
                         lo.0.push(node);
                     }
@@ -1263,8 +1559,9 @@ impl<'a> Analyzer<'a> {
             DefKind::Inst { params, inst } => {
                 let base = sc.locals.len();
                 let mut pnodes = vec![];
-                for p in params {
-                    let (pn, ps) = self.new_param(sc, p.name(), p.arity(), &loc);
+                let plocs = self.def_param_locs(sc, d, params);
+                for (p, ploc) in params.iter().zip(&plocs) {
+                    let (pn, ps) = self.new_param(sc, p.name(), p.arity(), ploc);
                     pnodes.push(pn);
                     self.add_symbol(sc, p.name(), ps);
                 }
@@ -1468,7 +1765,10 @@ impl<'a> Analyzer<'a> {
             if let Some(od) = self.g.opdef_mut(n) {
                 od.labels = labels.map(Rc::new);
             }
-            self.ctx_add_node(sc, n);
+            // LET definitions are not in the module's Context.
+            if top {
+                self.ctx_add_node(sc, n);
+            }
             if let Some(lo) = let_out.as_deref_mut() {
                 lo.0.push(n);
             }
@@ -1514,7 +1814,28 @@ impl<'a> Analyzer<'a> {
         for b in bs {
             let mut v = vec![];
             for n in b.names() {
-                let id = self.bind(sc, &n, span);
+                let id = match &b.set {
+                    // The identifier declared right before its `\in S`.
+                    Some(set) => {
+                        let toks = self.scope_tokens(sc);
+                        let at = (set.span.line, set.span.col);
+                        let lo = toks.partition_point(|t| (t.line, t.col) < (span.line, span.col));
+                        let hi = toks.partition_point(|t| (t.line, t.col) < at);
+                        let found = toks[lo..hi.max(lo)]
+                            .iter()
+                            .rev()
+                            .find(|t| t.image == n)
+                            .map(Self::tok_span);
+                        match found {
+                            Some(sp) => {
+                                let l = sc.loc(sp);
+                                self.bind_at(sc, &n, l)
+                            }
+                            None => self.bind(sc, &n, span),
+                        }
+                    }
+                    None => self.bind(sc, &n, span),
+                };
                 v.push(id);
                 flat.push(id);
             }
@@ -1524,9 +1845,31 @@ impl<'a> Analyzer<'a> {
         (ranges, bvars, tuples, flat)
     }
 
+    /// `span` extended to a `LOCAL` keyword right before it (SANY's syntax
+    /// node of a LOCAL definition or instance starts there).
+    pub(crate) fn with_local_kw(&mut self, sc: &Scope, span: Span) -> Span {
+        let toks = self.scope_tokens(sc);
+        let i = toks.partition_point(|t| (t.line, t.col) < (span.line, span.col));
+        if i > 0 && matches!(toks[i - 1].tok, crate::lexer::Tok::Kw("LOCAL")) {
+            let t = &toks[i - 1];
+            return Span {
+                line: t.line,
+                col: t.col,
+                end_line: span.end_line,
+                end_col: span.end_col,
+            };
+        }
+        span
+    }
+
     /// Bind a bound identifier (`FormalParamNode`).
     pub(crate) fn bind(&mut self, sc: &mut Scope, n: &str, span: Span) -> Id {
         let loc = self.ident_loc(sc, span, n);
+        self.bind_at(sc, n, loc)
+    }
+
+    /// [`Self::bind`] with the given location.
+    pub(crate) fn bind_at(&mut self, sc: &mut Scope, n: &str, loc: String) -> Id {
         let node = self.g.add(NK::FormalParam, n, 0, &loc);
         let s = Sym::new(
             Kind::Bound,
@@ -1551,16 +1894,56 @@ impl<'a> Analyzer<'a> {
         named: Option<(&str, &[Id], bool, Span)>,
         top: bool,
     ) -> Option<(Id, Vec<(String, Sym)>)> {
-        let iloc = sc.loc(i.span);
+        let ispan = if i.local && named.is_none() {
+            self.with_local_kw(sc, i.span)
+        } else {
+            i.span
+        };
+        let iloc = sc.loc(ispan);
         let def_span = named.map(|n| n.3).unwrap_or(i.span);
         let ti = self.info_for(&i.module, &iloc)?;
         let tm = ti.mod_id;
+        // processSubst: the declarations of the instancee in the order of
+        // its Context hashtable; the template SubstInNode, then the implicit
+        // substitutions `c <- c` for those whose name resolves here.
+        let jdecls: Vec<(String, Sym)> = ti
+            .java_order()
+            .into_iter()
+            .filter_map(|n| {
+                ti.decls
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k == n)
+                    .map(|(k, s)| (k.clone(), s.clone()))
+            })
+            .collect();
+        self.g.skip_uids(1);
+        let mut implicit: HashMap<String, Id> = HashMap::new();
+        // The implicit substitutions have the location of the INSTANCE
+        // statement or of the module definition.
+        let sloc = if named.is_some() {
+            sc.loc(def_span)
+        } else {
+            iloc.clone()
+        };
+        for (n, d) in &jdecls {
+            if let Some(s) = sc.lookup(n).cloned() {
+                let node = if d.arity > 0 {
+                    self.g
+                        .add(NK::OpArg { op: s.node }, "", s.arity as i32, &sloc)
+                } else {
+                    self.appl_sym(s.node, vec![], &sloc)
+                };
+                implicit.insert(n.clone(), node);
+            }
+        }
         // Implicit substitutions: declarations with a symbol of the same name.
         let mut substs: Vec<(String, Id, Option<Id>)> = ti
             .decls
             .iter()
             .map(|(n, s)| (n.clone(), s.node, None))
             .collect();
+        let mut explicit_order: Vec<String> = vec![];
         let mut seen: HashSet<&str> = HashSet::new();
         for (n, e) in &i.subst {
             if !seen.insert(n.as_str()) {
@@ -1597,6 +1980,7 @@ impl<'a> Analyzer<'a> {
                     if let Some(slot) = substs.iter_mut().find(|(k, _, _)| k == n) {
                         slot.2 = Some(v);
                     }
+                    explicit_order.push(n.clone());
                 }
             }
         }
@@ -1628,21 +2012,32 @@ impl<'a> Analyzer<'a> {
                             format!("An operator must be substituted for symbol '{}', and it must have arity {}.", n, d.arity),
                         );
                     }
-                    let node = if d.arity > 0 {
-                        self.g
-                            .add(NK::OpArg { op: s.node }, "", s.arity as i32, &iloc)
-                    } else {
-                        self.appl_sym(s.node, vec![], &iloc)
-                    };
-                    *v = Some(node);
+                    *v = implicit.get(n.as_str()).copied();
                 }
             }
             let _ = dnode;
         }
+        // SubstInNode.substs: the implicit substitutions in declaration
+        // order (explicit ones replacing them), then the other explicit ones.
+        let mut order: Vec<String> = jdecls
+            .iter()
+            .filter(|(n, _)| implicit.contains_key(n))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for n in explicit_order {
+            if !order.contains(&n) {
+                order.push(n);
+            }
+        }
         let substs: Rc<Vec<(Id, Id)>> = Rc::new(
-            substs
+            order
                 .iter()
-                .filter_map(|(_, d, v)| v.map(|v| (*d, v)))
+                .filter_map(|n| {
+                    substs
+                        .iter()
+                        .find(|(k, _, _)| k == n)
+                        .and_then(|(_, d, v)| v.map(|v| (*d, v)))
+                })
                 .collect(),
         );
         let def_loc = sc.loc(def_span);
@@ -1650,9 +2045,24 @@ impl<'a> Analyzer<'a> {
         let mut out: Vec<(String, Sym)> = vec![];
         let param_free = ti.param_free;
         let decl_names: HashSet<&String> = ti.decls.iter().map(|(n, _)| n).collect();
+        // generateInstance / processModuleDefinition: the OpDefNodes of the
+        // instancee's Context in hashtable order, then its
+        // ThmOrAssumpDefNodes.
+        let mut ops: Vec<(String, Sym)> = vec![];
+        let mut thms: Vec<(String, Sym)> = vec![];
+        for n in ti.java_order() {
+            if let Some((_, s)) = ti.exports.iter().rev().find(|(k, _)| *k == n) {
+                match self.g.kind(s.node) {
+                    NK::OpDef(_) => ops.push((n, s.clone())),
+                    NK::ThmDef(_) => thms.push((n, s.clone())),
+                    _ => {}
+                }
+            }
+        }
+        let ordered: Vec<(String, Sym)> = ops.into_iter().chain(thms).collect();
         match named {
             Some((name, params, _, _)) => {
-                for (n, s) in &ti.exports {
+                for (n, s) in &ordered {
                     if decl_names.contains(n) || s.local {
                         continue;
                     }
@@ -1663,15 +2073,14 @@ impl<'a> Analyzer<'a> {
                             ps.extend(od.params.iter().copied());
                             let body = if !substs.is_empty() {
                                 od.body.map(|b| {
-                                    self.g.add(
+                                    self.add_subst_in(
+                                        sc.mod_id,
                                         NK::SubstIn {
                                             substs: substs.clone(),
                                             body: b,
                                             module: tm,
                                             ap: false,
                                         },
-                                        "",
-                                        0,
                                         &def_loc,
                                     )
                                 })
@@ -1730,15 +2139,14 @@ impl<'a> Analyzer<'a> {
                             ps.extend(td.params.iter().copied());
                             let body = if !substs.is_empty() {
                                 td.body.map(|b| {
-                                    self.g.add(
+                                    self.add_subst_in(
+                                        sc.mod_id,
                                         NK::SubstIn {
                                             substs: substs.clone(),
                                             body: b,
                                             module: tm,
                                             ap: true,
                                         },
-                                        "",
-                                        0,
                                         &def_loc,
                                     )
                                 })
@@ -1784,6 +2192,9 @@ impl<'a> Analyzer<'a> {
                     0,
                     &def_loc,
                 );
+                if local {
+                    self.g.x.inst_local.insert(inode);
+                }
                 if top {
                     for (_, s) in &out {
                         self.ctx_add_node(sc, s.node);
@@ -1792,7 +2203,7 @@ impl<'a> Analyzer<'a> {
                 Some((inode, out))
             }
             None => {
-                for (n, s) in &ti.exports {
+                for (n, s) in &ordered {
                     if decl_names.contains(n) || s.local {
                         continue;
                     }
@@ -1801,15 +2212,14 @@ impl<'a> Analyzer<'a> {
                             let orig_pf = od.module.map(|m| self.mod_param_free(m)).unwrap_or(true);
                             let node = if !param_free && !orig_pf {
                                 let body = od.body.map(|b| {
-                                    self.g.add(
+                                    self.add_subst_in(
+                                        sc.mod_id,
                                         NK::SubstIn {
                                             substs: substs.clone(),
                                             body: b,
                                             module: tm,
                                             ap: false,
                                         },
-                                        "",
-                                        0,
                                         &iloc,
                                     )
                                 });
@@ -1849,15 +2259,14 @@ impl<'a> Analyzer<'a> {
                             let orig_pf = td.module.map(|m| self.mod_param_free(m)).unwrap_or(true);
                             let node = if !param_free && !orig_pf {
                                 let body = td.body.map(|b| {
-                                    self.g.add(
+                                    self.add_subst_in(
+                                        sc.mod_id,
                                         NK::SubstIn {
                                             substs: substs.clone(),
                                             body: b,
                                             module: tm,
                                             ap: true,
                                         },
-                                        "",
-                                        0,
                                         &iloc,
                                     )
                                 });
@@ -1894,12 +2303,22 @@ impl<'a> Analyzer<'a> {
                     0,
                     &iloc,
                 );
+                if local {
+                    self.g.x.inst_local.insert(inode);
+                }
                 if top {
                     self.g.mods[sc.mod_id].top_level.push(inode);
                 }
                 Some((inode, out))
             }
         }
+    }
+
+    /// Add a `SubstInNode` / `APSubstInNode` made in module `from`.
+    pub(crate) fn add_subst_in(&mut self, from: ModId, kind: NK, loc: &str) -> Id {
+        let id = self.g.add(kind, "", 0, loc);
+        self.g.x.subst_from.insert(id, from);
+        id
     }
 
     fn mod_param_free(&self, m: ModId) -> bool {
@@ -2010,6 +2429,8 @@ impl<'a> Analyzer<'a> {
         } else {
             None
         };
+        // generateAssumeProve creates the AssumeProveNode first.
+        let ap_uid = self.g.take_uid();
         self.st.ap_depth += 1;
         let depth = self.st.ap_depth;
         let n = ap.assumptions.len();
@@ -2070,8 +2491,23 @@ impl<'a> Analyzer<'a> {
             sc.locals.truncate(base);
         }
         self.st.ap_depth -= 1;
-        let loc = sc.loc(ap.span);
-        self.g.add(
+        // The node starts at ASSUME (a labeled ASSUME/PROVE's span starts at
+        // its label).
+        let mut apspan = ap.span;
+        {
+            let toks = self.scope_tokens(sc);
+            let i = toks.partition_point(|t| (t.line, t.col) < (ap.span.line, ap.span.col));
+            if let Some(t) = toks[i..].iter().find(|t| {
+                matches!(
+                    t.tok,
+                    crate::lexer::Tok::Kw("ASSUME") | crate::lexer::Tok::Kw("[]ASSUME")
+                )
+            }) {
+                apspan = Self::tok_span(t).join(ap.span);
+            }
+        }
+        let loc = sc.loc(apspan);
+        self.g.add_with_uid(
             NK::AssumeProve(Box::new(APData {
                 assumes,
                 prove,
@@ -2084,11 +2520,48 @@ impl<'a> Analyzer<'a> {
             "",
             0,
             &loc,
+            ap_uid,
         )
     }
 
+    /// If `e` is an infix expression (SANY's `N_InfixExpr`), its operator
+    /// node and operands.
+    fn infix_parts<'e>(&mut self, sc: &Scope, e: &'e Expr) -> Option<(Id, &'e Expr, &'e Expr)> {
+        let (op, l, r): (Option<Id>, &Expr, &Expr) = match &e.kind {
+            ExprKind::Op { name, args } if args.len() == 2 => {
+                (sc.lookup(name).map(|s| s.node), &args[0], &args[1])
+            }
+            ExprKind::And(v) if v.len() == 2 => (Some(self.g.builtin("\\land")), &v[0], &v[1]),
+            ExprKind::Or(v) if v.len() == 2 => (Some(self.g.builtin("\\lor")), &v[0], &v[1]),
+            ExprKind::Implies(a, b) => (Some(self.g.builtin("=>")), a, b),
+            ExprKind::Equiv(a, b) => (Some(self.g.builtin("\\equiv")), a, b),
+            ExprKind::LeadsTo(a, b) => (Some(self.g.builtin("~>")), a, b),
+            ExprKind::Cdot(a, b) => (Some(self.g.builtin("\\cdot")), a, b),
+            ExprKind::WhilePlus(a, b) => (Some(self.g.builtin("-+->")), a, b),
+            _ => return None,
+        };
+        let ls = self.paren_span(sc, l.span);
+        if (ls.line, ls.col) != (e.span.line, e.span.col) {
+            return None;
+        }
+        Some((op?, l, r))
+    }
+
     /// From the step's keyword (after the step name and one space) to `end`.
-    fn step_kw_span(s: &ProofStep, end: Span) -> Span {
+    fn step_kw_span(&mut self, sc: &Scope, s: &ProofStep, end: Span) -> Span {
+        // The step's body starts at the token after the step number.
+        let toks = self.scope_tokens(sc);
+        let i = toks.partition_point(|t| (t.line, t.col) < (s.span.line, s.span.col));
+        if let Some(t) = toks.get(i + 1) {
+            if (t.line, t.col) <= (end.end_line, end.end_col) {
+                return Span {
+                    line: t.line,
+                    col: t.col,
+                    end_line: end.end_line,
+                    end_col: end.end_col,
+                };
+            }
+        }
         let col = s.span.col + s.name.chars().count() as u32 + 1;
         Span {
             line: s.span.line,
@@ -2100,7 +2573,7 @@ impl<'a> Analyzer<'a> {
 
     /// The step-number token of a step.
     fn step_token(&mut self, sc: &Scope, s: &ProofStep) -> Option<crate::lexer::Token> {
-        let toks = self.file_tokens(&sc.file.clone());
+        let toks = self.scope_tokens(sc);
         let i = toks.partition_point(|t| (t.line, t.col) < (s.span.line, s.span.col));
         toks.get(i).cloned()
     }
@@ -2110,7 +2583,13 @@ impl<'a> Analyzer<'a> {
         let ploc = sc.loc(p.span);
         let steps = match &p.kind {
             ProofKind::Obvious | ProofKind::Omitted => {
-                return self.g.add(NK::LeafProof { facts: vec![] }, "", 0, &ploc);
+                let n = self.g.add(NK::LeafProof { facts: vec![] }, "", 0, &ploc);
+                let info = UohInfo {
+                    omitted: matches!(p.kind, ProofKind::Omitted),
+                    ..Default::default()
+                };
+                self.g.x.uoh.insert(n, info);
+                return n;
             }
             ProofKind::By(u) => {
                 let n = self.use_or_hide(sc, u);
@@ -2118,14 +2597,21 @@ impl<'a> Analyzer<'a> {
                     NK::UseOrHide { facts } => facts.clone(),
                     _ => vec![],
                 };
-                return self.g.add(NK::LeafProof { facts }, "", 0, &ploc);
+                let mut info = self.g.x.uoh.get(&n).cloned().unwrap_or_default();
+                info.hide = false;
+                let lp = self.g.add(NK::LeafProof { facts }, "", 0, &ploc);
+                self.g.x.uoh.insert(lp, info);
+                return lp;
             }
             ProofKind::Steps { steps, .. } => steps,
         };
         let base = sc.locals.len();
         let mut out = vec![];
         let mut insts = vec![];
+        // `prevIsInfix` / `prevRHS` of generateProof (`@`-steps).
+        let mut prev_rhs: Option<Id> = None;
         for s in steps {
+            let this_prev = prev_rhs.take();
             // Step number.
             let tok = self.step_token(sc, s);
             let mut step_num: Option<String> = None;
@@ -2188,12 +2674,18 @@ impl<'a> Analyzer<'a> {
                         }
                         insts.extend(lo.1);
                     }
-                    let n = self.g.add(NK::DefStep { defs: ds }, "", 0, &step_loc);
+                    let dl = {
+                        let sp = self.step_kw_span(sc, s, s.span);
+                        sc.loc(sp)
+                    };
+                    let n = self.g.add(NK::DefStep { defs: ds }, "", 0, &dl);
                     pf_num_node = Some(n);
                     out.push(n);
                 }
                 StepKind::UseOrHide(u) => {
                     let n = self.use_or_hide(sc, u);
+                    // The node of a USE/HIDE step is the whole step.
+                    self.g.nodes[n].loc = Rc::from(step_loc.as_str());
                     pf_num_node = Some(n);
                     out.push(n);
                 }
@@ -2212,6 +2704,8 @@ impl<'a> Analyzer<'a> {
                     let mut is_ap = false;
                     let mut suffices = false;
                     let mut pick_names: Vec<(String, Sym)> = vec![];
+                    // The locals an ASSUME/PROVE step declares.
+                    let mut ap_range: (usize, usize) = (0, 0);
                     let body = match &s.kind {
                         StepKind::Assert {
                             suffices: suf,
@@ -2222,17 +2716,47 @@ impl<'a> Analyzer<'a> {
                                 Statement::AssumeProve(ap) => {
                                     is_ap = true;
                                     self.st.current_goal = tadn;
+                                    let b0 = sc.locals.len();
                                     let b = self.assume_prove(sc, ap);
+                                    ap_range = (b0, sc.locals.len());
                                     if let NK::AssumeProve(a) = &mut self.g.nodes[b].kind {
                                         a.suffices = suffices;
                                     }
                                     self.st.current_goal = None;
                                     b
                                 }
+                                Statement::Expr(e) if !suffices => {
+                                    let infix = self.infix_parts(sc, e);
+                                    let x = match (&infix, this_prev) {
+                                        (Some((op, lhs, rhs)), Some(prev))
+                                            if matches!(lhs.kind, ExprKind::At) =>
+                                        {
+                                            // An @-step: @ stands for the
+                                            // right side of the previous step.
+                                            let r = self.expr(sc, rhs);
+                                            let ll = sc.loc(lhs.span);
+                                            let nop = self.appl("$Nop", vec![Some(prev)], &ll);
+                                            let el = sc.loc(e.span);
+                                            self.appl_sym(*op, vec![Some(nop), Some(r)], &el)
+                                        }
+                                        _ => self.expr(sc, e),
+                                    };
+                                    if infix.is_some() {
+                                        if let Some(a) = self.g.opappl(x) {
+                                            if a.operands.len() > 1 {
+                                                prev_rhs = a.operands[1];
+                                            }
+                                        }
+                                    }
+                                    x
+                                }
                                 Statement::Expr(e) => {
                                     let x = self.expr(sc, e);
                                     if suffices {
-                                        let l = sc.loc(Self::step_kw_span(s, e.span));
+                                        let l = {
+                                            let sp = self.step_kw_span(sc, s, e.span);
+                                            sc.loc(sp)
+                                        };
                                         self.appl("$Suffices", vec![Some(x)], &l)
                                     } else {
                                         x
@@ -2242,7 +2766,10 @@ impl<'a> Analyzer<'a> {
                         }
                         StepKind::Have(e) | StepKind::Case(e) => {
                             let x = self.expr(sc, e);
-                            let l = sc.loc(Self::step_kw_span(s, e.span));
+                            let l = {
+                                let sp = self.step_kw_span(sc, s, e.span);
+                                sc.loc(sp)
+                            };
                             let op = if matches!(s.kind, StepKind::Have(_)) {
                                 "$Have"
                             } else {
@@ -2251,7 +2778,10 @@ impl<'a> Analyzer<'a> {
                             self.appl(op, vec![Some(x)], &l)
                         }
                         StepKind::Take(bs) => {
-                            let l = sc.loc(Self::step_kw_span(s, s.span));
+                            let l = {
+                                let sp = self.step_kw_span(sc, s, s.span);
+                                sc.loc(sp)
+                            };
                             let (ranges, bvars, tuples, _) = self.quant_bounds(sc, bs, s.span);
                             if bs.iter().all(|b| b.set.is_some()) {
                                 self.appl_full("$Take", vec![], ranges, vec![], bvars, tuples, &l)
@@ -2267,7 +2797,10 @@ impl<'a> Analyzer<'a> {
                             let x = self.expr(sc, e);
                             self.pop_formal_params();
                             pick_names = sc.locals.drain(b0..).collect();
-                            let l = sc.loc(Self::step_kw_span(s, e.span));
+                            let l = {
+                                let sp = self.step_kw_span(sc, s, e.span);
+                                sc.loc(sp)
+                            };
                             if bs.iter().all(|b| b.set.is_some()) {
                                 self.appl_full(
                                     "$Pick",
@@ -2293,14 +2826,25 @@ impl<'a> Analyzer<'a> {
                         StepKind::Witness(es) => {
                             let xs: Vec<Option<Id>> =
                                 es.iter().map(|e| Some(self.expr(sc, e))).collect();
-                            let l = sc.loc(Self::step_kw_span(
+                            let sp = self.step_kw_span(
+                                sc,
                                 s,
                                 es.last().map(|e| e.span).unwrap_or(s.span),
-                            ));
+                            );
+                            let l = sc.loc(sp);
                             self.appl("$Witness", xs, &l)
                         }
                         StepKind::Qed => {
-                            let l = sc.loc(Self::step_kw_span(s, s.span));
+                            // The QED keyword.
+                            let l = {
+                                let sp = self.step_kw_span(sc, s, s.span);
+                                let qed = Span {
+                                    end_line: sp.line,
+                                    end_col: sp.col + 3,
+                                    ..sp
+                                };
+                                sc.loc(qed)
+                            };
                             self.appl("$Qed", vec![], &l)
                         }
                         _ => unreachable!(),
@@ -2328,7 +2872,8 @@ impl<'a> Analyzer<'a> {
                     let proof = if let Some(pf) = &s.proof {
                         if is_ap && suffices {
                             // Not visible in its own proof.
-                            let names = Self::take_ap_decls(sc, step_num.as_deref());
+                            let names: Vec<(String, Sym)> =
+                                sc.locals.drain(ap_range.0..ap_range.1).collect();
                             let r = self.proof(sc, pf);
                             sc.locals.extend(names);
                             Some(r)
@@ -2339,7 +2884,7 @@ impl<'a> Analyzer<'a> {
                         None
                     };
                     if is_ap && !suffices {
-                        Self::drop_ap_decls(sc, step_num.as_deref());
+                        sc.locals.drain(ap_range.0..ap_range.1);
                     }
                     if is_ap {
                         if let NK::AssumeProve(a) = &mut self.g.nodes[body].kind {
@@ -2357,6 +2902,9 @@ impl<'a> Analyzer<'a> {
                         0,
                         &step_loc,
                     );
+                    if suffices {
+                        self.g.x.suffices.insert(th);
+                    }
                     out.push(th);
                     continue;
                 }
@@ -2383,30 +2931,13 @@ impl<'a> Analyzer<'a> {
             }
         }
         sc.locals.truncate(base);
-        self.g
-            .add(NK::NonLeafProof { steps: out, insts }, "", 0, &ploc)
-    }
-
-    /// Remove the declarations added by the last ASSUME/PROVE step (the
-    /// locals after its step name) and return them.
-    fn take_ap_decls(sc: &mut Scope, step: Option<&str>) -> Vec<(String, Sym)> {
-        let mut i = sc.locals.len();
-        while i > 0 {
-            let (n, s) = &sc.locals[i - 1];
-            if s.kind == Kind::Step && Some(n.as_str()) == step {
-                break;
-            }
-            if s.kind != Kind::New && s.kind != Kind::Bound {
-                break;
-            }
-            i -= 1;
+        let n = self
+            .g
+            .add(NK::NonLeafProof { steps: out, insts }, "", 0, &ploc);
+        if let ProofKind::Steps { level, .. } = &p.kind {
+            self.g.x.proof_level.insert(n, *level);
         }
-        let names: Vec<(String, Sym)> = sc.locals.drain(i..).collect();
-        names
-    }
-
-    fn drop_ap_decls(sc: &mut Scope, step: Option<&str>) {
-        let _ = Self::take_ap_decls(sc, step);
+        n
     }
 
     /// `generateUseOrHide`.
@@ -2415,8 +2946,8 @@ impl<'a> Analyzer<'a> {
         for f in &u.facts {
             match f {
                 Fact::Module(m) => {
-                    if let Some(i) = self.infos.get(m).cloned() {
-                        let n = self.g.add(NK::ModuleRef(i.mod_id), m, 0, "");
+                    if let Some(mid) = self.module_ref(sc, m) {
+                        let n = self.g.add_no_uid(NK::ModuleRef(mid), m, 0, "");
                         facts.push(n);
                     } else {
                         facts.push(self.g.null);
@@ -2451,20 +2982,50 @@ impl<'a> Analyzer<'a> {
                 }
             }
         }
+        let mut defs = vec![];
         for f in &u.defs {
-            if let Fact::Expr(e) = f {
-                match &e.kind {
-                    ExprKind::OpApp { .. } => {
-                        self.selector_expr(sc, e, -1, false, true);
+            match f {
+                Fact::Expr(e) => {
+                    let n = match &e.kind {
+                        ExprKind::OpApp { .. } => self.selector_expr(sc, e, -1, false, true),
+                        _ => self.expr(sc, e),
+                    };
+                    let ok = match self.g.kind(n) {
+                        NK::OpDef(_) => true,
+                        NK::ThmDef(_) => !self.g.name(n).starts_with('<'),
+                        _ => false,
+                    };
+                    if ok {
+                        defs.push(n);
                     }
-                    _ => {
-                        self.expr(sc, e);
+                }
+                Fact::Module(m) => {
+                    if let Some(mid) = self.module_ref(sc, m) {
+                        defs.push(self.g.add_no_uid(NK::ModuleRef(mid), m, 0, ""));
                     }
                 }
             }
         }
         let loc = sc.loc(u.span);
-        self.g.add(NK::UseOrHide { facts }, "", 0, &loc)
+        let n = self.g.add(NK::UseOrHide { facts }, "", 0, &loc);
+        self.g.x.uoh.insert(
+            n,
+            UohInfo {
+                defs,
+                only: u.only,
+                hide: u.kind == UseKind::Hide,
+                omitted: false,
+            },
+        );
+        n
+    }
+
+    /// `symbolTable.resolveModule(name)`, or the current module.
+    fn module_ref(&self, sc: &Scope, m: &str) -> Option<ModId> {
+        if m == sc.module {
+            return Some(sc.mod_id);
+        }
+        self.infos.get(m).map(|i| i.mod_id)
     }
 }
 
@@ -2475,13 +3036,31 @@ pub(crate) struct GenOutput {
     pub level: Vec<(ErrorDetails, String)>,
 }
 
+impl<'a> Analyzer<'a> {
+    /// Generate the semantic graphs of all file modules in SANY's order
+    /// (`SpecObj.semanticAnalysisVector`), ending with the root module.
+    pub(crate) fn generate_all(&mut self) {
+        let ms = self.ms;
+        for name in crate::semantic_order(ms) {
+            if name == ms.root {
+                continue;
+            }
+            if let Some(m) = ms.get_parsed(&name) {
+                let m = m.clone();
+                self.module(&m, None, &name);
+            }
+        }
+        if let Some(root) = ms.get_parsed(&ms.root) {
+            let root = root.clone();
+            self.module(&root, None, &ms.root.clone());
+        }
+    }
+}
+
 /// Run SANY's semantic generation and level checking on the root module.
 pub(crate) fn run(ms: &ModuleSet) -> GenOutput {
     let mut a = Analyzer::new(ms);
-    if let Some(root) = ms.get_parsed(&ms.root) {
-        let root = root.clone();
-        a.module(&root, None, &ms.root.clone());
-    }
+    a.generate_all();
     let msgs = a
         .errors
         .messages()

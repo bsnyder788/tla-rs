@@ -140,7 +140,7 @@ impl<'a> Analyzer<'a> {
     /// The kind (infix/prefix/postfix) and the location of the operator
     /// token of an operator application `e`.
     fn op_token(&mut self, sc: &Scope, e: &Expr, args: &[Expr]) -> (&'static str, String) {
-        let toks = self.file_tokens(&sc.file.clone());
+        let toks = self.scope_tokens(sc);
         let at = |l: u32, c: u32| toks.partition_point(|t| (t.line, t.col) < (l, c));
         let (kind, i) = if args.len() == 2
             || (args.len() == 1
@@ -158,6 +158,71 @@ impl<'a> Analyzer<'a> {
         match toks.get(i) {
             Some(t) => (kind, sc.loc(Self::tok_span(t))),
             None => (kind, sc.loc(e.span)),
+        }
+    }
+
+    /// The spans of the heirs of the ExceptSpec `!c1...cn = v` whose value
+    /// has span `v`: `!`, the components, `=` (found by walking the tokens
+    /// back from the value).
+    fn except_spec_heirs(&mut self, sc: &Scope, v: Span, n: usize) -> Option<Vec<Span>> {
+        use crate::lexer::Tok;
+        let toks = self.scope_tokens(sc);
+        let mut i = toks.partition_point(|t| (t.line, t.col) < (v.line, v.col));
+        let sym = |t: &crate::lexer::Token, s: &str| matches!(&t.tok, Tok::Sym(x) if x == s);
+        i = i.checked_sub(1)?;
+        if !sym(&toks[i], "=") {
+            return None;
+        }
+        let eq = Self::tok_span(&toks[i]);
+        let mut comps = vec![];
+        for _ in 0..n {
+            i = i.checked_sub(1)?;
+            let end = Self::tok_span(&toks[i]);
+            if sym(&toks[i], "]") {
+                let mut depth = 0;
+                loop {
+                    if sym(&toks[i], "]") {
+                        depth += 1;
+                    } else if sym(&toks[i], "[") {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    i = i.checked_sub(1)?;
+                }
+            } else {
+                // `.f`
+                i = i.checked_sub(1)?;
+            }
+            comps.push(Self::tok_span(&toks[i]).join(end));
+        }
+        i = i.checked_sub(1)?;
+        if !sym(&toks[i], "!") {
+            return None;
+        }
+        let mut out = vec![Self::tok_span(&toks[i])];
+        comps.reverse();
+        out.extend(comps);
+        out.push(eq);
+        Some(out)
+    }
+
+    /// `span` extended by the parentheses enclosing it (for operands that
+    /// cannot be the argument list of an application).
+    pub(crate) fn paren_span(&mut self, sc: &Scope, span: Span) -> Span {
+        use crate::lexer::Tok;
+        let toks = self.scope_tokens(sc);
+        let mut s = span;
+        loop {
+            let i = toks.partition_point(|t| (t.line, t.col) < (s.line, s.col));
+            let j = toks.partition_point(|t| (t.line, t.col) < (s.end_line, s.end_col));
+            let open = i > 0 && matches!(&toks[i - 1].tok, Tok::Sym(x) if x == "(");
+            let close = j < toks.len() && matches!(&toks[j].tok, Tok::Sym(x) if x == ")");
+            if !(open && close) {
+                return s;
+            }
+            s = Self::tok_span(&toks[i - 1]).join(Self::tok_span(&toks[j]));
         }
     }
 
@@ -181,7 +246,7 @@ impl<'a> Analyzer<'a> {
         {
             return false;
         }
-        let toks = self.file_tokens(&sc.file.clone());
+        let toks = self.scope_tokens(sc);
         let i = toks.partition_point(|t| (t.line, t.col) < (e.span.line, e.span.col));
         match toks.get(i) {
             Some(t) if (t.line, t.col) == (e.span.line, e.span.col) => match &t.tok {
@@ -202,9 +267,21 @@ impl<'a> Analyzer<'a> {
     pub(crate) fn expr(&mut self, sc: &mut Scope, e: &Expr) -> Id {
         let loc = sc.loc(e.span);
         match &e.kind {
-            ExprKind::Num(_) => self.g.add(NK::Numeral, "", 0, &loc),
-            ExprKind::Decimal(..) => self.g.add(NK::Decimal, "", 0, &loc),
-            ExprKind::Str(_) => self.g.add(NK::Str, "", 0, &loc),
+            ExprKind::Num(n) => {
+                let id = self.g.add(NK::Numeral, "", 0, &loc);
+                self.g.x.lits.insert(id, Lit::Num(n.clone()));
+                id
+            }
+            ExprKind::Decimal(a, b) => {
+                let id = self.g.add(NK::Decimal, "", 0, &loc);
+                self.g.x.lits.insert(id, Lit::Dec(a.clone(), b.clone()));
+                id
+            }
+            ExprKind::Str(v) => {
+                let id = self.g.add(NK::Str, "", 0, &loc);
+                self.g.x.lits.insert(id, Lit::Str(v.clone()));
+                id
+            }
             ExprKind::Bool(b) => {
                 let op = self.g.builtin(if *b { "TRUE" } else { "FALSE" });
                 self.appl_sym(op, vec![], &loc)
@@ -278,15 +355,26 @@ impl<'a> Analyzer<'a> {
             }
             ExprKind::Case(arms, other) => {
                 let mut pairs = vec![];
+                // The $Pair nodes have the location of the case arm
+                // (`p -> e`, `OTHER -> e`), including parentheses.
                 for (c, v) in arms {
                     let x = self.expr(sc, c);
                     let y = self.expr(sc, v);
-                    let l = sc.loc(c.span.join(v.span));
+                    let (cs, vs) = (self.paren_span(sc, c.span), self.paren_span(sc, v.span));
+                    let l = sc.loc(cs.join(vs));
                     pairs.push(Some(self.appl("$Pair", vec![Some(x), Some(y)], &l)));
                 }
                 if let Some(o) = other {
                     let y = self.expr(sc, o);
-                    let l = sc.loc(o.span);
+                    let os = self.paren_span(sc, o.span);
+                    let toks = self.scope_tokens(sc);
+                    let i = toks.partition_point(|t| (t.line, t.col) < (os.line, os.col));
+                    let start = if i >= 2 && toks[i - 2].image == "OTHER" {
+                        Self::tok_span(&toks[i - 2])
+                    } else {
+                        os
+                    };
+                    let l = sc.loc(start.join(os));
                     pairs.push(Some(self.appl("$Pair", vec![None, Some(y)], &l)));
                 }
                 self.appl("$Case", pairs, &loc)
@@ -367,8 +455,18 @@ impl<'a> Analyzer<'a> {
                     )
                 } else {
                     let mut v = vec![];
-                    for n in b.names() {
-                        v.push(self.bind(sc, &n, e.span));
+                    if matches!(b.pat, BoundPat::Tuple(_)) {
+                        for n in b.names() {
+                            v.push(self.bind(sc, &n, e.span));
+                        }
+                    } else {
+                        // processChoose gives the bound identifier the
+                        // location of the CHOOSE keyword (`children[0]`).
+                        let kw = self.first_token(sc, e.span).as_ref().map(Self::tok_span);
+                        for n in b.names() {
+                            let l = sc.loc(kw.unwrap_or(e.span));
+                            v.push(self.bind_at(sc, &n, l));
+                        }
                     }
                     self.push_formal_params(v.clone());
                     let x = self.expr(sc, body);
@@ -457,10 +555,14 @@ impl<'a> Analyzer<'a> {
             ExprKind::Record(fs) | ExprKind::RecordSet(fs) => {
                 let mut pairs = vec![];
                 for (n, v) in fs {
-                    let fl = self.field_loc(sc, e.span, v.span, n);
+                    let fsp = self.field_span(sc, e.span, v.span, n);
+                    let fl = sc.loc(fsp);
                     let s = self.g.add(NK::Str, "", 0, &fl);
+                    self.g.x.lits.insert(s, Lit::Str(n.clone()));
                     let x = self.expr(sc, v);
-                    pairs.push(Some(self.appl("$Pair", vec![Some(s), Some(x)], &fl)));
+                    let vs = self.paren_span(sc, v.span);
+                    let pl = sc.loc(fsp.join(vs));
+                    pairs.push(Some(self.appl("$Pair", vec![Some(s), Some(x)], &pl)));
                 }
                 let op = if matches!(e.kind, ExprKind::Record(_)) {
                     "$RcdConstructor"
@@ -469,33 +571,68 @@ impl<'a> Analyzer<'a> {
                 };
                 self.appl(op, pairs, &loc)
             }
-            ExprKind::Field(r, _) => {
+            ExprKind::Field(r, fname) => {
                 let x = self.expr(sc, r);
-                let s = self.g.add(NK::Str, "", 0, &loc);
+                // The StringNode is the field-name token (`children[2]`).
+                let fl = match self.last_token(sc, e.span).as_ref() {
+                    Some(t) => sc.loc(Self::tok_span(t)),
+                    None => loc.clone(),
+                };
+                let s = self.g.add(NK::Str, "", 0, &fl);
+                self.g.x.lits.insert(s, Lit::Str(fname.clone()));
                 self.appl("$RcdSelect", vec![Some(x), Some(s)], &loc)
             }
             ExprKind::Except(f, upds) => {
                 let first = self.expr(sc, f);
                 let exc = self.appl("$Except", vec![Some(first)], &loc);
                 for (path, v) in upds {
+                    // The heirs of the ExceptSpec syntax node: `!`, the
+                    // components, `=`, the value.
+                    let vsp = self.paren_span(sc, v.span);
+                    let heirs = self.except_spec_heirs(sc, vsp, path.len());
+                    let spec_loc = match &heirs {
+                        Some(h) => sc.loc(h[0].join(vsp)),
+                        None => loc.clone(),
+                    };
+                    let heir_loc = |sc: &Scope, i: usize| match &heirs {
+                        Some(h) if i < h.len() => sc.loc(h[i]),
+                        Some(_) => sc.loc(vsp),
+                        None => loc.clone(),
+                    };
                     let mut comps = vec![];
-                    for p in path {
+                    for (k, p) in path.iter().enumerate() {
                         match p {
-                            ExceptPathElem::Field(_) => {
-                                comps.push(Some(self.g.add(NK::Str, "", 0, &loc)));
+                            ExceptPathElem::Field(fname) => {
+                                // `new StringNode(subSyntaxTreeNode[1])`: the
+                                // field name after the dot.
+                                let fl = match &heirs {
+                                    Some(h) => {
+                                        let c = h[1 + k];
+                                        match self.last_token(sc, c).as_ref() {
+                                            Some(t) => sc.loc(Self::tok_span(t)),
+                                            None => sc.loc(c),
+                                        }
+                                    }
+                                    None => loc.clone(),
+                                };
+                                let sn = self.g.add(NK::Str, "", 0, &fl);
+                                self.g.x.lits.insert(sn, Lit::Str(fname.clone()));
+                                comps.push(Some(sn));
                             }
                             ExceptPathElem::Index(ix) => {
                                 if ix.len() == 1 {
                                     comps.push(Some(self.expr(sc, &ix[0])));
                                 } else {
                                     let xs = self.exprs(sc, ix);
-                                    comps.push(Some(self.appl("$Tuple", xs, &loc)));
+                                    // SANY uses `syntaxTreeNode[2 * excCompIx + 1]`.
+                                    let tl = heir_loc(sc, 2 * k + 1);
+                                    comps.push(Some(self.appl("$Tuple", xs, &tl)));
                                 }
                             }
                         }
                     }
-                    let seq = self.appl("$Seq", comps, &loc);
-                    let pair = self.appl("$Pair", vec![Some(seq)], &loc);
+                    let seq = self.appl("$Seq", comps, &spec_loc);
+                    let pair = self.appl("$Pair", vec![Some(seq)], &spec_loc);
                     self.st.exc_stack.push((exc, pair));
                     let rhs = self.expr(sc, v);
                     self.st.exc_stack.pop();
@@ -509,7 +646,11 @@ impl<'a> Analyzer<'a> {
                 exc
             }
             ExprKind::At => match self.st.exc_stack.last() {
-                Some(&(except, comp)) => self.g.add(NK::At { except, comp }, "", 0, &loc),
+                Some(&(except, comp)) => {
+                    // `new AtNode(er, ecr)` has the syntax node of the $Pair.
+                    let pl = self.g.nodes[comp].loc.clone();
+                    self.g.add(NK::At { except, comp }, "", 0, &pl)
+                }
                 None => {
                     self.err(
                         code::FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED,
@@ -920,7 +1061,7 @@ impl<'a> Analyzer<'a> {
             },
         ));
         // Token ranges of the components: split at `!` at depth 0.
-        let toks = self.file_tokens(&sc.file.clone());
+        let toks = self.scope_tokens(sc);
         let start = toks.partition_point(|t| (t.line, t.col) < (e.span.line, e.span.col));
         let mut ranges: Vec<(usize, usize)> = vec![];
         let mut depth = 0i32;
@@ -1795,16 +1936,19 @@ impl<'a> Analyzer<'a> {
         let mut x = cur;
         for &s in subst_prefix.iter().rev() {
             if let NK::SubstIn { substs, module, .. } = self.g.kind(s).clone() {
-                x = self.g.add(
+                // `new SubstInNode(subst, ...)` keeps the syntax node of the
+                // substitution it copies (the INSTANCE).
+                let sl = self.g.nodes[s].loc.clone();
+                let from = self.g.x.subst_from.get(&s).copied().unwrap_or(sc.mod_id);
+                x = self.add_subst_in(
+                    from,
                     NK::SubstIn {
                         substs,
                         body: x,
                         module,
                         ap: false,
                     },
-                    "",
-                    0,
-                    &sel_loc,
+                    &sl,
                 );
             }
         }

@@ -19,6 +19,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tla-front/src/intern.rs` | `util/UniqueString` |
 | `crates/tla-front/src/semantic.rs` | `tla2sany/semantic/*` (name resolution, generation-time errors, linter) |
 | `crates/tla-front/src/generator.rs`, `gen_expr.rs`, `level.rs` | `tla2sany/semantic/Generator.java`, `levelCheck` methods of the semantic nodes |
+| `crates/tla-front/src/xml.rs`, `xsd.rs`, `xml/sany.xsd` | `tla2sany/xml/*` (`XMLExporter`, `SymbolContext`, `XMLExporterExitCode`, `XMLExportingException`, `sany.xsd`), the `export`/`exportDefinition`/`getLevelElement`/`getSymbolElement` methods of `tla2sany/semantic/*`, the JDK `Transformer` output and the schema validation |
 | `crates/pcal/` (binary `pcal`) | `pcal/*` (`pcal.trans`: PlusCal translator) |
 | `crates/tlc/src/ec.rs`, `mp.rs` | `tlc2/output/EC.java`, `MP.java` |
 | `crates/tlc/src/config.rs` | `tlc2/tool/impl/ModelConfig.java`, `tla2sany/configuration/*` |
@@ -151,16 +152,20 @@ Last updated 2026-11-16.
 - [x] Distributed TLC (`tlc TLCServer`, `tlc TLCWorker`, `tlc DistributedFPSet`,
       `tlc TLCWorkerAndFPSet`) with its own TCP protocol instead of RMI, see
       "Distributed TLC" below
-- [ ] SANY XML exporter
+- [x] SANY XML exporter (`tlc XMLExporter`, `tla_front::xml`): output
+      byte-identical to `java tla2sany.xml.XMLExporter` for all 615 test-model
+      specs Java exports (also with `-t`, `-r`, `-u`), see "SANY XML exporter"
+      below
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1058 pass, 3 fail, 143 ignored**, every single-worker test running under
+**1063 pass, 3 fail, 143 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 10 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 46 tests: distributed TLC, see "Distributed TLC";
+`crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/workers.rs`, 7 tests of
 our own for multiple workers; `checkpoint.rs`, 25 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
@@ -170,7 +175,9 @@ round trips and Java-interoperability tests; `counterexample.rs`, 18 tests compa
 `tests/expected/ce`; `dump_states.rs`, the `-dump` tests; `dump_load_trace.rs`, the
 port of `DumpLoadTraceTest`). Every ignore has a reason; see
 `docs/TEST_PORTING.md` (generated) for the per-class inventory. `crates/tla-front`
-tests: all pass (`semantic.rs`: 129 pass, 6 ignored).
+tests: all pass (`semantic.rs`: 129 pass, 6 ignored; `xml_exporter.rs`: 37 tests,
+the hand-ported `tla2sany.xml` tests and a comparison with Java's output for the
+specs of `tests/xml/manifest.txt`).
 
 Remaining failures:
 
@@ -593,6 +600,60 @@ a killed server recovered by a new one, `TLCWorkerAndFPSet`.
 `DistributedDoInitFunctorInvariant(Continue)Test` are `ModelCheckerTestCase`s
 in Java (plain TLC) and stay generated ports.
 
+## SANY XML exporter
+
+`crates/tla-front/src/xml.rs` ports `tla2sany.xml.XMLExporter`; the command
+is `tlc XMLExporter [-o] [-t] [-r] [-u] [-I dir]... FILE` (also
+`tlc tla2sany.xml.XMLExporter ...`), with Java's usage text, error messages
+(`ERROR: ...`, SANY's error output) and exit codes (`XMLExporterExitCode`:
+0 ok, 1 arguments, 2 SANY failure, 3-6 exporter bugs, 7 a character XML 1.0
+cannot represent). As in Java, modules are looked up in the current
+directory, then the `-I` directories, then the standard modules (not in the
+spec's directory, and `TLA_LIBRARY` is not used); the root file too.
+
+The export walks the semantic graph of `generator.rs` like the Java `export`
+methods build their DOM, and `Elem::serialize` writes it like the JDK's
+`Transformer` (declaration, two-space indentation, `&#13;`, `&#127;`-`&#159;`
+and supplementary characters as character references, `]]>` split in CDATA,
+empty elements as `<x/>`). What makes the output byte-identical:
+
+* **uids**: every node gets `SemanticNode.myUID` in Java's creation order
+  (`Graph::next_uid`): uid 0 is `nullSN`, the built-ins are created twice
+  (static `Context` initialization, then `Context.reInit`), each file module's
+  `Generator` creates `InAssumeDummyNode` (once) and four null nodes, and the
+  generator allocates (or skips) uids where Java creates nodes, including
+  nodes Java drops (the template `SubstInNode` of an INSTANCE, RECURSIVE's
+  `OpDeclNode`) and nodes created before their children
+  (`AssumeProveNode`). File modules are generated in
+  `semanticAnalysisVector` order.
+* **Hashtable orders**: `Context.getByClass` enumerates a module's
+  `java.util.Hashtable` (keyed by `String.hashCode` of the symbol names,
+  including the built-ins `Context.duplicate` copies first and the module
+  names); this decides the order in which INSTANCE creates its definitions
+  and implicit substitutions, and the order of `getConstantDecls` /
+  `getVariableDecls` (`java_hashtable_order`).
+* **The context table** is a `java.util.HashMap<Integer, Element>` filled when
+  definitions finish exporting; its iteration order (bins by uid, resizes) is
+  emulated (`java_hashmap_order`).
+* **Locations** of the nodes are those of SANY's syntax nodes (parameters,
+  bound identifiers, record fields, EXCEPT specs, CASE arms, `@`, proof steps
+  ...), **levels** are exported where `getLevel()` would not throw (the
+  `levelChecked` flags of `level.rs`), **pre-comments** are the JavaCC special
+  tokens before the first token of a definition (`lexer::tokenize_with_comments`).
+* The schema validation (skipped with `-o`) is done by `xsd.rs`, a validator
+  for the subset of XML Schema that `sany.xsd` uses.
+
+`scripts/compare_xml.py` runs Java's and the Rust exporter on every
+test-model spec (`--args=...` for options, `--java-cache` to reuse Java's
+results) and compares exit codes, stdout and stderr: 675 of 677 identical (all
+615 exported by Java, also with `-t`, `-r` and `-u`); the two others are SANY
+divergences listed in `docs/SANY_STATUS.md` (`IllegalOperatorTest`,
+`sany/NestedModuleLetInstance`). On the semantic corpora of
+`crates/tla-front/tests` all 38 specs Java exports are identical; the error
+corpus differs only in SANY's error messages (also listed there).
+`python3 scripts/compare_xml.py --write-fixtures` regenerates the Java
+outputs of `crates/tla-front/tests/xml/expected`.
+
 ## Known divergences (not yet ported)
 
 * A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
@@ -629,6 +690,13 @@ in Java (plain TLC) and stay generated ports.
 * Debugger: see "Debugger" for the stepping differences.
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
   is ignored).
+* XML exporter: the Java exporter's internal failures (exit codes 3-6) print a
+  Java stack trace that the port does not reproduce; a schema-validation
+  failure (never seen: the output is Java's) reports the port's own message.
+  A `HashMap` bin of more than 8 context entries in a table of 64 or more
+  bins would be a tree in Java (different iteration order); the exporter's
+  dense uids make this practically impossible and it does not occur in the
+  corpus.
 
 ## Benchmarks
 

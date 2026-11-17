@@ -2639,7 +2639,7 @@ impl Parser {
                     }
                 }
             }
-            let span = lab_span.join(e2.span);
+            let span = lab_span.join(outer_span(&e2));
             self.push(
                 SNode::E(mk(ExprKind::Label(lab_name, e2), span), Shape::Other),
                 None,
@@ -2770,7 +2770,10 @@ impl Parser {
         self.expecting = "Expression".into();
         let (body, _) = self.expression()?;
         Ok((
-            mk(ExprKind::Lambda(ids, body.clone()), sp(&t).join(body.span)),
+            mk(
+                ExprKind::Lambda(ids, body.clone()),
+                sp(&t).join(outer_span(&body)),
+            ),
             Shape::Other,
         ))
     }
@@ -3165,7 +3168,7 @@ impl Parser {
                     );
                 }
                 let lhs = Self::pat_expr(&pat, pspan);
-                let span = pspan.join(set.span);
+                let span = pspan.join(outer_span(&set));
                 let _ = in_tok;
                 items.push(mk(
                     ExprKind::Op {
@@ -3317,7 +3320,7 @@ impl Parser {
         if is_sym(&t, "]_") {
             self.advance();
             let (sub, _, _) = self.reduced_expression()?;
-            let span = start.join(sub.span);
+            let span = start.join(outer_span(&sub));
             return Ok(Bracket::Operand(
                 mk(ExprKind::BoxAction(e, sub), span),
                 Shape::ActionExpr,
@@ -3400,7 +3403,10 @@ impl Parser {
                 mk(ExprKind::Tuple(items), start)
             };
             return Ok((
-                mk(ExprKind::AngleAction(a, sub.clone()), start.join(sub.span)),
+                mk(
+                    ExprKind::AngleAction(a, sub.clone()),
+                    start.join(outer_span(&sub)),
+                ),
                 Shape::ActionExpr,
             ));
         }
@@ -3473,6 +3479,7 @@ impl Parser {
             self.advance();
             let (e, _) = self.expression()?;
             self.expect_sym(")")?;
+            set_outer_span(&e, sp(&t).join(self.prev_span()));
             return Ok((e, Shape::Paren, None));
         }
         if is_sym(&t, "{") {
@@ -3628,7 +3635,7 @@ impl Parser {
                 };
                 self.expect_sym(":")?;
                 let (body, _) = self.expression()?;
-                let s = start.join(body.span);
+                let s = start.join(outer_span(&body));
                 Ok((
                     if q == "\\A" {
                         mk(ExprKind::Forall(bs, body), s)
@@ -3648,7 +3655,7 @@ impl Parser {
                 }
                 self.expect_sym(":")?;
                 let (body, _) = self.expression()?;
-                let s = start.join(body.span);
+                let s = start.join(outer_span(&body));
                 Ok((
                     if q == "\\AA" {
                         mk(ExprKind::TemporalForall(ids, body), s)
@@ -3667,7 +3674,7 @@ impl Parser {
                 self.expect_kw("ELSE")?;
                 let (b, _) = self.expression()?;
                 Ok((
-                    mk(ExprKind::If(c, a, b.clone()), start.join(b.span)),
+                    mk(ExprKind::If(c, a, b.clone()), start.join(outer_span(&b))),
                     Shape::Other,
                 ))
             }
@@ -3733,7 +3740,10 @@ impl Parser {
                 self.expect_kw("IN")?;
                 let (body, _) = self.expression()?;
                 Ok((
-                    mk(ExprKind::Let(defs, body.clone()), start.join(body.span)),
+                    mk(
+                        ExprKind::Let(defs, body.clone()),
+                        start.join(outer_span(&body)),
+                    ),
                     Shape::Other,
                 ))
             }
@@ -3757,7 +3767,7 @@ impl Parser {
                 Ok((
                     mk(
                         ExprKind::Choose(Bound { pat, set }, body.clone()),
-                        start.join(body.span),
+                        start.join(outer_span(&body)),
                     ),
                     Shape::Other,
                 ))

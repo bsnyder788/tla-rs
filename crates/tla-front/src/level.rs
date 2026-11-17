@@ -273,6 +273,9 @@ pub(crate) struct Node {
     /// The shadowing `levelChecked` field of `TheoremNode` / `AssumeNode`.
     pub own_checked: i32,
     pub correct: bool,
+    /// SANY's `SemanticNode.myUID` (creation order of the Java nodes; used
+    /// by the XML exporter).
+    pub uid: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -291,6 +294,52 @@ pub(crate) struct ModNode {
     pub ld: LevelData,
     pub checked: i32,
     pub correct: bool,
+    /// `SemanticNode.myUID` of the `ModuleNode`.
+    pub uid: u32,
+    /// Location of the module (its syntax tree).
+    pub loc: Rc<str>,
+    /// The modules it EXTENDS (directly), in order.
+    pub extends: Vec<ModId>,
+    /// `getConstantDecls()` / `getVariableDecls()`: the declarations in its
+    /// `Context` hashtable's order, reversed.
+    pub java_consts: Vec<Id>,
+    pub java_vars: Vec<Id>,
+}
+
+/// Literal values (for the XML exporter).
+#[derive(Clone, Debug)]
+pub(crate) enum Lit {
+    /// `NumeralNode`: the literal as written.
+    Num(String),
+    /// `DecimalNode`: integral and fractional part as written.
+    Dec(String, String),
+    /// `StringNode`: the value.
+    Str(String),
+}
+
+/// `UseOrHideNode` / `LeafProofNode` data the level checker does not need.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UohInfo {
+    /// The DEF entries (`OpDefNode`s, `ThmOrAssumpDefNode`s, modules).
+    pub defs: Vec<Id>,
+    pub only: bool,
+    pub hide: bool,
+    pub omitted: bool,
+}
+
+/// Node data only the XML exporter uses (kept apart from the level data).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ExportInfo {
+    pub lits: HashMap<Id, Lit>,
+    pub uoh: HashMap<Id, UohInfo>,
+    /// `NonLeafProofNode`: the proof level.
+    pub proof_level: HashMap<Id, i32>,
+    /// `TheoremNode`s of SUFFICES steps.
+    pub suffices: std::collections::HashSet<Id>,
+    /// LOCAL `InstanceNode`s.
+    pub inst_local: std::collections::HashSet<Id>,
+    /// `SubstInNode.instantiatingModule` (the module the INSTANCE is in).
+    pub subst_from: HashMap<Id, ModId>,
 }
 
 /// One level-checking message.
@@ -306,6 +355,108 @@ pub(crate) struct Graph {
     pub builtins: HashMap<&'static str, Id>,
     pub errs: Vec<LevelErr>,
     pub null: Id,
+    /// The next `SemanticNode.myUID` Java would assign.
+    pub next_uid: u32,
+    pub x: ExportInfo,
+    /// Whether a `Generator` was created yet (its static
+    /// `InAssumeDummyNode` takes a uid).
+    pub generators: u32,
+}
+
+/// `BuiltInOperators.Properties` as in Java (name, arity), including the
+/// operators the Rust graph does not create (`.`, `\neg`): the uids of the
+/// built-in `OpDefNode`s and their phony `FormalParamNode`s.
+pub(crate) const JAVA_BUILTINS: &[(&str, i32)] = &[
+    ("STRING", 0),
+    ("FALSE", 0),
+    ("TRUE", 0),
+    ("BOOLEAN", 0),
+    ("=", 2),
+    ("/=", 2),
+    (".", 2),
+    ("'", 1),
+    ("\\lnot", 1),
+    ("\\neg", 1),
+    ("\\land", 2),
+    ("\\lor", 2),
+    ("\\equiv", 2),
+    ("=>", 2),
+    ("SUBSET", 1),
+    ("UNION", 1),
+    ("DOMAIN", 1),
+    ("\\subseteq", 2),
+    ("\\in", 2),
+    ("\\notin", 2),
+    ("\\", 2),
+    ("\\intersect", 2),
+    ("\\union", 2),
+    ("\\times", 2),
+    ("~>", 2),
+    ("[]", 1),
+    ("<>", 1),
+    ("ENABLED", 1),
+    ("UNCHANGED", 1),
+    ("\\cdot", 2),
+    ("-+->", 2),
+    ("$AngleAct", 2),
+    ("$BoundedChoose", -1),
+    ("$BoundedExists", -1),
+    ("$BoundedForall", -1),
+    ("$CartesianProd", -1),
+    ("$Case", -1),
+    ("$ConjList", -1),
+    ("$DisjList", -1),
+    ("$Except", -1),
+    ("$FcnApply", 2),
+    ("$FcnConstructor", -1),
+    ("$IfThenElse", 3),
+    ("$NonRecursiveFcnSpec", 1),
+    ("$Pair", 2),
+    ("$RcdConstructor", -1),
+    ("$RcdSelect", 2),
+    ("$RecursiveFcnSpec", 1),
+    ("$Seq", -1),
+    ("$SetEnumerate", -1),
+    ("$SetOfAll", -1),
+    ("$SetOfFcns", -1),
+    ("$SetOfRcds", -1),
+    ("$SF", 2),
+    ("$SquareAct", 2),
+    ("$SubsetOf", 1),
+    ("$TemporalExists", 1),
+    ("$TemporalForall", 1),
+    ("$TemporalWhile", 2),
+    ("$Tuple", -1),
+    ("$UnboundedChoose", 1),
+    ("$UnboundedExists", 1),
+    ("$UnboundedForall", 1),
+    ("$WF", 2),
+    ("$Nop", 1),
+    ("$Qed", 0),
+    ("$Pfcase", 1),
+    ("$Have", 1),
+    ("$Take", 1),
+    ("$Pick", 1),
+    ("$Witness", -1),
+    ("$Suffices", 1),
+];
+
+/// The uid of the first built-in `OpDefNode` of the context SANY uses: uid 0
+/// is `SemanticNode.nullSN`, then the static initialization of `Context`
+/// creates the built-ins once and `SANY.frontEndInitialize`
+/// (`Context.reInit`) a second time.
+pub(crate) fn java_builtin_uids() -> (HashMap<&'static str, u32>, u32) {
+    let per_set: u32 = JAVA_BUILTINS
+        .iter()
+        .map(|(_, a)| 1 + (*a).max(0) as u32)
+        .sum();
+    let mut uid = 1 + per_set;
+    let mut m = HashMap::new();
+    for (n, a) in JAVA_BUILTINS {
+        m.insert(*n, uid);
+        uid += 1 + (*a).max(0) as u32;
+    }
+    (m, uid)
 }
 
 /// `BuiltInOperators.Properties`: name, arity, level, max levels, weights.
@@ -392,8 +543,13 @@ impl Graph {
             builtins: HashMap::new(),
             errs: vec![],
             null: 0,
+            next_uid: 0,
+            x: ExportInfo::default(),
+            generators: 0,
         };
+        let (uids, next) = java_builtin_uids();
         g.null = g.add(NK::Null, "", 0, "");
+        g.nodes[g.null].uid = u32::MAX;
         for (name, arity, level, maxl, weights) in BUILTINS {
             let mut d = OpDefData::new(DefKind::BuiltIn, vec![], None);
             if *arity == -1 {
@@ -413,9 +569,34 @@ impl Graph {
             let id = g.add(NK::OpDef(Box::new(d)), name, *arity, BUILTIN_LOC);
             g.nodes[id].ld.level = *level;
             g.nodes[id].checked = 99;
+            g.nodes[id].uid = uids[name];
             g.builtins.insert(name, id);
         }
+        g.next_uid = next;
         g
+    }
+
+    /// Account for the nodes `new Generator(...)` creates (its static
+    /// `InAssumeDummyNode` the first time, then `nullODN`, `nullOAN`,
+    /// `nullOpArg`, `nullLabelNode`).
+    pub fn start_generator(&mut self) {
+        if self.generators == 0 {
+            self.next_uid += 1;
+        }
+        self.generators += 1;
+        self.next_uid += 4;
+    }
+
+    /// Take the next uid (a node Java creates at this point).
+    pub fn take_uid(&mut self) -> u32 {
+        let u = self.next_uid;
+        self.next_uid += 1;
+        u
+    }
+
+    /// Java creates `n` nodes here that the Rust graph does not keep.
+    pub fn skip_uids(&mut self, n: u32) {
+        self.next_uid += n;
     }
 
     pub fn add(&mut self, kind: NK, name: &str, arity: i32, loc: &str) -> Id {
@@ -428,8 +609,28 @@ impl Graph {
             checked: 0,
             own_checked: 0,
             correct: true,
+            uid: self.next_uid,
         });
+        self.next_uid += 1;
         self.nodes.len() - 1
+    }
+
+    /// [`Self::add`] for a node whose uid was taken earlier (Java created
+    /// it at that point and filled it in later).
+    pub fn add_with_uid(&mut self, kind: NK, name: &str, arity: i32, loc: &str, uid: u32) -> Id {
+        let id = self.add(kind, name, arity, loc);
+        self.next_uid -= 1;
+        self.nodes[id].uid = uid;
+        id
+    }
+
+    /// [`Self::add`] for a node that has no Java counterpart of its own
+    /// (takes no uid).
+    pub fn add_no_uid(&mut self, kind: NK, name: &str, arity: i32, loc: &str) -> Id {
+        let id = self.add(kind, name, arity, loc);
+        self.next_uid -= 1;
+        self.nodes[id].uid = u32::MAX;
+        id
     }
 
     pub fn builtin(&self, name: &str) -> Id {
@@ -451,9 +652,11 @@ impl Graph {
     }
 
     pub fn add_mod(&mut self, name: &str) -> ModId {
+        let uid = self.take_uid();
         self.mods.push(ModNode {
             name: name.to_string(),
             correct: true,
+            uid,
             ..Default::default()
         });
         self.mods.len() - 1
@@ -715,8 +918,11 @@ impl Graph {
         let mut ld = std::mem::take(&mut self.nodes[id].ld);
         let mut correct = self.nodes[id].correct;
         for &s in sub {
-            if matches!(self.nodes[s].kind, NK::ModuleRef(_)) {
-                continue;
+            // Modules and module instances (ModuleInstanceKind) are skipped.
+            match &self.nodes[s].kind {
+                NK::ModuleRef(_) => continue,
+                NK::OpDef(d) if d.kind == DefKind::ModuleInstance => continue,
+                _ => {}
             }
             correct = self.level_check(s, itr) && correct;
             let l = self.level(s);

@@ -1,0 +1,21 @@
+# XML exporter fixtures: <expected file> <spec, relative to the repository root> [exporter options]
+# Each spec is exported as `XMLExporter -I <spec dir> [options] <absolute spec path>`;
+# the expected files are Java's output (regenerate with
+# `python3 scripts/compare_xml.py --write-fixtures`).
+XmlExprs.t.xml crates/tla-front/tests/xml/XmlExprs.tla -t
+XmlProofs.t.xml crates/tla-front/tests/xml/XmlProofs.tla -t
+Empty.xml crates/tlc/tests/test-model/Empty.tla
+Decimal.xml crates/tlc/tests/test-model/Decimal.tla
+StringEscapes.xml crates/tlc/tests/test-model/sany/StringEscapes.tla
+UseHideModuleDefsXml.xml crates/tlc/tests/test-model/UseHideModuleDefsXml.tla
+Github1417Inlined.xml crates/tlc/tests/test-model/Github1417Inlined.tla
+CaseOtherXml.xml crates/tlc/tests/test-model/CaseOtherXml.tla
+test213b.xml crates/tlc/tests/test-model/suite/test213b.tla
+NestedModuleXmlExtender.xml crates/tlc/tests/test-model/NestedModuleXmlExtender.tla
+TLACommentStyles.xml crates/tlc/tests/test-model/TLACommentStyles.tla
+TLACommentStyles.u.xml crates/tlc/tests/test-model/TLACommentStyles.tla -u
+RecursiveSectionXml.xml crates/tlc/tests/test-model/RecursiveSectionXml.tla
+LetInstanceThmXml.xml crates/tlc/tests/test-model/LetInstanceThmXml.tla
+test216b.xml crates/tlc/tests/test-model/suite/test216b.tla
+Github680a.xml crates/tlc/tests/test-model/Github680a.tla
+test51b.r.xml crates/tlc/tests/test-model/suite/test51b.tla -r -o
