@@ -380,7 +380,8 @@ struct Closure {
 enum ClosureKind {
     Op(OpId),
     Builtin(Bi),
-    Lambda(usize, IrRef, Env),
+    /// (arity, body, env, the LAMBDA's location)
+    Lambda(usize, IrRef, Env, tla_front::ast::Span),
     /// LET operator: (defs, index, definition env).
     Let(Arc<Vec<LetDef>>, usize, Env),
 }
@@ -419,6 +420,37 @@ impl OpFn for Closure {
     fn name(&self) -> String {
         self.name0()
     }
+    fn call_lazy(&self, outer: &Ctx, args: &[IrRef], env: &Env) -> Option<VResult<Value>> {
+        let base = match &self.kind {
+            ClosureKind::Op(_) => Env::empty(),
+            ClosureKind::Lambda(_, _, e, _) | ClosureKind::Let(_, _, e) => e.clone(),
+            ClosureKind::Builtin(_) => return None,
+        };
+        let e = match bind_args_onto(outer, args, env, &base, false) {
+            Ok(e) => e,
+            Err(err) => return Some(Err(err)),
+        };
+        // Java's context of the body is the caller's plus the parameters.
+        crate::debug::dynamic_call(Some(args.len()));
+        let r = self.with_ctx(|ctx| match &self.kind {
+            ClosureKind::Op(id) => eval(ctx, self.spec.ops[*id].body.as_ref().unwrap(), &e),
+            ClosureKind::Lambda(_, body, _, _) => eval(ctx, body, &e),
+            ClosureKind::Let(defs, j, _) => eval(ctx, &defs[*j].body, &e),
+            ClosureKind::Builtin(_) => unreachable!(),
+        });
+        crate::debug::dynamic_call(None);
+        Some(r)
+    }
+    fn source(&self) -> Option<(bool, u32, tla_front::ast::Span)> {
+        match &self.kind {
+            ClosureKind::Op(id) => {
+                let op = &self.spec.ops[*id];
+                Some((false, op.module, op.span))
+            }
+            ClosureKind::Lambda(_, body, _, sp) => Some((true, body.module, *sp)),
+            _ => None,
+        }
+    }
 }
 
 impl Closure {
@@ -432,7 +464,7 @@ impl Closure {
                 eval(ctx, self.spec.ops[*id].body.as_ref().unwrap(), &env)
             }
             ClosureKind::Builtin(b) => crate::modules::eval_builtin(ctx, *b, args.to_vec()),
-            ClosureKind::Lambda(_, body, env) => {
+            ClosureKind::Lambda(_, body, env, _) => {
                 let mut env = env.clone();
                 for a in args {
                     env = env.push(a.clone());
@@ -480,6 +512,9 @@ struct LambdaFcn {
     cm: u32,
     /// `FcnLambdaValue.control` has KeepLazy (coverage).
     keep_lazy: bool,
+    /// With the debugger: the values computed when the function was
+    /// constructed (`toFcnRcd`), by domain element.
+    memo: Option<Arc<Vec<(Value, Value)>>>,
 }
 
 impl FcnFn for LambdaFcn {
@@ -508,15 +543,80 @@ impl FcnFn for LambdaFcn {
         let mut ctx = Ctx::new(&self.spec, s0, s1);
         ctx.primed = self.primed;
         self.check_arg(arg)?;
-        let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
-        if crate::coverage::on() {
-            // FcnLambdaValue.select evaluates the body with its control.
-            return with_keep_lazy_as(self.keep_lazy, || {
-                crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env))
-            });
+        if let Some(m) = &self.memo {
+            for (k, v) in m.iter() {
+                if k.equals(arg)? {
+                    return Ok(v.clone());
+                }
+            }
         }
-        eval(&ctx, &self.body, &env)
+        let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
+        let body = || {
+            if crate::coverage::on() {
+                // FcnLambdaValue.select evaluates the body with its control.
+                return with_keep_lazy_as(self.keep_lazy, || {
+                    crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env))
+                });
+            }
+            eval(&ctx, &self.body, &env)
+        };
+        if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
+            LAMBDA_DEPTH.with(|d| d.set(d.get() + 1));
+            let r = body();
+            LAMBDA_DEPTH.with(|d| d.set(d.get() - 1));
+            return r;
+        }
+        body()
     }
+}
+
+/// With the debugger: Java converts `[x \in S |-> e]` to a `FcnRcdValue`
+/// when it is constructed (Tool.evalAppl OPCODE_nrfs), so the body is
+/// evaluated for each element then (its frames are the constructor's
+/// children). The port keeps the lazy representation (its messages) but
+/// remembers the values. `None` if `v` is not a lazily represented
+/// function constructor or its domain is not enumerable.
+pub fn lambda_memoized(v: &Value) -> Option<VResult<Value>> {
+    let Value::FcnLambda(fl) = v else { return None };
+    let l = fl.as_any().downcast_ref::<LambdaFcn>()?;
+    if !l.excepts.is_empty() || l.memo.is_some() {
+        return None;
+    }
+    let dom = l.domain.elements().ok()?;
+    let mut memo = Vec::with_capacity(dom.len());
+    for d in dom.iter() {
+        match l.apply(d) {
+            Ok(x) => memo.push((d.clone(), x)),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(Ok(Value::FcnLambda(Arc::new(LambdaFcn {
+        spec: l.spec.clone(),
+        domain: l.domain.clone(),
+        bounds: l.bounds.clone(),
+        body: l.body.clone(),
+        env: l.env.clone(),
+        s0: l.s0.clone(),
+        s1: l.s1.clone(),
+        primed: l.primed,
+        excepts: vec![],
+        cm: l.cm,
+        keep_lazy: l.keep_lazy,
+        memo: Some(Arc::new(memo)),
+    }))))
+}
+
+thread_local! {
+    /// With the debugger: the depth of lazily represented functions being
+    /// applied.
+    static LAMBDA_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Is a lazily represented function being applied (the debugger converts
+/// function constructors eagerly only outside of those, where Java's
+/// recursive functions keep their values lazy)?
+pub fn in_lambda_apply() -> bool {
+    LAMBDA_DEPTH.with(|d| d.get() > 0)
 }
 
 /// Tool.getInitStates/getNextStates OPCODE_fa: when `f` is a (not yet
@@ -870,6 +970,7 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         excepts: vec![],
         cm: cur_cm(),
         keep_lazy: crate::coverage::on() && KEEP_LAZY.with(|k| k.get()),
+        memo: None,
     })))
 }
 
@@ -1325,9 +1426,12 @@ fn arg_slot(ctx: &Ctx, a: &IrRef, env: &Env, nocache: bool) -> VResult<Slot> {
             cm: cur_cm(),
         })
     };
-    if cur_cm() != crate::coverage::NONE {
+    if cur_cm() != crate::coverage::NONE
+        || HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0
+    {
         // Like TLC's LazyValue: every argument that is an OpApplNode is
-        // evaluated (and counted) in the call site's cost model.
+        // evaluated (and counted) in the call site's cost model (and, with
+        // the debugger, shown as a frame when it is forced).
         return Ok(match &a.kind {
             IrKind::Lit(v) if !crate::coverage::is_appl(a) => Slot::Val(v.clone()),
             IrKind::Local(k) => match env.resolved(*k) {
@@ -2268,6 +2372,15 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         CallLocal(k, args) => call_local(ctx, env, *k, args),
         ApplyOp(f, args) => {
             let fv = eval(ctx, f, env)?;
+            // DebugTool: like Java, a user-defined operator argument gets
+            // its arguments as LazyValues (frames in the order Java pushes).
+            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
+                if let Value::Op(o) = &fv {
+                    if let Some(r) = o.call_lazy(ctx, args, env) {
+                        return r;
+                    }
+                }
+            }
             let vals = args.iter().map(|a| eval(ctx, a, env)).collect::<VResult<Vec<_>>>()?;
             match fv {
                 Value::Op(o) => o.call(&vals),
@@ -2304,7 +2417,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Lambda(n, body) => Ok(Value::Op(Arc::new(Closure {
             spec: ctx.spec.clone(),
-            kind: ClosureKind::Lambda(*n, body.clone(), env.clone()),
+            kind: ClosureKind::Lambda(*n, body.clone(), env.clone(), ir.span),
             s0: ctx.s0.snapshot(),
             s1: ctx.s1.snapshot(),
         }))),
@@ -2671,7 +2784,29 @@ pub fn bind_args_nocache(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
     bind_args_onto(ctx, args, env, &Env::empty(), true)
 }
 
+/// The value of the zero-arity LET definition `defs[j]` (whose body is
+/// evaluated in `def_env`) without caching it (the debugger's `unlazy`).
+pub fn let_value_nocache(ctx: &Ctx, defs: &[LetDef], j: usize, def_env: &Env) -> VResult<Value> {
+    let d = &defs[j];
+    match &d.fcn {
+        Some((bounds, body)) => make_lambda_fcn(ctx, bounds, body, def_env),
+        None => eval(ctx, &d.body, def_env),
+    }
+}
+
 /// Like [`push_let`], but the slots never cache their values.
+/// The LET operator `defs[j]` (with parameters) as an operator value whose
+/// body is evaluated in `def_env` and the states of `ctx` (the debugger binds
+/// a debug expression's parameter to it).
+pub fn let_closure(ctx: &Ctx, defs: &Arc<Vec<LetDef>>, j: usize, def_env: &Env) -> Value {
+    Value::Op(Arc::new(Closure {
+        spec: ctx.spec.clone(),
+        kind: ClosureKind::Let(defs.clone(), j, def_env.clone()),
+        s0: ctx.s0.snapshot(),
+        s1: ctx.s1.snapshot(),
+    }))
+}
+
 pub fn push_let_nocache(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
     let mut e = env.clone();
     for j in 0..defs.len() {
@@ -2819,6 +2954,13 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
         }
         _ => {
             let f = lookup(ctx, env, k)?;
+            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
+                if let Value::Op(o) = &f {
+                    if let Some(r) = o.call_lazy(ctx, args, env) {
+                        return r;
+                    }
+                }
+            }
             let vals = args
                 .iter()
                 .map(|a| eval(ctx, a, env))
@@ -2911,6 +3053,7 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                         excepts,
                         cm: l.cm,
                         keep_lazy: l.keep_lazy,
+                        memo: l.memo.clone(),
                     })))
                 }
                 None => Err(gen_err("EXCEPT on this function value is not supported")),

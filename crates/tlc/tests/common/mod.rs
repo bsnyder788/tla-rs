@@ -13,6 +13,9 @@
 
 pub mod dbg;
 pub mod overrides;
+pub mod values;
+#[allow(unused_imports)]
+pub use values::{state_vals, Val};
 
 use std::fmt::Debug;
 use std::path::PathBuf;
@@ -44,6 +47,14 @@ pub struct ModelCheckerTestCase {
     pub output: String,
     /// TLC ran with `-debugger` (Java: `TLCState.Empty instanceof TLCStateMutExt`).
     pub extended: bool,
+    /// The `TLCSet` registers of every worker at the end of the run
+    /// (`registers[i][w]`: register `i` of worker `w`; Java:
+    /// `TLCGlobals.mainChecker.getAllValue(i)`).
+    pub registers: Vec<Vec<Option<tlc::value::Value>>>,
+    /// `getStateWriter()` overridden to observe the flags of the
+    /// `writeState(state, successor, stateFlags, action, pred)` calls: their
+    /// union (see `Setup::record_state_writer_flags`).
+    pub state_writer_flags: u16,
 }
 
 pub struct Setup {
@@ -107,6 +118,16 @@ pub struct Setup {
     /// Jars on the classpath whose TLA+ modules TLC resolves (extracted
     /// into a temporary directory added to the module search path).
     pub lib_jars: Vec<PathBuf>,
+    /// `beforeSetUp()` rewrites a file of the model directory (and
+    /// `beforeTearDown()` restores it): the file and its (token,
+    /// replacement) pairs. The port rewrites a copy of the directory.
+    pub model_edits: Option<(String, Vec<(String, String)>)>,
+    /// `getStateWriter()` wraps the `-dump` writer to observe the flags it
+    /// is written with.
+    pub record_state_writer_flags: bool,
+    /// `getLivenessThreshold()` overridden to return TLC's default
+    /// (`TLCGlobals.livenessThreshold`) instead of `Double.MAX_VALUE`.
+    pub default_liveness_threshold: bool,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
@@ -312,7 +333,38 @@ impl Setup {
             no_debugger: false,
             overrides: None,
             lib_jars: vec![],
+            model_edits: None,
+            record_state_writer_flags: false,
+            default_liveness_threshold: false,
         }
+    }
+    /// `getLivenessThreshold()` returns `TLCGlobals.livenessThreshold`:
+    /// liveness is checked periodically on the incomplete state graph.
+    pub fn default_liveness_threshold(mut self) -> Self {
+        self.default_liveness_threshold = true;
+        self
+    }
+    /// `getStateWriter(sw)` overridden to return the same `-dump` writer
+    /// that notes the flags of its `writeState(state, successor,
+    /// stateFlags, action, pred)` calls (`ModelCheckerTestCase::
+    /// state_writer_flagged`).
+    pub fn record_state_writer_flags(mut self) -> Self {
+        self.record_state_writer_flags = true;
+        self
+    }
+    /// `beforeSetUp()` replaces tokens in the model file `file`
+    /// (Github432Test.createConfigFile): line by line, the first line that
+    /// contains a token not replaced yet (tokens tried in the given order)
+    /// has the token's first occurrence replaced; every token is replaced
+    /// at most once.
+    pub fn replace_in_model_file(mut self, file: &str, reps: &[(&str, &str)]) -> Self {
+        self.model_edits = Some((
+            file.to_string(),
+            reps.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+        ));
+        self
     }
     /// `doCheckpoint()` overridden (minutes).
     pub fn checkpoint(mut self, minutes: i64) -> Self {
@@ -458,7 +510,11 @@ impl Setup {
         // is infinite) if a run takes longer than 3s; the tests' expectations
         // assume runs end before that (Java's build excludes the slow ones).
         // Use infinity so that no periodic check depends on the run time.
-        tlc::liveness::set_liveness_threshold(f64::INFINITY);
+        tlc::liveness::set_liveness_threshold(if self.default_liveness_threshold {
+            tlc::liveness::DEFAULT_LIVENESS_THRESHOLD
+        } else {
+            f64::INFINITY
+        });
         let r = self.run_locked();
         tlc::liveness::TESTING.store(false, std::sync::atomic::Ordering::Relaxed);
         tlc::liveness::set_liveness_threshold(tlc::liveness::DEFAULT_LIVENESS_THRESHOLD);
@@ -521,6 +577,13 @@ impl Setup {
             .as_ref()
             .map(|extra| translate_pcal(&dir, &self.spec, extra));
         if let Some(d) = &pcal_dir {
+            dir = d.clone();
+        }
+        let edited_dir = self
+            .model_edits
+            .as_ref()
+            .map(|(file, reps)| edit_model_file(&dir, file, reps));
+        if let Some(d) = &edited_dir {
             dir = d.clone();
         }
         let mut args: Vec<String> = vec![];
@@ -617,10 +680,14 @@ impl Setup {
             }
             match a.strip_prefix("states/") {
                 Some(rest) => meta_root().join(rest).to_string_lossy().to_string(),
-                None => a.clone(),
+                None => resolve_base_dir(a),
             }
         }));
-        args.push(dir.join(&self.spec).to_string_lossy().to_string());
+        args.push(
+            dir.join(resolve_base_dir(&self.spec))
+                .to_string_lossy()
+                .to_string(),
+        );
 
         let mut lib_paths = self.lib_paths.clone();
         // Jars on the classpath: their modules are resolved from the
@@ -645,6 +712,13 @@ impl Setup {
         let user_overrides = self.overrides.clone();
         // System.setProperty("tlc2.TLC.stopAfter", ...) (cleared after the run).
         tlc::checkpoint::set_stop_after(self.stop_after);
+        let sw_flags = Arc::new(std::sync::atomic::AtomicU16::new(0));
+        if self.record_state_writer_flags {
+            let f = sw_flags.clone();
+            tlc::dump::set_write_listener(Some(Arc::new(move |flags: u16| {
+                f.fetch_or(flags, std::sync::atomic::Ordering::SeqCst);
+            })));
+        }
         let (tx, rx) = mpsc::channel();
         let recorder = Recorder::new_arc();
         let rec2 = recorder.clone();
@@ -676,6 +750,17 @@ impl Setup {
             .expect("spawn TLC thread");
         let res = rx.recv_timeout(timeout());
         tlc::checkpoint::set_stop_after(None);
+        // The registers TLC's workers hold at the end of the run (read
+        // before another run in this process resets them).
+        let registers = if res.is_ok() {
+            snapshot_registers()
+        } else {
+            vec![]
+        };
+        if self.record_state_writer_flags {
+            tlc::dump::set_write_listener(None);
+        }
+        let state_writer_flags = sw_flags.load(std::sync::atomic::Ordering::SeqCst);
         if let Some((_, d)) = &unzipped {
             if res.is_ok() {
                 let _ = std::fs::remove_dir_all(d);
@@ -687,6 +772,11 @@ impl Setup {
             }
         }
         if let Some(d) = &pcal_dir {
+            if res.is_ok() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+        if let Some(d) = &edited_dir {
             if res.is_ok() {
                 let _ = std::fs::remove_dir_all(d);
             }
@@ -704,6 +794,8 @@ impl Setup {
                     exit_status: code,
                     output,
                     extended: extended || explicit_debugger,
+                    registers,
+                    state_writer_flags,
                 }
             }
             Ok((Err(p), output)) => {
@@ -717,6 +809,19 @@ impl Setup {
             Err(_) => panic!("TLC timed out after {:?} (spec {})", timeout(), self.spec),
         }
     }
+}
+
+/// Every set register of every worker (see `ModelCheckerTestCase::registers`).
+fn snapshot_registers() -> Vec<Vec<Option<tlc::value::Value>>> {
+    let n = tlc::eval::runtime()
+        .registers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|r| r.len())
+        .max()
+        .unwrap_or(0);
+    (0..n).map(tlc::modules::get_all_value).collect()
 }
 
 /// Extract the zip archive `zip` into `dest` (stored and deflated entries).
@@ -764,6 +869,26 @@ pub fn unzip(zip: &std::path::Path, dest: &std::path::Path) {
         }
         std::fs::write(&out, bytes).expect("zip: write");
     }
+}
+
+/// `CommonTestCase.BASE_DIR` (the Java project's root) in a path: its
+/// `test-model/` is `tests/test-model`, its `test/tla2sany/` (SANY's test
+/// specs) `crates/tla-front/tests`.
+pub fn resolve_base_dir(p: &str) -> String {
+    let Some(rest) = p.strip_prefix("${BASE_DIR}/") else {
+        return p.to_string();
+    };
+    if let Some(r) = rest.strip_prefix("test-model/") {
+        return base_path().join(r).to_string_lossy().to_string();
+    }
+    if let Some(r) = rest.strip_prefix("test/tla2sany/") {
+        let front = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tla-front")
+            .join("tests");
+        return front.join(r).to_string_lossy().to_string();
+    }
+    p.to_string()
 }
 
 /// `TLCGlobals.metaRoot` ("states") of the tests: a directory under the
@@ -819,6 +944,48 @@ fn translate_pcal(src: &std::path::Path, spec: &str, extra: &[String]) -> PathBu
     dir
 }
 
+/// A copy of the model directory `src` in which `file` has its tokens
+/// replaced (see `Setup::replace_in_model_file`).
+fn edit_model_file(src: &std::path::Path, file: &str, reps: &[(String, String)]) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "tlc-model-{}-{}-{}",
+        std::process::id(),
+        n,
+        test_name()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create model temp dir");
+    for e in std::fs::read_dir(src).expect("read model dir").flatten() {
+        if e.path().is_file() {
+            std::fs::copy(e.path(), dir.join(e.file_name())).expect("copy model file");
+        }
+    }
+    let text = std::fs::read_to_string(src.join(file)).expect("read model file");
+    let mut found = vec![false; reps.len()];
+    let mut out = String::new();
+    for line in text.lines() {
+        let hit = reps.iter().enumerate().find_map(|(k, (tok, _))| {
+            (!found[k])
+                .then(|| line.find(tok.as_str()).map(|i| (k, i)))
+                .flatten()
+        });
+        match hit {
+            Some((k, i)) => {
+                found[k] = true;
+                out.push_str(&line[..i]);
+                out.push_str(&reps[k].1);
+                out.push_str(&line[i + reps[k].0.len()..]);
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    std::fs::write(dir.join(file), out).expect("write model file");
+    dir
+}
+
 /// Last `n` lines of `s`.
 pub fn tail(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.lines().collect();
@@ -829,6 +996,23 @@ pub fn tail(s: &str, n: usize) -> String {
 impl ModelCheckerTestCase {
     pub fn recorded(&self, code: i32) -> bool {
         self.recorder.recorded(code)
+    }
+    /// The `AtomicBoolean` of a `getStateWriter` override that is set when
+    /// the writer is written with `flag` (`isSet(stateFlags, flag)`).
+    pub fn state_writer_flagged(&self, flag: u16) -> bool {
+        self.state_writer_flags & flag == flag
+    }
+    /// `TLCGlobals.mainChecker.getAllValue(idx)`: register `idx` of every
+    /// worker (`Val::Null`: not set).
+    pub fn get_all_value(&self, idx: usize) -> Vec<Val> {
+        let workers = tlc::modules::num_workers();
+        match self.registers.get(idx) {
+            Some(r) => r
+                .iter()
+                .map(|v| v.as_ref().map(Val::from).unwrap_or(Val::Null))
+                .collect(),
+            None => vec![Val::Null; workers],
+        }
     }
     /// `CommonTestCase.isExtendedTLCState()`.
     pub fn is_extended_tlc_state(&self) -> bool {

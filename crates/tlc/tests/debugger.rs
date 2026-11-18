@@ -337,7 +337,12 @@ mod dap_e2e {
     #[test]
     fn dap_session_with_tlc_binary() {
         let dir = super::common::base_path().join("debug");
-        let port = super::common::free_port();
+        // `port=0`: TLC binds a free port itself and prints it. (A port
+        // picked by the test and released before TLC binds it could be
+        // taken by a concurrently started TLC -- e.g. another test's
+        // `-debugger nosuspend,port=N,nohalt` -- which TLC silently ignores
+        // like Java; the client then talked to the other TLC, which closed
+        // the connection when it finished.)
         let meta = std::env::temp_dir().join(format!("tlc-dap-e2e-{}", std::process::id()));
         let mut child = Command::new(env!("CARGO_BIN_EXE_tlc"))
             .args([
@@ -347,7 +352,7 @@ mod dap_e2e {
                 "-config",
                 "Debug03.tla",
                 "-debugger",
-                &format!("port={}", port),
+                "port=0",
                 "Debug03.tla",
             ])
             .current_dir(&dir)
@@ -363,7 +368,27 @@ mod dap_e2e {
                 }
             }
         }
+        // Read the port from "Debugger is listening on 0.0.0.0/0.0.0.0:<port>"
+        // and keep draining TLC's output.
+        let out = child.stdout.take().expect("stdout");
         let mut child = Kill(Some(child));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut all = String::new();
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(p) = line.strip_prefix("Debugger is listening on 0.0.0.0/0.0.0.0:") {
+                    let _ = tx.send(p.trim().parse::<u16>().ok());
+                }
+                all.push_str(&line);
+                all.push('\n');
+            }
+            all
+        });
+        let port = rx
+            .recv_timeout(Duration::from_secs(120))
+            .ok()
+            .flatten()
+            .expect("TLC did not print the debugger's port");
         let mut c = Client::connect(port);
         let (raw, _) = c.request(
             "initialize",
@@ -442,14 +467,24 @@ mod dap_e2e {
             .ends_with("Debug03.tla"));
         // Continue to the breakpoint on line 11 (x' \in 1..9 in Next).
         c.request("continue", "{\"threadId\":0}");
-        c.event("stopped");
-        let (_, j) = c.request("stackTrace", "{\"threadId\":0}");
-        let frames = body(&j)
-            .get("stackFrames")
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .to_vec();
+        // A `stopped` event of the earlier halt at Init may still be queued
+        // (TLC sends one after `launch` and one when it halts), so wait for a
+        // `stopped` after which TLC actually reports frames again.
+        let t0 = Instant::now();
+        let frames = loop {
+            c.event("stopped");
+            let (_, j) = c.request("stackTrace", "{\"threadId\":0}");
+            let f = body(&j)
+                .get("stackFrames")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .to_vec();
+            if !f.is_empty() {
+                break f;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(60), "TLC did not halt");
+        };
         let top = frames[0].clone();
         assert_eq!(Some(11), top.get("line").and_then(|n| n.as_i64()));
         let fid = top.get("id").and_then(|n| n.as_i64()).unwrap();
@@ -492,9 +527,9 @@ mod dap_e2e {
             "{}",
             raw
         );
-        let out = child.0.take().unwrap().wait_with_output().unwrap();
-        assert!(out.status.success(), "{:?}", out.status);
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let status = child.0.take().unwrap().wait().unwrap();
+        assert!(status.success(), "{:?}", status);
+        let stdout = reader.join().unwrap();
         assert!(stdout.contains(&format!(
             "Debugger is listening on 0.0.0.0/0.0.0.0:{}",
             port

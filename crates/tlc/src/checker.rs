@@ -568,6 +568,8 @@ pub fn check_post_conditions(spec: &Arc<Spec>) -> Option<i32> {
 fn check_post_condition_list(spec: &Arc<Spec>, pcs: &[PostCond]) -> Option<i32> {
     for pc in pcs {
         let ctx = Ctx::new(spec, StateView::None, StateView::None);
+        // Tool.eval(post, Context.Empty): DebugTool's constant mode.
+        crate::debug::set_mode(crate::debug::Mode::Const);
         match eval_bool(&ctx, &pc.ir, &Env::empty()) {
             Ok(true) => {}
             Ok(false) => {
@@ -963,7 +965,7 @@ pub fn debug_trace(_s: &Arc<crate::debug::Snap>) -> Option<Vec<crate::debug::fra
         let states = reconstruct_path_actions(&t.spec, &t.init, &t.actions, &t.fp, &fps).ok()?;
         let init_node = crate::debug::instance()
             .and_then(|d| d.spec_info())
-            .and_then(|i| i.init)
+            .and_then(|i| i.init_action)
             .unwrap_or_else(|| Node::at("", Default::default()));
         Some(
             states
@@ -976,6 +978,10 @@ pub fn debug_trace(_s: &Arc<crate::debug::Snap>) -> Option<Vec<crate::debug::fra
                     node: match a {
                         Some(ai) => action_node(&t.spec, &t.actions[ai]),
                         None => init_node.clone(),
+                    },
+                    ctx: match a {
+                        Some(ai) => action_info(&t.spec, &t.actions[ai]).ctx.clone(),
+                        None => vec![],
                     },
                 })
                 .collect(),
@@ -1333,6 +1339,8 @@ pub fn state_fingerprint(spec: &Arc<Spec>, fp64: &Fp64, s: &[Value]) -> VResult<
         }
         Some(view) => {
             let ctx = Ctx::new(spec, StateView::Full(vals), StateView::None);
+            // Tool.eval(view, Context.Empty, state): DebugTool's state mode.
+            crate::debug::set_mode(crate::debug::Mode::State);
             let v = eval(&ctx, view, &Env::empty())?;
             fp = v.fingerprint(fp64, fp)?;
         }
@@ -1421,7 +1429,25 @@ fn eval_alias_inner(
         succ.map(StateView::Full).unwrap_or(StateView::None),
     );
     TRACE_OVERRIDE.with(|t| *t.borrow_mut() = trace.map(|t| t.to_vec()));
-    let r = eval(&ctx, &alias, &Env::empty()).and_then(|v| match v {
+    // Tool.evalAlias(current, successor, prefix): TLCExt!Trace is bound to
+    // a LazySupplierValue in the alias' context (if TLCExt is loaded).
+    let root = match trace {
+        Some(_) if crate::debug::attached() && spec.module_names.iter().any(|m| m == "TLCExt") => {
+            crate::debug::expr::def_location("TLCExt", "Trace").map(|loc| {
+                vec![crate::debug::frame::CtxEntry {
+                    name: "Trace".into(),
+                    val: crate::debug::frame::CtxVal::Node(format!("<LAZY {}>", loc)),
+                }]
+            })
+        }
+        _ => None,
+    };
+    let eval_it = || eval(&ctx, &alias, &Env::empty());
+    let r = match root {
+        Some(root) => crate::debug::with_root_ctx(root, eval_it),
+        None => eval_it(),
+    };
+    let r = r.and_then(|v| match v {
         // Force lazily evaluated fields while TLCGet("level") is set.
         Value::Record(r) => {
             let mut fields = Vec::with_capacity(r.names.len());
@@ -2316,6 +2342,7 @@ impl Checker {
             let suspended = self.par.as_ref().is_none_or(|p| p.sh.queue.suspend_all());
             if suspended {
                 if self.has_live() && self.periodic.runtime_ratio < LIVENESS_RATIO {
+                    self.publish_runtime();
                     let t0 = std::time::Instant::now();
                     match self.with_live(|l| l.periodic_check()) {
                         Some(Ok(crate::liveness::LiveResult::Violated)) => {
@@ -2678,6 +2705,19 @@ impl Checker {
         r.diameter.store(self.stats.depth as i64, Relaxed);
     }
 
+    /// [`Self::update_runtime`] without the sampling of several workers.
+    fn publish_runtime(&self) {
+        if let Some(p) = self.par.as_ref().filter(|p| p.is_worker) {
+            p.sh.counts[p.wid]
+                .0
+                .generated
+                .store(self.stats.generated, std::sync::atomic::Ordering::Relaxed);
+            self.update_runtime_shared();
+            return;
+        }
+        self.update_runtime();
+    }
+
     /// The TLCGet statistics with several workers.
     fn update_runtime_shared(&self) {
         let r = runtime();
@@ -3021,6 +3061,10 @@ impl Checker {
         }
         // Always check liveness properties at the end.
         let (depth, distinct, queued) = (self.depth_total(), self.seen_len(), self.queue_len());
+        if self.live.is_some() {
+            // TLCGet statistics of a POSTCONDITION after a violation.
+            self.publish_runtime();
+        }
         if let Some(live) = &mut self.live {
             mp::print_message(
                 ec::TLC_PROGRESS_STATS,
@@ -3337,7 +3381,12 @@ impl Checker {
                     vec![]
                 }),
                 level: level as i64,
-                action: None,
+                // An initial state has the initial predicate's action.
+                action: if level == 1 {
+                    crate::debug::init_act_info()
+                } else {
+                    None
+                },
                 pred: None,
             });
             crate::debug::set_current(Some(snap.clone()));
@@ -3355,6 +3404,10 @@ impl Checker {
             let mut stop: Option<Outcome> = None;
             let mut perr: Option<EvalError> = None;
             let mut extra = 0u64;
+            let unsat = self.dump && crate::dump::constrained();
+            if unsat {
+                self.install_unsatisfied_dump(cur_idx, level, ai);
+            }
             let r = {
                 let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
                     // Worker.addElement: process each successor as it is generated.
@@ -3384,7 +3437,7 @@ impl Checker {
                 } else {
                     crate::coverage::NONE
                 };
-                crate::coverage::with_cur(root, || {
+                let r = crate::coverage::with_cur(root, || {
                     crate::enumerate::next_states_counted(
                         spec,
                         &action.ir,
@@ -3393,8 +3446,12 @@ impl Checker {
                         &mut sink,
                         &mut extra,
                     )
-                })
+                });
+                r
             };
+            if unsat {
+                crate::enumerate::set_unsatisfied_hook(None);
+            }
             // Tool.getNextStates (OPCODE_cdot) counts intermediate states
             // as generated before the composed successors are processed.
             self.stats.generated += extra;
@@ -3444,6 +3501,11 @@ impl Checker {
                 crate::dump::write_stuttering(spec, &cur, cur_fp, level);
             }
             let items = ls.items();
+            if has_post_conditions() {
+                // A violation found here runs the POSTCONDITIONs: TLCGet
+                // statistics include cur's successors (Worker.statesGenerated).
+                self.publish_runtime();
+            }
             let r = self
                 .with_live(|l| l.add_next_state(&cur, cur_fp, &items))
                 .unwrap_or(Ok(false));
@@ -3746,6 +3808,12 @@ impl Checker {
                 return Err(e);
             }
         };
+        if !in_model && self.dump && crate::dump::constrained() {
+            if let Err(e) = self.dump_not_in_model(cur, cur_idx, level, &s, ai) {
+                self.err_succ = Some(s.clone());
+                return Err(e);
+            }
+        }
         let mut unseen = true;
         let mut fp = 0;
         let s = Arc::new(s);
@@ -3831,14 +3899,18 @@ impl Checker {
                         break;
                     }
                     if in_model {
-                        self.print_trace(succ_idx, &s[..], None)?;
+                        // ModelChecker.printTraceAndStop: trace.printTrace(curState,
+                        // succState), which does not recreate an initial curState
+                        // (whose recreation can differ, e.g. if ASSUMEs drew
+                        // random numbers before the initial states were computed).
+                        self.print_trace(cur_idx, &cur[..], Some(&s))?;
                         self.do_post_condition(succ_idx, None, true);
                     } else {
                         self.print_trace(cur_idx, &cur[..], Some(&s))?;
                         self.do_post_condition(cur_idx, Some(&s), true);
                     }
-                    // InvariantViolatedException: markInvariantViolatedFrame.
-                    crate::debug::violated();
+                    // Unlike simulation, Java's DebugTool does not mark an
+                    // invariant-violated frame here (checked against Java).
                     return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR)));
                 }
             }
@@ -3881,13 +3953,13 @@ impl Checker {
                     break;
                 }
                 if unseen && in_model {
-                    self.print_trace(succ_idx, &s[..], None)?;
+                    // trace.printTrace(curState, succState) (see above).
+                    self.print_trace(cur_idx, &cur[..], Some(&s))?;
                     self.do_post_condition(succ_idx, None, true);
                 } else {
                     self.print_trace(cur_idx, &cur[..], Some(&s))?;
                     self.do_post_condition(cur_idx, Some(&s), true);
                 }
-                crate::debug::violated();
                 return Ok(Some(Outcome::Error(
                     ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
                 )));
@@ -4291,10 +4363,121 @@ impl Checker {
         );
     }
 
+    /// `Worker.addUnsatisfiedState` with a constrained `-dump` writer:
+    /// `writeState(cur, succ, IsNotInModel, action, pred)` for each
+    /// successor of action `ai` whose conjunct `pred` is false once all
+    /// variables are assigned (`Tool.processUnsatisfied`).
+    #[cold]
+    #[inline(never)]
+    fn install_unsatisfied_dump(&self, cur_idx: u64, level: u32, ai: usize) {
+        let spec = self.m.spec.clone();
+        let fp64 = self.m.fp.clone();
+        let action = self.m.actions.get(ai).cloned();
+        let cur_fp = self.trace_rec(cur_idx).fp;
+        crate::enumerate::set_unsatisfied_hook(Some(Box::new(
+            move |succ: &[Value], pred: &IrRef| {
+                if let Ok(sfp) = state_fingerprint(&spec, &fp64, succ) {
+                    crate::dump::write_not_in_model(
+                        &spec,
+                        cur_fp,
+                        level,
+                        succ,
+                        sfp,
+                        action.as_ref(),
+                        &location(&spec, pred),
+                    );
+                }
+            },
+        )));
+    }
+
+    /// `Worker.addElement` for a successor `s` the constraints exclude, with
+    /// a constrained `-dump` writer: `writeState(cur, s, IsNotInModel,
+    /// action, constraint)` for each state constraint `s` violates and each
+    /// action constraint `cur -> s` violates.
+    #[cold]
+    #[inline(never)]
+    fn dump_not_in_model(
+        &self,
+        cur: &[Value],
+        cur_idx: u64,
+        level: u32,
+        s: &[Value],
+        ai: usize,
+    ) -> VResult<()> {
+        let spec = &self.m.spec;
+        let cur_fp = self.trace_rec(cur_idx).fp;
+        let mut fp = None;
+        let mut write = |me: &Self, pred: &IrRef| -> VResult<()> {
+            let sfp = match fp {
+                Some(f) => f,
+                None => {
+                    let f = me.fingerprint(s)?;
+                    fp = Some(f);
+                    f
+                }
+            };
+            crate::dump::write_not_in_model(
+                spec,
+                cur_fp,
+                level,
+                s,
+                sfp,
+                me.m.actions.get(ai),
+                &location(spec, pred),
+            );
+            Ok(())
+        };
+        for (i, c) in self.m.constraints.iter().enumerate() {
+            // tool.isInModel(sConstraints[i], succState)
+            crate::debug::set_mode(crate::debug::Mode::State);
+            let ok = if crate::coverage::on() {
+                let r = crate::coverage::with_model(|m| m.constraints[i]);
+                let ok = self.holds_cov(r, c, &Env::empty(), s, None)?;
+                if let Some(r) = r {
+                    if ok {
+                        crate::coverage::inc_secondary(r, 1);
+                    } else {
+                        crate::coverage::inc(r);
+                    }
+                }
+                ok
+            } else {
+                self.holds(constraint_body(spec, c), s, None)?
+            };
+            if !ok {
+                write(self, constraint_body(spec, c))?;
+            }
+        }
+        for (i, c) in self.m.action_constraints.iter().enumerate() {
+            // tool.isInActions(aConstraints[i], curState, succState)
+            let ok = self.at_level(level, |me| -> VResult<bool> {
+                if crate::coverage::on() {
+                    let r = crate::coverage::with_model(|m| m.action_constraints[i]);
+                    let ok = me.holds_cov(r, c, &Env::empty(), cur, Some(s))?;
+                    if let Some(r) = r {
+                        if ok {
+                            crate::coverage::inc_secondary(r, 1);
+                        } else {
+                            crate::coverage::inc(r);
+                        }
+                    }
+                    Ok(ok)
+                } else {
+                    me.holds(constraint_body(spec, c), cur, Some(s))
+                }
+            })?;
+            if !ok {
+                write(self, constraint_body(spec, c))?;
+            }
+        }
+        Ok(())
+    }
+
     /// `Tool.getState(s, s0)`: the label of the first action that generates
     /// `s` from `prev`.
-    fn step_label(&self, prev: &[Value], s: &[Value]) -> VResult<String> {
-        step_label_of(&self.m, prev, s)
+    fn step_label(&self, prev: &[Value], s: &[Value], level: usize) -> VResult<String> {
+        step_label_of(&self.m, prev, s, level)
     }
 
     /// `Worker.doPostCondition`: check the postconditions with the
@@ -4308,12 +4491,15 @@ impl Checker {
                 // trace and `tool.getState`) even without postconditions.
                 if let Ok(states) = self.reconstruct(idx) {
                     if let (Some(s), Some(last)) = (extra, states.last()) {
-                        let _ = self.step_label(&last.0, s);
+                        let _ = self.step_label(&last.0, s, states.len());
                     }
                 }
             }
             return;
         }
+        // TLCGet("generated") etc.: the statistics up to this successor
+        // (Java's workers count statesGenerated in addElement).
+        self.publish_runtime();
         let spec = self.m.spec.clone();
         let Ok(states) = self.reconstruct(idx) else {
             return;
@@ -4322,7 +4508,7 @@ impl Checker {
             states.into_iter().map(|(s, i)| (Arc::new(s), i)).collect();
         if let Some(s) = extra {
             let prev = all.last().unwrap().0.clone();
-            let Ok(info) = self.step_label(&prev, s) else {
+            let Ok(info) = self.step_label(&prev, s, all.len()) else {
                 return;
             };
             all.push((Arc::new(s.to_vec()), info));
@@ -4397,7 +4583,7 @@ fn print_trace_states(
         states.into_iter().map(|(s, i)| (Arc::new(s), i)).collect();
     if let Some(s) = extra {
         let prev = all.last().unwrap().0.clone();
-        let info = step_label_of(m, &prev, s)?;
+        let info = step_label_of(m, &prev, s, all.len())?;
         all.push((Arc::new(s.to_vec()), info));
     }
     let n = all.len();
@@ -4425,7 +4611,27 @@ fn print_trace_states(
 
 /// `Tool.getState(s, s0)`: the label of the first action that generates `s`
 /// from `prev`.
-pub(crate) fn step_label_of(m: &Model, prev: &[Value], s: &[Value]) -> VResult<String> {
+/// `prev` is the `level`-th state of its behavior; like `Tool.getState(s,
+/// s0)` (`IdThread.setCurrentState(s0)`), the successors are generated with
+/// the random generator seeded from `prev` (RandomElement & co.).
+pub(crate) fn step_label_of(
+    m: &Model,
+    prev: &[Value],
+    s: &[Value],
+    level: usize,
+) -> VResult<String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let saved_level = runtime().level.load(Relaxed);
+    let r = (|| -> VResult<String> {
+        runtime().level.store(level as i64, Relaxed);
+        crate::modules::set_current_state_fp(Some(state_fingerprint(&m.spec, &m.fp, prev)?));
+        step_label_of0(m, prev, s)
+    })();
+    runtime().level.store(saved_level, Relaxed);
+    r
+}
+
+fn step_label_of0(m: &Model, prev: &[Value], s: &[Value]) -> VResult<String> {
     let spec = m.spec.clone();
     for (ai, a) in m.actions.iter().enumerate() {
         let mut hit = false;

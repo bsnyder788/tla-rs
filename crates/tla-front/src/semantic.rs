@@ -118,6 +118,56 @@ pub mod code {
     pub const PLUSCAL_TRANSLATION_CHANGED_SINCE_LAST_TRANSLATION: u32 = 4805;
 }
 
+/// The standard values of `tla2sany.semantic.ErrorCode`
+/// (`ErrorCode.isStandardValue`).
+pub const STANDARD_VALUES: &[u32] = &[
+    4003, 4004, 4005, 4200, 4201, 4202, 4203, 4204, 4205, 4206, 4220, 4221, 4222, 4223, 4224, 4240,
+    4241, 4242, 4243, 4244, 4245, 4246, 4247, 4260, 4261, 4262, 4270, 4271, 4272, 4273, 4274, 4275,
+    4290, 4291, 4292, 4293, 4294, 4310, 4311, 4312, 4313, 4314, 4315, 4330, 4331, 4332, 4333, 4334,
+    4335, 4336, 4337, 4350, 4351, 4352, 4353, 4354, 4355, 4356, 4357, 4800, 4801, 4802, 4803, 4804,
+    4805,
+];
+
+/// `ErrorCode.isStandardValue(code)`.
+pub fn is_standard_value(c: u32) -> bool {
+    STANDARD_VALUES.contains(&c)
+}
+
+/// `SanySettings.suppressedCodes` / `messagesAsErrorCodes` (TLC's
+/// `-suppressMessages` / `-messagesAsErrors` for SANY codes).
+#[derive(Clone, Debug, Default)]
+pub struct MessageControls {
+    pub suppressed: HashSet<u32>,
+    pub as_errors: HashSet<u32>,
+}
+
+impl MessageControls {
+    /// `SANY.reportMessages` of the visible (`filterVisibleMessages`)
+    /// `messages`: the non-elevated ones first, then the elevated ones
+    /// ("Warning treated as error"). Returns whether any was elevated.
+    fn report(&self, out: &mut String, messages: &[&ErrorDetails]) -> bool {
+        let mut elevated = false;
+        for m in messages {
+            if !self.as_errors.contains(&m.code) {
+                out.push_str(&format!("{}\n\n\n\n", m));
+            }
+        }
+        for m in messages {
+            if self.as_errors.contains(&m.code) {
+                out.push_str(&format!("Warning treated as error: {}\n\n\n\n", m));
+                elevated = true;
+            }
+        }
+        elevated
+    }
+    fn visible<'a>(&self, messages: Vec<&'a ErrorDetails>) -> Vec<&'a ErrorDetails> {
+        messages
+            .into_iter()
+            .filter(|m| !self.suppressed.contains(&m.code))
+            .collect()
+    }
+}
+
 pub fn severity(c: u32) -> ErrorLevel {
     if c >= 4800 {
         ErrorLevel::Warning
@@ -2961,6 +3011,11 @@ fn is_library_module(m: &Module) -> bool {
 /// TLC): per module, the cumulative `*** Warnings` / `Semantic errors`
 /// blocks; then, if there are no errors, the linter's warnings.
 pub fn sany_report(ms: &ModuleSet) -> SanyReport {
+    sany_report_with(ms, &MessageControls::default())
+}
+
+/// [`sany_report`] with SANY's per-code message controls.
+pub fn sany_report_with(ms: &ModuleSet, ctl: &MessageControls) -> SanyReport {
     let mut a = Analyzer::new(ms);
     if let Some(root) = ms.get_parsed(&ms.root) {
         let root = root.clone();
@@ -3038,6 +3093,8 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
     let mut out = String::new();
     let mut error_output = String::new();
     let mut shown = Errors::new();
+    // A warning treated as an error (SEMANTIC_ANALYSIS_OR_LEVEL_CHECKING_FAILURE).
+    let mut elevated = false;
     for m in &order {
         let mine: Vec<&ErrorDetails> = msgs
             .iter()
@@ -3053,12 +3110,10 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
             }
         }
         if shown.num_messages() > 0 {
-            let ws = shown.warning_details();
+            let ws = ctl.visible(shown.warning_details());
             if !ws.is_empty() {
                 out.push_str(&format!("*** Warnings: {}\n\n", ws.len()));
-                for w in ws {
-                    out.push_str(&format!("{}\n\n\n\n", w));
-                }
+                elevated |= ctl.report(&mut out, &ws);
             }
             let es = shown.error_details();
             if !es.is_empty() {
@@ -3071,8 +3126,9 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
             }
         }
     }
-    let failed = shown.is_failure();
+    let mut failed = shown.is_failure() || elevated;
     if !failed {
+        let mut lint: Vec<ErrorDetails> = vec![];
         // Linter.lintRecords for every non-standard module.
         for m in &a.file_order {
             let Some(md) = ms.get_parsed(m) else { continue };
@@ -3124,11 +3180,14 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
                         location: r.field_locs[i].clone(),
                         message: msg,
                     };
-                    out.push_str(&format!("{}\n\n\n\n", d));
                     shown.add(d.code, Some(&d.location), d.message.clone());
+                    lint.push(d);
                 }
             }
         }
+        // Print linting warnings, respecting suppressed/elevated codes.
+        let lint = ctl.visible(lint.iter().collect());
+        failed |= ctl.report(&mut out, &lint);
     }
     SanyReport {
         output: out,

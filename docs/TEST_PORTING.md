@@ -14,11 +14,11 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 119 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 94 |
 | Unit tests ported by hand | 30 | 304 | 304 | 13 |
 | Ported in `crates/tla-front/tests` (data-driven) | 29 | 75 | see below | see below |
 | Not yet ported | 125 | 796 | 0 | - |
-| **All** | 890 | 1883 | 1012 | 132 |
+| **All** | 890 | 1883 | 1012 | 107 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -27,30 +27,30 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | Tests | Reason (first) |
 |---:|---|
 | 19 | ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking. |
-| 10 | port: hand-ported in tests/debugger_cases.rs |
-| 7 | port: local of type Map<UniqueString,IValue> |
-| 5 | port: uses the Java Tool API on the generated TE spec |
-| 5 | port: postfix ++/-- |
-| 5 | port: call of state(...) |
+| 13 | port: hand-ported in tests/debugger_cases.rs |
+| 5 | port: hand-ported in tests/te_spec.rs (the tests use the Java Tool API on the generated TE spec, mapped onto d |
 | 4 | ignored in Java: TESpec Bug |
-| 4 | port: overrides beforeSetUp() in Github432Test |
-| 3 | port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW b |
 | 3 | ignored in Java: no reason given |
 | 3 | port: hand-ported in tests/dump_states.rs |
 | 3 | ignored in Java: FP64 only uses the low byte of each char |
 | 2 | ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC also writes the TE spec assertNoTE |
-| 2 | port: unknown identifier `Values` |
+| 2 | port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets whe |
 | 2 | ignored in Java: https://github.com/tlaplus/tlaplus/pull/588#issuecomment-821745313 |
 | 2 | port: hand-ported in tests/distributed.rs |
-| 2 | port: local of type ILiveCheck |
+| 2 | port: inspects Java's liveness behavior graph (ILiveCheck.getChecker(0).getDiskGraph(): DiskGraph nodes, Graph |
 | 1 | ignored in Java: excluded in customBuild.xml (takes too long); its TLC_STATS/TLC_SEARCH_DEPTH assertions are " |
 | 1 | ignored in Java: excluded in customBuild.xml as a known test failure (TLC stops with an Assert failure, exit 1 |
 | 1 | ignored in Java: excluded in customBuild.xml as a known test failure (test-model/pcal/TestPCandStack.tla does  |
 | 1 | ignored in Java: never run by the Java build (not **/*Test*.java); with more than one worker (availableProcess |
-| 1 | port: overrides getStateWriter() in DotConstrainedTest |
-| 1 | port: overrides beforeSetUp() in ElevatedSanyWarning |
 | 1 | ignored in Java: TESpec Bug - Monolith |
 | 1 | ignored in Java: S /\ L1 /\ L2 => L1 /\ L2 is not yet supported because composing the warning requires some th |
+| 1 | ignored in Java: S /\ L1 /\ L2 => L1 is not yet supported. |
+| 1 | port: field access ('field', ('name', 'NullPointerException'), 'class') |
+| 1 | port: hand-ported in tests/counterexample.rs |
+| 1 | port: overrides beforeSetUp() in Github1476Test |
+| 1 | ignored in Java: https://github.com/tlaplus/tlaplus/issues/1487 |
+| 1 | port: overrides beforeSetUp() in Github1487InfiniteTest |
+| 1 | port: overrides beforeSetUp() in Github1487Test |
 
 ## ModelCheckerTestCase descendants (generated)
 
@@ -141,23 +141,23 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `pcal.ULFactorial2Test` | `ported_pcal.rs` | 1 | ported |
 | `pcal.ULQuicksortMacroTest` | `ported_pcal.rs` | 1 | ported |
 | `pcal.UniprocDefineTest` | `ported_pcal.rs` | 1 | ported |
-| `tlc2.TraceExpressionSpecDeadlockTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
-| `tlc2.TraceExpressionSpecLassoTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
-| `tlc2.TraceExpressionSpecRuntimeTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
-| `tlc2.TraceExpressionSpecSafetyBFSTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
-| `tlc2.TraceExpressionSpecSafetySimTest` | `ported_misc.rs` | 1 | ignored: port: uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs |
+| `tlc2.TraceExpressionSpecDeadlockTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/te_spec.rs (the tests use the Java Tool API on the generated TE spec, mapped onto driver::build and enumerate) |
+| `tlc2.TraceExpressionSpecLassoTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/te_spec.rs (the tests use the Java Tool API on the generated TE spec, mapped onto driver::build and enumerate) |
+| `tlc2.TraceExpressionSpecRuntimeTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/te_spec.rs (the tests use the Java Tool API on the generated TE spec, mapped onto driver::build and enumerate) |
+| `tlc2.TraceExpressionSpecSafetyBFSTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/te_spec.rs (the tests use the Java Tool API on the generated TE spec, mapped onto driver::build and enumerate) |
+| `tlc2.TraceExpressionSpecSafetySimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/te_spec.rs (the tests use the Java Tool API on the generated TE spec, mapped onto driver::build and enumerate) |
 | `tlc2.debug.Debug02Test` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.Debug03SimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.Debug03Test` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.Debug04SimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
-| `tlc2.debug.Debug05SimTest` | `ported_misc.rs` | 1 | ignored: port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and or... |
+| `tlc2.debug.Debug05SimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.EWD840DebuggerSimTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.EWD840DebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.EWD840ErrorActionDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.EWD840ErrorDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
-| `tlc2.debug.EWD998ChanDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and or... |
+| `tlc2.debug.EWD998ChanDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.EWD998TraceDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
-| `tlc2.debug.EchoDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: inline/hit-count/VIEW breakpoints whose frame contexts and or... |
+| `tlc2.debug.EchoDebuggerTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.debug.ExpressionBreakpointTest` | `ported_misc.rs` | 1 | ignored: port: hand-ported in tests/debugger_cases.rs |
 | `tlc2.module.ConstantContextTLCCacheTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.module.JsonTest` | `ported_misc.rs` | 1 | ported |
@@ -192,8 +192,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.AssignmentNext3Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.AssignmentNextTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.BagsTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.BugzillaBug279Test` | `ported_tool.rs` | 1 | ignored: port: unknown identifier `Values` |
-| `tlc2.tool.BugzillaBug279Test_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: unknown identifier `Values` |
+| `tlc2.tool.BugzillaBug279Test` | `ported_tool.rs` | 1 | ignored: port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` ... |
+| `tlc2.tool.BugzillaBug279Test_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` ... |
 | `tlc2.tool.CdotWithContextATest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.CdotWithContextBTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.CdotWithContextCTest` | `ported_tool.rs` | 1 | ported |
@@ -235,9 +235,9 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.DiffTraceTypeChangeLassoTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.DiffTraceTypeChangeTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.DistributedTrace` | `ported_tool.rs` | 1 | ignored: ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC also writes the TE spec assertNoTESpec forbids and exits 12, not SUCCESS |
-| `tlc2.tool.DotConstrainedTest` | `ported_tool.rs` | 1 | ignored: port: overrides getStateWriter() in DotConstrainedTest; setup: field access ('field', ('name', 'DotConstrainedTest'), 'class'); unknown identifier `... |
+| `tlc2.tool.DotConstrainedTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.DumpAsDotTest` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/dump_states.rs |
-| `tlc2.tool.ElevatedSanyWarning` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in ElevatedSanyWarning; setup: unknown identifier `TEST_SPEC_PATH` |
+| `tlc2.tool.ElevatedSanyWarning` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.EmptyExistentialQuantifierTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.EmptySetEqAssumeTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.EmptySetEqStatesRcdTest` | `ported_tool.rs` | 1 | ported |
@@ -312,10 +312,10 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github179cTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github297Test` | `ported_tool.rs` | 1 | ignored: ignored in Java: no reason given |
 | `tlc2.tool.Github361Test` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github362Test` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github362Test |
+| `tlc2.tool.Github362Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github391Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github407Test` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/dump_states.rs |
-| `tlc2.tool.Github432Test` | `ported_tool.rs` | 4 | ignored: port: overrides beforeSetUp() in Github432Test; overrides beforeTearDown() in Github432Test; overrides assertExitStatus() in Github432Test |
+| `tlc2.tool.Github432Test` | `ported_tool.rs` | 4 | ported |
 | `tlc2.tool.Github461Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github461Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.Github525Test` | `ported_tool.rs` | 1 | ported |
@@ -366,7 +366,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github817eTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github819Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github849Test` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github858Test` | `ported_tool.rs` | 1 | ignored: port: setup: field access ('field', ('name', 'Github858Test'), 'class'); call of assertState(...) |
+| `tlc2.tool.Github858Test` | `ported_tool.rs` | 1 | ignored: port: call of assertState(...) |
 | `tlc2.tool.Github866Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github971aTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github971aTest |
 | `tlc2.tool.Github971bTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github971bTest |
@@ -416,31 +416,31 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.PossibleTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.PostAssumptionTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.PostConditionsFailTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.PostConditionsTest` | `ported_tool.rs` | 1 | ignored: port: unknown identifier `reg100`; instanceof; unknown identifier `reg101` |
+| `tlc2.tool.PostConditionsTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.PrintTraceExceptionTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.PrintTraceRaceTest` | `ported_tool.rs` | 1 | ignored: port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment |
-| `tlc2.tool.PrintTraceRaceTest_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment |
+| `tlc2.tool.PrintTraceRaceTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.PrintTraceRaceTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.RandomElementSimulationTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.RandomElementSimulationTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.RandomElementT4Test` | `ported_tool.rs` | 1 | ignored: port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'... |
-| `tlc2.tool.RandomElementT4Test_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'... |
+| `tlc2.tool.RandomElementT4Test` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.RandomElementT4Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.RandomElementTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.RandomElementTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.RandomElementXandYTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.RandomElementXandYTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.RandomSubsetATest` | `ported_tool.rs` | 1 | ignored: port: call of state(...) |
-| `tlc2.tool.RandomSubsetATest_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: call of state(...) |
-| `tlc2.tool.RandomSubsetBTest` | `ported_tool.rs` | 1 | ignored: port: call of state(...) |
-| `tlc2.tool.RandomSubsetBTest_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: call of state(...) |
+| `tlc2.tool.RandomSubsetATest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.RandomSubsetATest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
+| `tlc2.tool.RandomSubsetBTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.RandomSubsetBTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.RandomSubsetEmptyTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.RandomSubsetNextT4Test` | `ported_tool.rs` | 1 | ignored: port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'... |
-| `tlc2.tool.RandomSubsetNextT4Test_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'... |
+| `tlc2.tool.RandomSubsetNextT4Test` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.RandomSubsetNextT4Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.RandomSubsetNextTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.RandomSubsetNextTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.RandomSubsetNextTuplesTest` | `ported_tool.rs` | 1 | ignored: port: local of type Map<UniqueString,IValue>; postfix ++/--; local of type TupleValue; field access ('field', ('name', 'tuple'), 'elems') |
+| `tlc2.tool.RandomSubsetNextTuplesTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.RandomSubsetSetOfFcnsTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.RandomSubsetTest` | `ported_tool.rs` | 1 | ignored: port: local of type Map<UniqueString,IValue>; unknown identifier `firstState`; local of type IntValue; field access ('field', ('name', 'firstX'), 'v... |
-| `tlc2.tool.RandomSubsetTest_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: local of type Map<UniqueString,IValue>; unknown identifier `firstState`; local of type IntValue; field access ('field', ('name', 'firstX'), 'v... |
+| `tlc2.tool.RandomSubsetTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.RandomSubsetTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.SetPredValueTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.StandardModulesTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.SubsetEqTest` | `ported_tool.rs` | 1 | ported |
@@ -510,8 +510,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.April21Test` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking. |
 | `tlc2.tool.liveness.April22Test` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking. |
 | `tlc2.tool.liveness.April25Test` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking. |
-| `tlc2.tool.liveness.April29Test` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: local of type ILiveCheck; unknown iden... |
-| `tlc2.tool.liveness.April29dTest` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: local of type ILiveCheck; unknown iden... |
+| `tlc2.tool.liveness.April29Test` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: inspects Java's liveness behavior grap... |
+| `tlc2.tool.liveness.April29dTest` | `ported_liveness.rs` | 1 | ignored: ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: inspects Java's liveness behavior grap... |
 | `tlc2.tool.liveness.BidirectionalTransitions1BxTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.BidirectionalTransitions1BxTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.BidirectionalTransitions1ByTest` | `ported_liveness.rs` | 1 | ported |
@@ -570,7 +570,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.ExamplesNbacgGuer01Test` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.ExamplesPrisonersTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.ExamplesSDPAttackNewSolutionTest` | `ported_liveness.rs` | 1 | ported |
-| `tlc2.tool.liveness.ExamplesSDPAttackTest` | `ported_liveness.rs` | 1 | ignored: port: call of state(...) |
+| `tlc2.tool.liveness.ExamplesSDPAttackTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.ExamplesSchedulingAllocatorTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.ExamplesSimpleAllocatorTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.ExamplesSingleLaneBridgeTest` | `ported_liveness.rs` | 1 | ported |
@@ -639,12 +639,12 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.simulation.LiveCheckExample2Test` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckExample2Test |
 | `tlc2.tool.liveness.simulation.LiveCheckExample2Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckSimulationTest2 |
-| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckSimulationTest2a; postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment |
-| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment |
+| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckSimulationTest2a |
+| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.SimulationTest2` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.SimulationTest2PostCondition` | `ported_liveness.rs` | 1 | ported |
-| `tlc2.tool.liveness.simulation.SimulationTest2a` | `ported_liveness.rs` | 1 | ignored: port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment |
-| `tlc2.tool.liveness.simulation.SimulationTest2a_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment |
+| `tlc2.tool.liveness.simulation.SimulationTest2a` | `ported_liveness.rs` | 1 | ported |
+| `tlc2.tool.liveness.simulation.SimulationTest2a_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.SimulationTestAssumption` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.StutteringTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.StutteringTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |

@@ -19,6 +19,21 @@ pub enum Mode {
     Next,
 }
 
+/// Receives the successor and the unsatisfied conjunct of
+/// `Tool.processUnsatisfied` (`-dump dot,constrained`).
+pub type UnsatisfiedHook = Box<dyn FnMut(&[Value], &IrRef)>;
+
+thread_local! {
+    static UNSAT_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UNSAT_HOOK: std::cell::RefCell<Option<UnsatisfiedHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Install (or remove) this thread's receiver of unsatisfied successors.
+pub fn set_unsatisfied_hook(h: Option<UnsatisfiedHook>) {
+    UNSAT_ON.with(|c| c.set(h.is_some()));
+    UNSAT_HOOK.with(|x| *x.borrow_mut() = h);
+}
+
 pub enum ContKind<'c> {
     Items(&'c [IrRef], &'c Env),
     /// `<<A>>_v`: after A, require v' # v.
@@ -232,6 +247,27 @@ impl<'a, 's> Gen<'a, 's> {
         (self.sink)(&self.st)
     }
 
+    /// `Tool.processUnsatisfied(s0, action, s1, pred, ...)`: once every
+    /// variable is assigned, the conjunct `pred` is false for the successor
+    /// (`INextStateFunctor.addUnsatisfiedState`; see [`set_unsatisfied_hook`]).
+    #[inline]
+    fn unsatisfied(&self, pred: &IrRef) {
+        if self.mode == Mode::Next && !self.enabled_mode && UNSAT_ON.with(|c| c.get()) {
+            self.unsatisfied_cold(pred);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn unsatisfied_cold(&self, pred: &IrRef) {
+        let st: Vec<Value> = self.st.iter().flatten().cloned().collect();
+        UNSAT_HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f(&st, pred);
+            }
+        });
+    }
+
     fn resume(&mut self, cont: Option<&Cont>) -> VResult<()> {
         if crate::coverage::on() {
             return self.resume_cov(cont);
@@ -270,6 +306,7 @@ impl<'a, 's> Gen<'a, 's> {
                             let mut all = true;
                             for it in items.iter() {
                                 if !self.eval_b_item(it, env)? {
+                                    self.unsatisfied(it);
                                     all = false;
                                     break;
                                 }
@@ -280,6 +317,7 @@ impl<'a, 's> Gen<'a, 's> {
                             let mut all = true;
                             for e in envs.iter() {
                                 if !self.eval_b_item(body, e)? {
+                                    self.unsatisfied(body);
                                     all = false;
                                     break;
                                 }
@@ -563,6 +601,7 @@ impl<'a, 's> Gen<'a, 's> {
             }
             Let(defs, body) => {
                 let e2 = push_let(env, defs);
+                let _dbg = crate::debug::enum_let(&e2, defs.len());
                 self.gen(body, &e2, cont)
             }
             Call(id, args) => {
@@ -1504,6 +1543,7 @@ impl<'a, 's> Gen<'a, 's> {
                                 let mut all = true;
                                 for it in items.iter() {
                                     if !self.eval_b_item(it, env)? {
+                                        self.unsatisfied(it);
                                         all = false;
                                         break;
                                     }
@@ -1514,6 +1554,7 @@ impl<'a, 's> Gen<'a, 's> {
                                 let mut all = true;
                                 for e in envs.iter() {
                                     if !self.eval_b_item(body, e)? {
+                                        self.unsatisfied(body);
                                         all = false;
                                         break;
                                     }

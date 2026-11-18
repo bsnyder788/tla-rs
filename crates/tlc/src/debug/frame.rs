@@ -205,6 +205,9 @@ pub enum CtxVal {
     Lazy(IrRef, Env),
     /// A `SemanticNode` (operator argument): its location.
     Node(String),
+    /// A zero-arity LET definition not evaluated yet (`LazyValue`): the
+    /// definitions, its index and the environment of its body.
+    Let(Arc<Vec<crate::ir::LetDef>>, usize, Env),
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +234,8 @@ pub struct TraceState {
     pub info: String,
     /// The location of the action that produced the state.
     pub node: Node,
+    /// The action's context (`Action.con`).
+    pub ctx: Vec<CtxEntry>,
 }
 
 /// A stack frame.
@@ -275,6 +280,15 @@ pub struct Frame {
     pub nested_consts: HashMap<i32, Vec<DebugVar>>,
     /// Variable reference -> state (`idToStateMap`).
     pub id_to_state: HashMap<i32, Arc<Snap>>,
+    /// The context the evaluation this frame belongs to started with (e.g.
+    /// `TLCExt!Trace` of `Tool.evalAlias`), if not `Context.Empty`.
+    pub root_ctx: Option<Arc<Vec<CtxEntry>>>,
+    /// The body of an operator argument applied to `n` arguments: Java's
+    /// context is the caller's (the frame below) plus the parameters.
+    pub dyn_args: Option<usize>,
+    /// The bindings a `SubstInNode` frame adds to the context of the frames
+    /// evaluated in it (the instance's substitutions).
+    pub child_ctx: Option<Arc<Vec<CtxEntry>>>,
 }
 
 impl Frame {
@@ -330,6 +344,9 @@ impl Frame {
             nested: HashMap::new(),
             nested_consts: HashMap::new(),
             id_to_state: HashMap::new(),
+            root_ctx: None,
+            dyn_args: None,
+            child_ctx: None,
         }
     }
 
@@ -358,6 +375,9 @@ impl Frame {
             nested: HashMap::new(),
             nested_consts: HashMap::new(),
             id_to_state: HashMap::new(),
+            root_ctx: None,
+            dyn_args: None,
+            child_ctx: None,
         }
     }
 
@@ -455,59 +475,163 @@ impl Scope {
     }
 }
 
+/// The values of a frame's states (`getS()`, `getT()`).
+fn frame_state_vals(f: &Frame) -> (Vec<Option<Value>>, Vec<Option<Value>>) {
+    let sv = f.s().map(|s| (*s.vals).clone()).unwrap_or_default();
+    let tv = f.t().map(|t| (*t.vals).clone()).unwrap_or_default();
+    (sv, tv)
+}
+
+/// The states a frame's lazy values are evaluated in.
+fn frame_views<'a>(
+    f: &Frame,
+    sv: &'a [Option<Value>],
+    tv: &'a [Option<Value>],
+) -> (crate::eval::StateView<'a>, crate::eval::StateView<'a>) {
+    use crate::eval::StateView;
+    match f.kind {
+        FrameKind::Action => (StateView::Partial(sv), StateView::Partial(tv)),
+        FrameKind::State | FrameKind::NextStates | FrameKind::Synthetic => {
+            (StateView::Partial(sv), StateView::None)
+        }
+        _ => (StateView::None, StateView::None),
+    }
+}
+
 /// Force a context value (`LazyValue` -> value; `unlazy`), with the frame's
 /// states.
 pub fn unlazy(spec: &Arc<Spec>, f: &Frame, v: &CtxVal) -> Result<Value, String> {
+    let (sv, tv) = frame_state_vals(f);
+    let (s0, s1) = frame_views(f, &sv, &tv);
+    let ctx = crate::eval::Ctx::new(spec, s0, s1);
     match v {
         CtxVal::Val(v) => Ok(v.clone()),
         CtxVal::Node(s) => Err(s.clone()),
+        CtxVal::Let(defs, j, env) => crate::eval::let_value_nocache(&ctx, defs, *j, env)
+            .map_err(|e| crate::checker::error_text(&e)),
         CtxVal::Lazy(ir, env) => {
-            let s = f.s();
-            let t = f.t();
-            let sv: Vec<Option<Value>> = s.as_ref().map(|s| (*s.vals).clone()).unwrap_or_default();
-            let tv: Vec<Option<Value>> = t.as_ref().map(|t| (*t.vals).clone()).unwrap_or_default();
-            let (s0, s1) = match f.kind {
-                FrameKind::Action => (
-                    crate::eval::StateView::Partial(&sv),
-                    crate::eval::StateView::Partial(&tv),
-                ),
-                FrameKind::State | FrameKind::NextStates | FrameKind::Synthetic => (
-                    crate::eval::StateView::Partial(&sv),
-                    crate::eval::StateView::None,
-                ),
-                _ => (crate::eval::StateView::None, crate::eval::StateView::None),
-            };
-            let ctx = crate::eval::Ctx::new(spec, s0, s1);
             crate::eval::eval(&ctx, ir, env).map_err(|e| crate::checker::error_text(&e))
         }
     }
 }
 
-/// Context entries for the environment slots `slots` (innermost first)
-/// with their names.
-pub fn ctx_of_slots(slots: &[(&Slot, String)]) -> Vec<CtxEntry> {
-    slots
-        .iter()
-        .map(|(s, n)| CtxEntry {
-            name: n.clone(),
-            val: match s.resolved() {
-                Slot::Val(v) => CtxVal::Val(v.clone()),
-                Slot::Thunk(t) => match t.cache.get() {
-                    Some(v) if !crate::eval::is_nocache_value(v) => CtxVal::Val(v.clone()),
-                    _ => CtxVal::Lazy(t.ir.clone(), t.env.clone()),
-                },
-                Slot::Let(defs, j, cache) => {
-                    if defs[*j].arity > 0 || defs[*j].fcn.is_some() {
-                        CtxVal::Node(String::new())
+/// The value of the LET definition `name` in scope at frame `f` (Java
+/// substitutes the debug expression's stub with the definition and
+/// evaluates its body): a value, or an operator for a definition with
+/// parameters. Searches the frame's environment and, for a frame at a LET
+/// node, the LET's definitions.
+pub fn let_def_value(spec: &Arc<Spec>, f: &Frame, name: &str) -> Option<Result<Value, String>> {
+    let (sv, tv) = frame_state_vals(f);
+    let (s0, s1) = frame_views(f, &sv, &tv);
+    let ctx = crate::eval::Ctx::new(spec, s0, s1);
+    let find = |env: &Env| -> Option<Result<Value, String>> {
+        for (k, s) in env.iter_slots().enumerate() {
+            if let Slot::Let(defs, j, _) = s.resolved() {
+                if defs[*j].name == name {
+                    let def_env = env.drop_n(k - (defs.len() - 1 - *j));
+                    return Some(if defs[*j].arity > 0 {
+                        Ok(crate::eval::let_closure(&ctx, defs, *j, &def_env))
                     } else {
-                        match cache.get() {
-                            Some(v) => CtxVal::Val(v.clone()),
-                            None => CtxVal::Node(String::new()),
-                        }
+                        crate::eval::let_value_nocache(&ctx, defs, *j, &def_env)
+                            .map_err(|e| crate::checker::error_text(&e))
+                    });
+                }
+            }
+        }
+        None
+    };
+    if let Some(r) = find(&f.env) {
+        return Some(r);
+    }
+    match f.node.ir.as_ref().map(|ir| &ir.kind) {
+        Some(crate::ir::IrKind::Let(defs, _)) => find(&crate::eval::push_let_nocache(&f.env, defs)),
+        _ => None,
+    }
+}
+
+/// If `node` is the body of a zero-arity LET definition of `env`: the names
+/// of that definition and of the later definitions of its LET.
+pub fn let_body_cut(env: &Env, node: Option<&IrRef>) -> Vec<String> {
+    let node = match node {
+        Some(n) => n,
+        None => return vec![],
+    };
+    for s in env.iter_slots() {
+        if let Slot::Let(defs, j, _) = s.resolved() {
+            let b = &defs[*j].body;
+            if defs[*j].fcn.is_none()
+                && (Arc::ptr_eq(node, b) || (node.span == b.span && node.module == b.module))
+            {
+                return defs[*j..]
+                    .iter()
+                    .filter(|d| d.arity == 0)
+                    .map(|d| d.name.clone())
+                    .collect();
+            }
+        }
+    }
+    vec![]
+}
+
+/// Context entries for the environment slots `slots` (innermost first)
+/// with their names and indices in `env` (Java's `Context` of a frame whose
+/// node has the identity `node_key`):
+/// * LET operators with parameters are not in the context (`LetInNode`
+///   only binds zero-arity definitions);
+/// * a zero-arity LET definition is a `LazyValue` (evaluated when shown);
+/// * while the body of the j-th definition of a LET is evaluated, the
+///   context of its `LazyValue` lacks the j-th and later definitions.
+pub fn ctx_of_slots(
+    env: &Env,
+    slots: &[(&Slot, String, usize)],
+    node: Option<&IrRef>,
+) -> Vec<CtxEntry> {
+    // The LET group whose j-th definition's body is the frame's node.
+    let mut cut: Option<(*const Vec<crate::ir::LetDef>, usize)> = None;
+    for (s, _, _) in slots {
+        if let Slot::Let(defs, j, _) = s.resolved() {
+            // (The body may be a copy of the definition's node.)
+            let b = &defs[*j].body;
+            if defs[*j].fcn.is_none()
+                && node.is_some_and(|n| {
+                    Arc::ptr_eq(n, b) || (n.span == b.span && n.module == b.module)
+                })
+            {
+                cut = Some((Arc::as_ptr(defs), *j));
+            }
+        }
+    }
+    let mut out = vec![];
+    for (s, n, k) in slots {
+        let val = match s.resolved() {
+            Slot::Val(v) => CtxVal::Val(v.clone()),
+            Slot::Thunk(t) => match t.cache.get() {
+                Some(v) if !crate::eval::is_nocache_value(v) => CtxVal::Val(v.clone()),
+                _ => CtxVal::Lazy(t.ir.clone(), t.env.clone()),
+            },
+            Slot::Let(defs, j, cache) => {
+                if defs[*j].arity > 0 {
+                    continue;
+                }
+                if let Some((p, cj)) = cut {
+                    if Arc::as_ptr(defs) == p && *j >= cj {
+                        continue;
                     }
                 }
-                Slot::Fwd(..) => CtxVal::Node(String::new()),
-            },
-        })
-        .collect()
+                match cache.get() {
+                    Some(v) if !crate::eval::is_nocache_value(v) => CtxVal::Val(v.clone()),
+                    _ => {
+                        let def_env = env.drop_n(*k - (defs.len() - 1 - *j));
+                        CtxVal::Let(defs.clone(), *j, def_env)
+                    }
+                }
+            }
+            Slot::Fwd(..) => CtxVal::Node(String::new()),
+        };
+        out.push(CtxEntry {
+            name: n.clone(),
+            val,
+        });
+    }
+    out
 }

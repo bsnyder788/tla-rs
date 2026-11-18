@@ -167,8 +167,14 @@ impl DebugVar {
         self.tlc_value = Some(v.clone());
         self.type_ = Some(type_string(v));
         self.value = Some(match v {
-            // StringValue.toTLCVariable: unquoted
-            Value::Str(s) => s.as_str().to_string(),
+            // StringValue.toTLCVariable: unquoted (PrintVersion: escaped)
+            Value::Str(_) => {
+                let q = value_string(v);
+                q.strip_prefix('"')
+                    .and_then(|x| x.strip_suffix('"'))
+                    .unwrap_or(&q)
+                    .to_string()
+            }
             _ => value_string(v),
         });
         if is_structured(v) && is_finite(v) {

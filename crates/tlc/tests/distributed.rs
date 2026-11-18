@@ -248,6 +248,8 @@ fn run_server(
                     exit_status: code,
                     output,
                     extended: false,
+                    registers: vec![],
+                    state_writer_flags: 0,
                 },
                 workers,
                 fpsets,

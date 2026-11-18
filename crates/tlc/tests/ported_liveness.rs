@@ -219,7 +219,7 @@ fn april25_test() {
 
 /// Java: `tlc2.tool.liveness.April29Test#testSpec`
 #[test]
-#[ignore = "ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: local of type ILiveCheck; unknown identifier `liveCheck`; local of type ILiveChecker; local of type DiskGraph; statement; unknown identifier `graph`; local of type LongVec; unknown identifier `initNodes`; unknown identifier `checker`; unknown identifier `slen`; unknown identifier `alen`; l"]
+#[ignore = "ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: inspects Java's liveness behavior graph (ILiveCheck.getChecker(0).getDiskGraph(): DiskGraph nodes, GraphNode transitions and BitVector action checks), which has no Rust API"]
 fn april29_test() {
     let t = Setup::new("April29MC").path("symmetry").run();
     t.check(
@@ -275,7 +275,7 @@ fn april29_test() {
 
 /// Java: `tlc2.tool.liveness.April29dTest#testSpec`
 #[test]
-#[ignore = "ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: local of type ILiveCheck; unknown identifier `liveCheck`; local of type ILiveChecker; local of type DiskGraph; statement; unknown identifier `graph`; local of type LongVec; unknown identifier `initNodes`; unknown identifier `checker`; unknown identifier `slen`; unknown identifier `alen`; l"]
+#[ignore = "ignored in Java: Ignored for as long as symmetry is incorrectly handled by TLC with liveness checking.; port: inspects Java's liveness behavior graph (ILiveCheck.getChecker(0).getDiskGraph(): DiskGraph nodes, GraphNode transitions and BitVector action checks), which has no Rust API"]
 fn april29d_test() {
     let t = Setup::new("April29dMC").path("symmetry").run();
     t.check(
@@ -797,9 +797,13 @@ fn code_plex_bug08_agent_ring_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(361), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(361),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(361), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -893,9 +897,13 @@ fn code_plex_bug08_ewd840_fl1_test() {
         Some(1),
         Some("<PassToken(1) line 47, col 3 to line 52, col 43 of module EWD840>"),
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(15986), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(15986),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(15986), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1250,9 +1258,13 @@ fn code_plex_bug08a_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(18), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(18),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(18), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -2131,7 +2143,6 @@ fn examples_sdp_attack_new_solution_test() {
 
 /// Java: `tlc2.tool.liveness.ExamplesSDPAttackTest#testSpec`
 #[test]
-#[ignore = "port: call of state(...)"]
 fn examples_sdp_attack_test() {
     let t = Setup::new("MC")
         .path("examples/SDP_Verification/SDP_Attack_Spec")
@@ -2160,20 +2171,20 @@ fn examples_sdp_attack_test() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     let mut expected_trace = Vec::<String>::new();
-    // TODO port (call of state(...)): expectedTrace.add(state("{}", "<<>>", "{}", "Start_Auth", "{}", "<<>>", "0", "<<>>", "{}", "{}", "{}", "{}", "{}", "<<>>", "0", "0", "{}", "{}", "{}", "{}", "<<>>"));
-    // TODO port (call of state(...)): expectedTrace.add(state("{}", "<<>>", "{}", "Auth_End", "{}", "<<>>", "0", "<<>>", "{}", "{}", "{}", "{}", "{}", "<<>>", "1", "0", "{}", "{}", "{}", SPA_AUTH_SET, SPA_AUTH_SEQ));
-    // TODO port (call of state(...)): expectedTrace.add(state("{}", "<<>>", "{}", "Connecting", "{}", USR_SYN_SEQ, "0", "<<>>", "{}", "{}", "{}", "{}", "{}", "<<>>", "1", "0", "{}", USR_TCP, "{}", SPA_AUTH_SET, SPA_AUTH_SEQ));
-    // TODO port (call of state(...)): expectedTrace.add(state("{}", "<<>>", "{}", "Connecting", "{}", USR_SYN_SEQ, "0", "<<>>", "{}", SPA_AUTH_SET, "{}", "{}", "{}", FW_CTL_ADD_SEQ, "1", "0", "{}", USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
-    // TODO port (call of state(...)): expectedTrace.add(state(USR_SYN_SET, "<<>>", "{}", "Connecting", "{}", USR_SYN_SEQ, "0", "<<>>", "{}", SPA_AUTH_SET, USR_SYN_SET, "{}", "{}", FW_CTL_ADD_SEQ, "1", "1", "{}", USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
-    // TODO port (call of state(...)): expectedTrace.add(state(USR_SYN_SET, "<<>>", "{}", "Connecting", USR_SYN_SET, "<<>>", "0", "<<>>", "{}", SPA_AUTH_SET, USR_SYN_SET, "{}", "{}", FW_CTL_ADD_SEQ, "1", "1", "{}", USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
-    // TODO port (call of state(...)): expectedTrace.add(state(USR_SYN_SET, "<<>>", "{}", "Connecting", USR_SYN_SET, "<<>>", "0", "<<>>", "{}", SPA_AUTH_SET, USR_SYN_SET, "{}", "{}", "<<>>", "1", "1", ACL_WILD, USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
-    // TODO port (call of state(...)): expectedTrace.add(state(USR_SYN_SET, "<<>>", "{}", "Connecting", USR_SYN_SET, ATK_SYN_SEQ, "1", "<<>>", ATK_SYN_SENT, SPA_AUTH_SET, "{}", "{}", "{}", "<<>>", "1", "1", ACL_WILD, USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
-    // TODO port (call of state(...)): expectedTrace.add(state(USR_SYN_SET, ATK_SYN_SEQ, "{}", "Connecting", USR_SYN_SET, "<<>>", "1", "<<>>", ATK_SYN_SENT, SPA_AUTH_SET, "{}", "{}", "{}", "<<>>", "1", "1", ACL_TWO, USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
+    expected_trace.push("/\\ CapDataMsg = {}\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Start_Auth\"\n/\\ DropPackets = {}\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = <<>>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 0\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = {}\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = {}\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 0\n/\\ sniffCount = 0\n/\\ AclRuleSet = {}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = {}\n/\\ AuthChannel = <<>>".to_string());
+    expected_trace.push("/\\ CapDataMsg = {}\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Auth_End\"\n/\\ DropPackets = {}\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = <<>>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 0\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = {}\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = {}\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 0\n/\\ AclRuleSet = {}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = << [ MsgID |-> \"SPA_AUTH\",\n     sIP |-> 11,\n     sPort |-> 1024,\n     dIP |-> 12,\n     dPort |-> 8000,\n     ClientID |-> 1,\n     Tstamp |-> 0,\n     SvrIP |-> 58,\n     SvrPort |-> 124,\n     HMAC |-> 238,\n     Type |-> \"User\" ] >>".to_string());
+    expected_trace.push("/\\ CapDataMsg = {}\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = {}\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = << [ sIP |-> 11,\n     sPort |-> 1025,\n     dIP |-> 22,\n     dPort |-> 80,\n     Type |-> \"User\",\n     Flg |-> \"TCP_SYN\" ] >>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 0\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = {}\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = {}\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 0\n/\\ AclRuleSet = {}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = << [ MsgID |-> \"SPA_AUTH\",\n     sIP |-> 11,\n     sPort |-> 1024,\n     dIP |-> 12,\n     dPort |-> 8000,\n     ClientID |-> 1,\n     Tstamp |-> 0,\n     SvrIP |-> 58,\n     SvrPort |-> 124,\n     HMAC |-> 238,\n     Type |-> \"User\" ] >>".to_string());
+    expected_trace.push("/\\ CapDataMsg = {}\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = {}\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = << [ sIP |-> 11,\n     sPort |-> 1025,\n     dIP |-> 22,\n     dPort |-> 80,\n     Type |-> \"User\",\n     Flg |-> \"TCP_SYN\" ] >>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 0\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = {}\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = << [ op |-> \"Add\",\n     Rule |->\n         [ sIP |-> 11,\n           sPort |-> 65536,\n           dIP |-> 22,\n           dPort |-> 80,\n           protocol |-> \"TCP\",\n           action |-> \"Accept\" ] ] >>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 0\n/\\ AclRuleSet = {}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = <<>>".to_string());
+    expected_trace.push("/\\ CapDataMsg = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = {}\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = << [ sIP |-> 11,\n     sPort |-> 1025,\n     dIP |-> 22,\n     dPort |-> 80,\n     Type |-> \"User\",\n     Flg |-> \"TCP_SYN\" ] >>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 0\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = << [ op |-> \"Add\",\n     Rule |->\n         [ sIP |-> 11,\n           sPort |-> 65536,\n           dIP |-> 22,\n           dPort |-> 80,\n           protocol |-> \"TCP\",\n           action |-> \"Accept\" ] ] >>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 1\n/\\ AclRuleSet = {}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = <<>>".to_string());
+    expected_trace.push("/\\ CapDataMsg = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = <<>>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 0\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = << [ op |-> \"Add\",\n     Rule |->\n         [ sIP |-> 11,\n           sPort |-> 65536,\n           dIP |-> 22,\n           dPort |-> 80,\n           protocol |-> \"TCP\",\n           action |-> \"Accept\" ] ] >>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 1\n/\\ AclRuleSet = {}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = <<>>".to_string());
+    expected_trace.push("/\\ CapDataMsg = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = <<>>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 0\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 1\n/\\ AclRuleSet = { [ sIP |-> 11,\n    sPort |-> 65536,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ] }\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = <<>>".to_string());
+    expected_trace.push("/\\ CapDataMsg = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = << [ sIP |-> 11,\n     sPort |-> 2024,\n     dIP |-> 22,\n     dPort |-> 80,\n     Type |-> \"Attacker\",\n     Flg |-> \"TCP_SYN\" ] >>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 1\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = { [ sIP |-> 11,\n    sPort |-> 2024,\n    dIP |-> 22,\n    dPort |-> 80,\n    State |-> \"SYN_SENT\",\n    AuthID |-> 65535 ] }\n/\\ SDPSucSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = {}\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 1\n/\\ AclRuleSet = { [ sIP |-> 11,\n    sPort |-> 65536,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ] }\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = <<>>".to_string());
+    expected_trace.push("/\\ CapDataMsg = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ sChannel = << [ sIP |-> 11,\n     sPort |-> 2024,\n     dIP |-> 22,\n     dPort |-> 80,\n     Type |-> \"Attacker\",\n     Flg |-> \"TCP_SYN\" ] >>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = { [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {}\n/\\ FwDataChannel = <<>>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 1\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = { [ sIP |-> 11,\n    sPort |-> 2024,\n    dIP |-> 22,\n    dPort |-> 80,\n    State |-> \"SYN_SENT\",\n    AuthID |-> 65535 ] }\n/\\ SDPSucSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {[Key |-> 44, ClientID |-> 1]}\n/\\ DataKnowledge = {}\n/\\ SpoofSession = {}\n/\\ uID = 1\n/\\ ReplaySession = {}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 1\n/\\ AclRuleSet = { [ sIP |-> 11,\n    sPort |-> 2024,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ],\n  [ sIP |-> 11,\n    sPort |-> 65536,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ] }\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {}\n/\\ uTCPLinkSet = {[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}\n/\\ AuthKnowledge = {}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = { [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }\n/\\ AuthChannel = <<>>".to_string());
     let mut s_tcp_link10 = "{ [ sIP |-> 22,\n    sPort |-> 80,\n    dIP |-> 11,\n    dPort |-> 2024,\n    Type |-> \"Attacker\",\n    State |-> \"SYN_RCVD\" ] }";
     let mut a_channel10 = "<< [ sIP |-> 22,\n     sPort |-> 80,\n     dIP |-> 11,\n     dPort |-> 2024,\n     Type |-> \"Attacker\",\n     Flg |-> \"TCP_SYN_ACK\" ] >>";
-    // TODO port (call of state(...)): expectedTrace.add(state(USR_SYN_SET, "<<>>", sTCPLink10, "Connecting", USR_SYN_SET, "<<>>", "1", aChannel10, ATK_SYN_SENT, SPA_AUTH_SET, "{}", "{}", "{}", "<<>>", "1", "1", ACL_TWO, USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
+    expected_trace.push(format!("/\\ CapDataMsg = {{ [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }}\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = {{ [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }}\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {{}}\n/\\ FwDataChannel = <<>>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 1\n/\\ aChannel = {}\n/\\ aTCPLinkSet = {{ [ sIP |-> 11,\n    sPort |-> 2024,\n    dIP |-> 22,\n    dPort |-> 80,\n    State |-> \"SYN_SENT\",\n    AuthID |-> 65535 ] }}\n/\\ SDPSucSession = {{ [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }}\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {{[Key |-> 44, ClientID |-> 1]}}\n/\\ DataKnowledge = {{}}\n/\\ SpoofSession = {{}}\n/\\ uID = 1\n/\\ ReplaySession = {{}}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {{}}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 1\n/\\ AclRuleSet = {{ [ sIP |-> 11,\n    sPort |-> 2024,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ],\n  [ sIP |-> 11,\n    sPort |-> 65536,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ] }}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {{}}\n/\\ uTCPLinkSet = {{[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}}\n/\\ AuthKnowledge = {{}}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = {{ [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }}\n/\\ AuthChannel = <<>>", s_tcp_link10, a_channel10));
     let mut atk_established = "{ [ sIP |-> 11,\n    sPort |-> 2024,\n    dIP |-> 22,\n    dPort |-> 80,\n    State |-> \"ESTABLISHED\",\n    AuthID |-> 65535 ] }";
-    // TODO port (call of state(...)): expectedTrace.add(state(USR_SYN_SET, "<<>>", sTCPLink10, "Connecting", USR_SYN_SET, ATK_ACK_SEQ, "1", "<<>>", atkEstablished, SPA_AUTH_SET, "{}", "{}", "{}", "<<>>", "1", "1", ACL_TWO, USR_TCP, "{}", SPA_AUTH_SET, "<<>>"));
+    expected_trace.push(format!("/\\ CapDataMsg = {{ [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }}\n/\\ sChannel = <<>>\n/\\ sTCPLinkSet = {}\n/\\ uSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uState = \"Connecting\"\n/\\ DropPackets = {{ [ sIP |-> 11,\n    sPort |-> 1025,\n    dIP |-> 22,\n    dPort |-> 80,\n    Type |-> \"User\",\n    Flg |-> \"TCP_SYN\" ] }}\n/\\ FwState = \"Work\"\n/\\ ReplayCount = 0\n/\\ aState = \"Listen\"\n/\\ CapAuthMsg = {{}}\n/\\ FwDataChannel = << [ sIP |-> 11,\n     sPort |-> 2024,\n     dIP |-> 22,\n     dPort |-> 80,\n     Type |-> \"Attacker\",\n     Flg |-> \"TCP_ACK\" ] >>\n/\\ SDPSvrState = \"Work\"\n/\\ aCounter = 1\n/\\ aChannel = <<>>\n/\\ aTCPLinkSet = {}\n/\\ SDPSucSession = {{ [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }}\n/\\ aIP = 11\n/\\ uChannel = <<>>\n/\\ Account = {{[Key |-> 44, ClientID |-> 1]}}\n/\\ DataKnowledge = {{}}\n/\\ SpoofSession = {{}}\n/\\ uID = 1\n/\\ ReplaySession = {{}}\n/\\ sState = \"Listen\"\n/\\ Key = 44\n/\\ uIP = 11\n/\\ SpoofCount = 0\n/\\ AgedRuleSet = {{}}\n/\\ FwCtlChannel = <<>>\n/\\ sSvrInfo = [IP |-> 22, Port |-> 80]\n/\\ uTstamp = 1\n/\\ sniffCount = 1\n/\\ AclRuleSet = {{ [ sIP |-> 11,\n    sPort |-> 2024,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ],\n  [ sIP |-> 11,\n    sPort |-> 65536,\n    dIP |-> 22,\n    dPort |-> 80,\n    protocol |-> \"TCP\",\n    action |-> \"Accept\" ] }}\n/\\ uSDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ aSession = {{}}\n/\\ uTCPLinkSet = {{[sIP |-> 11, sPort |-> 1025, dIP |-> 22, dPort |-> 80, State |-> \"SYN_SENT\"]}}\n/\\ AuthKnowledge = {{}}\n/\\ SDPSvrInfo = [IP |-> 12, Port |-> 8000]\n/\\ uAuthSession = {{ [ MsgID |-> \"SPA_AUTH\",\n    sIP |-> 11,\n    sPort |-> 1024,\n    dIP |-> 12,\n    dPort |-> 8000,\n    ClientID |-> 1,\n    Tstamp |-> 0,\n    SvrIP |-> 58,\n    SvrPort |-> 124,\n    HMAC |-> 238,\n    Type |-> \"User\" ] }}\n/\\ AuthChannel = <<>>", s_tcp_link10, atk_established));
     t.assert_trace_with(
         &t.recorder.get_records(ec::TLC_STATE_PRINT2),
         &expected_trace,
@@ -2593,9 +2604,13 @@ fn github710a_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(5), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(5),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(5), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -2645,9 +2660,13 @@ fn github710b_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(3), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(3),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(3), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -3358,9 +3377,13 @@ fn one_bit_mutex_no_symmetry_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(244), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(244),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(244), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -3992,9 +4015,13 @@ fn test3() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(5), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(5),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(5), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -4436,7 +4463,7 @@ fn live_check_simulation_test2() {
 
 /// Java: `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a#testSpec`
 #[test]
-#[ignore = "port: static initializer in LiveCheckSimulationTest2a; postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment"]
+#[ignore = "port: static initializer in LiveCheckSimulationTest2a"]
 fn live_check_simulation_test2a() {
     let t = Setup::new("Test2a")
         .path("/")
@@ -4469,13 +4496,26 @@ fn live_check_simulation_test2a() {
     );
     let mut trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
     let mut i = 0;
-    // TODO port (postfix ++/--): Object[]objs = (Object[])trace.get(i++);
-    // TODO port (unknown identifier `objs`): TLCStateInfo stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 0", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (assignment): objs = (Object[])trace.get(trace.size()-1);
-    // TODO port (assignment): stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 4", stateInfo.toString().trim());
+    let mut objs = trace[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    let mut state_info = objs.clone();
+    t.check_eq(
+        "x = 0",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 0\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    objs = trace[trace.len() - (1)].clone();
+    state_info = objs.clone();
+    t.check_eq(
+        "x = 4",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 4\", stateInfo.toString().trim());",
+    );
     t.check(
         !t.recorder.recorded(ec::TLC_STATE_PRINT3),
         "assertFalse(recorder.recorded(EC.TLC_STATE_PRINT3));",
@@ -4485,8 +4525,12 @@ fn live_check_simulation_test2a() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
-    // TODO port (assignment): objs = (Object[])trace.get(0);
-    // TODO port (unknown identifier `objs`): assertEquals(1, objs[1]);
+    objs = trace[0].clone();
+    t.check_eq(
+        (1).to_string(),
+        objs[0].as_str(),
+        "assertEquals(1, objs[1]);",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -4583,7 +4627,6 @@ fn simulation_test2_post_condition() {
 
 /// Java: `tlc2.tool.liveness.simulation.SimulationTest2a#testSpec`
 #[test]
-#[ignore = "port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment"]
 fn simulation_test2a() {
     let t = Setup::new("Test2a")
         .path("/")
@@ -4616,13 +4659,26 @@ fn simulation_test2a() {
     );
     let mut trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
     let mut i = 0;
-    // TODO port (postfix ++/--): Object[]objs = (Object[])trace.get(i++);
-    // TODO port (unknown identifier `objs`): TLCStateInfo stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 0", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (assignment): objs = (Object[])trace.get(trace.size()-1);
-    // TODO port (assignment): stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 4", stateInfo.toString().trim());
+    let mut objs = trace[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    let mut state_info = objs.clone();
+    t.check_eq(
+        "x = 0",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 0\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    objs = trace[trace.len() - (1)].clone();
+    state_info = objs.clone();
+    t.check_eq(
+        "x = 4",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 4\", stateInfo.toString().trim());",
+    );
     t.check(
         !t.recorder.recorded(ec::TLC_STATE_PRINT3),
         "assertFalse(recorder.recorded(EC.TLC_STATE_PRINT3));",
@@ -4632,8 +4688,12 @@ fn simulation_test2a() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
-    // TODO port (assignment): objs = (Object[])trace.get(0);
-    // TODO port (unknown identifier `objs`): assertEquals(1, objs[1]);
+    objs = trace[0].clone();
+    t.check_eq(
+        (1).to_string(),
+        objs[0].as_str(),
+        "assertEquals(1, objs[1]);",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 

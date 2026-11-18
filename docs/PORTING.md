@@ -193,9 +193,9 @@ Last updated 2026-11-17.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1088 pass, 0 fail, 133 ignored**, every single-worker test running under
+**1117 pass, 0 fail, 107 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
-and `tests/debugger_cases.rs`, 10 hand-ported `TLCDebuggerTestCase` tests;
+and `tests/debugger_cases.rs`, 13 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 46 tests: distributed TLC, see "Distributed TLC";
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/workers.rs`, 7 tests of
@@ -228,6 +228,41 @@ No test is ignored because of coverage gaps any more (`COVERAGE_GAPS` in the
 generator is empty): `github648_test`, `github648w_n_test` and suite `e_test6`,
 `test17`, `test52`, `test56`, `test63`, `test216` assert TLC's full coverage
 report.
+
+Java tests that read TLC's values are translated, too: `TLCStateInfo.state.getVals()`
+of a `TLC_STATE_PRINT2` record (`IntValue.val`, `TupleValue.elems`, `BoolValue`,
+`IValue.equals`) is read back from the printed state (`tests/common/values.rs`),
+`TLCGlobals.mainChecker.getAllValue(i)` from the workers' `TLCSet` registers at the
+end of the run (`tlc::modules::get_all_value`), `Values.ppr` of values the test
+builds (`IntervalValue`, `SubsetValue`) with the `tlc::value` API. The generator also
+inlines helpers returning an expression, translates `x++`, `instanceof IntValue`,
+`X.class.getCanonicalName()`, a `beforeSetUp()` that picks the n-th run's model
+from a static counter (Github432Test: JUnit's MethodSorters.DEFAULT order;
+`Setup::replace_in_model_file` rewrites a copy of the model), a `getStateWriter()`
+override observing `writeState` flags (DotConstrainedTest:
+`Setup::record_state_writer_flags`, `tlc::dump::set_write_listener`) and a
+`ToolIO.out = new TestPrintStream()` `beforeSetUp()` (ElevatedSanyWarning).
+`BugzillaBug279Test` (and its TTrace variant) stays ignored: Rust states store
+lazily represented sets enumerated, so state 2 prints the 2^20 subsets where
+Java prints `SUBSET (1..20)`. `April29Test`/`April29dTest` (ignored in Java) read
+Java's liveness `DiskGraph`, which has no Rust counterpart. The
+`TraceExpressionSpec*Test`s are hand-ported in `tests/te_spec.rs` (all 5 pass;
+the lasso test keeps TLC's default liveness threshold, `getLivenessThreshold()`,
+via `Setup::default_liveness_threshold`).
+
+Behavior differences these tests revealed (fixed): `-suppressMessages` /
+`-messagesAsErrors` were accepted but ignored (now classified as TLC or SANY codes
+like `TLC.classifyMessageCode`; SANY warnings are filtered/elevated as in
+`SANY.reportMessages`, "Warning treated as error", exit 150); `-dump dot,constrained`
+did not write the successors excluded by a state/action constraint or an
+unsatisfied conjunct (`Worker.addElement` / `addUnsatisfiedState`, lightyellow
+nodes); `${metadir}` in `-dump` named the metadir's parent instead of the run's
+(timestamped, created) metadir; an invariant or implied-action violation with an
+initial predecessor recreated the initial state (`printTrace(curState, succState)`
+does not), which failed when ASSUMEs had drawn random numbers first; a
+POSTCONDITION after an error read a stale `TLCGet("generated")`; the
+TLC_SYMMETRY_SET_TOO_SMALL warning named a CONSTANT by its location instead of its
+name; `TLCSet` registers survived into the next run in the same process.
 
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are
@@ -429,22 +464,59 @@ random port; the harness binds port 0 to find a free one; tests whose Java
 class overrides `runWithDebugger()` are in `NO_DEBUGGER`).
 `tests/debugger.rs` holds the ports of `TLCDebuggerTest`,
 `DebugTLCVariableTest`, `GetScopedIdentifiersTests` and an end-to-end DAP
-session with the `tlc` binary (messages compared with what Java sends);
+session with the `tlc` binary (messages compared with what Java sends; TLC
+binds `port=0` and the test reads the port from TLC's output);
 `tests/debugger_cases.rs` the hand ports of `TLCDebuggerTestCase` tests,
 driven through `common/dbg.rs` (`Session`, the counterpart of
 `TestTLCDebugger`). The frames were checked against Java by stepping both TLCs over DAP
 and comparing the stacks after each step.
 
-Not ported / differences: `EchoDebuggerTest`, `EWD998ChanDebuggerTest`
-(their inline, hit-count and VIEW breakpoints reach frames whose order or
-context still differ) and `Debug05SimTest` (debug expressions that INSTANCE
-modules the spec does not load, `TLCExt!CounterExample` in the REPL) remain
-ignored; debug expressions referring to LET operators with parameters are not
-supported; frame contexts of function definitions differ where the port
-evaluates `[x \in S |-> e]` lazily (Java converts it eagerly, so the
-function's frames come before the next sibling's); the predecessor shown by
-the ALIAS frame of a trace's last state; trace reconstruction for an error
-trace does not push frames (Java's `getState` does).
+All 13 `TLCDebuggerTestCase` tests are hand-ported (`EchoDebuggerTest`,
+`EWD998ChanDebuggerTest` and `Debug05SimTest` included). Their stacks were
+compared with Java's after every step (`DBG_DUMP=1`/`DBG_DUMP_EACH=1` make
+`common/dbg.rs` print each stack like an instrumented copy of Java's
+`TestTLCDebugger`): frames, locations, kinds, contexts, levels and unassigned
+variables are identical. What this needed (all gated on `-debugger`):
+
+* `C <- D` (configuration): every reference to `C` evaluates `D`'s body
+  (frames), even if `D`'s value is cached (`compile::DEBUG_SUBST`).
+* Contexts like Java's `Context`: the body of an operator (also an operator
+  argument such as a LAMBDA) has the caller's context plus the parameters
+  (`getOpContext`); a LET's zero-arity definitions are `LazyValue`s (shown
+  evaluated), its operators are not in the context, and while a definition's
+  body is evaluated its context lacks it and the later definitions; the LETs
+  the initial predicate/next-state enumerator goes through bind nothing
+  (`Tool.getInitStates`/`getNextStates`); an INSTANCE with substitutions
+  applied from outside gets its `SubstInNode` frame whose children see the
+  substitutions (`OpInfo::inst_subst`), the substitutions being evaluated in
+  the caller's context; operator arguments show their definition's image or
+  a LAMBDA's location; `TLCExt!Trace` is bound in the ALIAS of an error trace.
+* Arguments of user-defined operators are `LazyValue`s (a frame when forced),
+  operator arguments get lazy arguments, function constructors are converted
+  eagerly (their body's frames are children of the constructor's frame).
+* Synthetic (trace) frames have their action's context; states of the
+  initial predicate have its action (location and label), partially
+  generated ones `Action.UNKNOWN`; VIEW and POSTCONDITION frames are
+  state/constant frames; the ALIAS frame of a trace's last state shows its
+  predecessor; no invariant-violated frame in model checking (only in
+  simulation, like Java); step over/out from an `Exit:` frame.
+* Debug expressions: LET definitions (also with parameters, and at the LET
+  itself) refer to the definitions; identifiers in scope in modules other
+  than the root; semantic errors carry the location; modules the spec does
+  not load are loaded (`resolveDependencies`: `INSTANCE Bags`, `Json`,
+  `_TLCTrace`, ...); `CounterExample` is bound in state frames (simulation:
+  the behavior up to the frame's state); REPL strings print escaped
+  (`StringValue.toString`) and REPL values can be expanded; hovering over a
+  parameter or bound variable declaration, a record field or an INSTANCE
+  substitution; the constants view shows declared constants with a value.
+* Stack variables are named by the node's image (`getHumanReadableImage`),
+  `@` has the location of its EXCEPT clause.
+
+Remaining differences: records print their fields in intern order, which
+differs from Java's (SANY interns every token in parse order), so the ports
+compare such values modulo field order; the location of `@` for a
+`!.field` clause is the `@` itself; trace reconstruction for an error trace
+does not push frames (Java's `getState` does).
 
 ## Multiple workers
 
@@ -856,8 +928,8 @@ outputs of `crates/tla-front/tests/xml/expected`.
   of the CommunityModules, which are not ported (TLC reports the
   postcondition as false / failed).
 * `-dump dot` does not write the behavior graph of liveness checking
-  (`DotLivenessStateWriter`, `<file>_liveness.dot`), ignores `constrained`
-  (states excluded by constraints, `IsNotInModel`) and is not written by DFID;
+  (`DotLivenessStateWriter`, `<file>_liveness.dot`) and is not written by DFID
+  (`constrained`, the `IsNotInModel` states, is supported);
   `class,...` state writers are not supported.
 * With several workers, Java also checks the postconditions for a violation
   found after the first one (with `console |-> FALSE`); the port does not.

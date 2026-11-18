@@ -180,6 +180,30 @@ struct Writer {
 
 static WRITER: Mutex<Option<Writer>> = Mutex::new(None);
 static ON: AtomicBool = AtomicBool::new(false);
+/// `allStateWriter.isConstrained()`: a `-dump dot,constrained` writer.
+static CONSTRAINED: AtomicBool = AtomicBool::new(false);
+
+/// `IStateWriter.IsSeen`
+pub const IS_SEEN: u16 = 1;
+/// `IStateWriter.IsNotInModel`
+pub const IS_NOT_IN_MODEL: u16 = 1 << 1;
+
+/// Observes `writeState(state, successor, stateFlags, action, pred)`, the
+/// writes of states excluded by a constraint or an unsatisfied conjunct
+/// (receives `stateFlags`), like a test's `getStateWriter` override.
+pub type WriteListener = Arc<dyn Fn(u16) + Send + Sync>;
+static LISTENER: Mutex<Option<WriteListener>> = Mutex::new(None);
+
+/// Install (or remove) the [`WriteListener`] of the next `-dump` writer.
+pub fn set_write_listener(l: Option<WriteListener>) {
+    *LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = l;
+}
+
+/// `allStateWriter.isConstrained()`.
+#[inline]
+pub fn constrained() -> bool {
+    CONSTRAINED.load(Ordering::Relaxed)
+}
 
 /// Is a state writer active (`-dump`)?
 #[inline]
@@ -232,6 +256,7 @@ pub fn open(args: &DumpArgs) -> Result<(), String> {
     let _ = w.out.flush();
     *WRITER.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
     ON.store(true, Ordering::Relaxed);
+    CONSTRAINED.store(args.dot && args.constrained, Ordering::Relaxed);
     Ok(())
 }
 
@@ -369,6 +394,54 @@ pub fn write_edge(
     seen: bool,
     action: Option<&Action>,
 ) {
+    let flags = if seen { IS_SEEN } else { 0 };
+    write_state(spec, cur_fp, level, succ, succ_fp, flags, action, None);
+}
+
+/// `writeState(cur, succ, IsNotInModel, action, pred)` (`Worker.addElement`
+/// for a successor excluded by the constraint `pred`, and
+/// `Worker.addUnsatisfiedState`); `pred` is the predicate's location.
+/// Only called for a constrained writer ([`constrained`]).
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+pub fn write_not_in_model(
+    spec: &Arc<Spec>,
+    cur_fp: u64,
+    level: u32,
+    succ: &[Value],
+    succ_fp: u64,
+    action: Option<&Action>,
+    pred: &str,
+) {
+    let l = LISTENER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(l) = l {
+        l(IS_NOT_IN_MODEL);
+    }
+    write_state(
+        spec,
+        cur_fp,
+        level,
+        succ,
+        succ_fp,
+        IS_NOT_IN_MODEL,
+        action,
+        Some(pred),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_state(
+    spec: &Arc<Spec>,
+    cur_fp: u64,
+    level: u32,
+    succ: &[Value],
+    succ_fp: u64,
+    flags: u16,
+    action: Option<&Action>,
+    pred: Option<&str>,
+) {
+    let seen = flags & IS_SEEN != 0;
     with_writer(|w| {
         match &mut w.dot {
             None => {
@@ -402,9 +475,11 @@ pub fn write_edge(
                     } else {
                         String::new()
                     };
+                    // pred == null ? "" : "\n" + pred
+                    let pred = pred.map(|p| format!("\n{}", p)).unwrap_or_default();
                     line.push_str(&format!(
-                        " [label=\"{}\",color=\"{}\",fontcolor=\"{}\"]",
-                        label, color, color
+                        " [label=\"{}{}\",color=\"{}\",fontcolor=\"{}\"]",
+                        label, pred, color, color
                     ));
                 }
                 line.push_str(";\n");
@@ -420,9 +495,14 @@ pub fn write_edge(
                     } else {
                         raw.clone()
                     };
+                    let fill = if flags & IS_NOT_IN_MODEL != 0 {
+                        ",style = filled, fillcolor=lightyellow"
+                    } else {
+                        ""
+                    };
                     line.push_str(&format!(
-                        "{} [label=\"{}\",tooltip=\"{}\"];\n",
-                        sfp, text, raw
+                        "{} [label=\"{}\",tooltip=\"{}\"{}];\n",
+                        sfp, text, raw, fill
                     ));
                 }
                 let _ = w.out.write_all(line.as_bytes());
@@ -477,6 +557,7 @@ fn action_signature(a: &Action) -> String {
 /// `IStateWriter.close()`.
 pub fn close() {
     ON.store(false, Ordering::Relaxed);
+    CONSTRAINED.store(false, Ordering::Relaxed);
     let mut g = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(mut w) = g.take() {
         if let Some(d) = &w.dot {

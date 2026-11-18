@@ -171,6 +171,8 @@ pub struct Inner {
     /// while halted (the trace of the current state).
     pub synthetic: Vec<Frame>,
     source_frame: Option<u64>,
+    /// The node of `sourceFrame` (which may have been popped already).
+    source_node: Option<Node>,
     pub step: Step,
     pub granularity: Granularity,
     pub halt_exp: bool,
@@ -197,6 +199,8 @@ pub struct SpecInfo {
     pub init: Option<Node>,
     /// `getNextStateSpec().pred`.
     pub next: Option<Node>,
+    /// The location of the action of the initial states.
+    pub init_action: Option<Node>,
     /// Absolute paths of the modules' files.
     pub paths: std::collections::HashMap<String, String>,
     /// `SpecProcessor.getConstantDefns()`: per module (its name, the value
@@ -259,6 +263,7 @@ impl Debugger {
                 stack: vec![],
                 synthetic: vec![],
                 source_frame: None,
+                source_node: None,
                 step,
                 granularity: Granularity::Formula,
                 halt_exp: halt,
@@ -590,6 +595,32 @@ pub fn without<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+thread_local! {
+    static DYN_ARGS: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The next frame is the body of an operator argument applied to `n`
+/// arguments (`OpLambdaValue.eval`).
+pub fn dynamic_call(n: Option<usize>) {
+    DYN_ARGS.with(|d| d.set(n));
+}
+
+thread_local! {
+    static ROOT_CTX: RefCell<Option<Arc<Vec<CtxEntry>>>> = const { RefCell::new(None) };
+}
+
+/// Evaluate `f` with the frames' context starting with `ctx` instead of
+/// `Context.Empty` (`Tool.evalAlias` binds `TLCExt!Trace`).
+pub fn with_root_ctx<R>(ctx: Vec<CtxEntry>, f: impl FnOnce() -> R) -> R {
+    if !attached() {
+        return f();
+    }
+    let old = ROOT_CTX.with(|r| r.replace(Some(Arc::new(ctx))));
+    let r = f();
+    ROOT_CTX.with(|r| *r.borrow_mut() = old);
+    r
+}
+
 /// `DebugTool.mode = m`.
 pub fn set_mode(m: Mode) {
     if crate::eval::HOOKS.load(Relaxed) & crate::eval::HOOK_DEBUG != 0 {
@@ -744,6 +775,26 @@ fn same_view(a: &[Option<Value>], v: &StateView) -> bool {
     }
 }
 
+/// Are the (completely assigned) states equal (by value)?
+fn equal_view(a: &[Option<Value>], v: &StateView) -> bool {
+    match v {
+        StateView::Full(s) => {
+            a.len() == s.len()
+                && a.iter()
+                    .zip(s.iter())
+                    .all(|(x, y)| x.as_ref().is_some_and(|x| x.equals(y).unwrap_or(false)))
+        }
+        StateView::Partial(s) => {
+            a.len() == s.len()
+                && a.iter().zip(s.iter()).all(|(x, y)| match (x, y) {
+                    (Some(x), Some(y)) => x.equals(y).unwrap_or(false),
+                    _ => false,
+                })
+        }
+        StateView::None => false,
+    }
+}
+
 fn view_none_assigned(v: &StateView) -> bool {
     match v {
         StateView::None => true,
@@ -807,17 +858,29 @@ pub fn fill_ctx(g: &mut Inner) {
                 .unwrap_or_default(),
         };
         let env = g.stack[i].env.clone();
+        let root = g.stack[i].root_ctx.clone();
+        let same_root = |a: &Option<Arc<Vec<CtxEntry>>>| match (a, &root) {
+            (None, None) => true,
+            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+            _ => false,
+        };
         let mut base: Option<usize> = None;
         let mut n_new = usize::MAX;
-        if g.stack[i].has_parent {
+        if let (Some(n), true) = (g.stack[i].dyn_args, i > 0) {
+            base = Some(i - 1);
+            n_new = n;
+        } else if g.stack[i].has_parent {
             for j in (0..i).rev() {
+                if !same_root(&g.stack[j].root_ctx) {
+                    continue;
+                }
                 if let Some(n) = env_extends(&env, &g.stack[j].env) {
                     base = Some(j);
                     n_new = n;
                     break;
                 }
             }
-            if base.is_none() && i > 0 {
+            if base.is_none() && i > 0 && root.is_none() {
                 base = Some(i - 1);
             }
         }
@@ -838,11 +901,26 @@ pub fn fill_ctx(g: &mut Inner) {
             }
         }
         let slots = take_slots(&env, n_new, &names);
-        let mut ctx = ctx_of_slots(&slots);
+        let node_ir = g.stack[i].node.ir.clone();
+        let mut ctx = ctx_of_slots(&env, &slots, node_ir.as_ref());
         if let Some(ab) = act_base {
             ctx.extend(ab);
         } else if let Some(b) = base {
+            if let Some(c) = &g.stack[b].child_ctx {
+                ctx.extend(c.iter().cloned());
+            }
             ctx.extend(g.stack[b].ctx.iter().cloned());
+        } else if let Some(r) = &root {
+            ctx.extend(r.iter().cloned());
+        }
+        // The body of a LET definition (forcing its `LazyValue`): the
+        // definition and the later ones of its LET are not in the context.
+        if n_new != usize::MAX {
+            for name in frame::let_body_cut(&env, node_ir.as_ref()) {
+                if let Some(p) = ctx.iter().position(|e| e.name == name) {
+                    ctx.remove(p);
+                }
+            }
         }
         let f = &mut g.stack[i];
         f.ctx = ctx;
@@ -868,24 +946,78 @@ fn env_extends(env: &Env, base: &Env) -> Option<usize> {
 }
 
 /// The first `n` slots of `env` (innermost first) with their names.
-fn take_slots<'a>(
+pub(crate) fn take_slots<'a>(
     env: &'a Env,
     n: usize,
     names: &[String],
-) -> Vec<(&'a crate::eval::Slot, String)> {
+) -> Vec<(&'a crate::eval::Slot, String, usize)> {
     let mut out = vec![];
-    for (k, s) in env.iter_slots().enumerate() {
-        if k >= n {
-            break;
+    let hidden = ENUM_LETS.with(|e| e.borrow().clone());
+    let mut k = 0usize;
+    let mut cur = env.0.as_ref();
+    'outer: while let Some(node) = cur {
+        // Tool.getNextStates/getInitStates do not bind a LET's definitions
+        // in the context (they are evaluated where they are referenced).
+        let skip = hidden.contains(&(Arc::as_ptr(node) as *const u8 as usize));
+        for s in node.slots.iter().rev() {
+            if k >= n {
+                break 'outer;
+            }
+            if !skip {
+                let name = if k < names.len() {
+                    names[names.len() - 1 - k].clone()
+                } else {
+                    String::new()
+                };
+                out.push((s, name, k));
+            }
+            k += 1;
         }
-        let name = if k < names.len() {
-            names[names.len() - 1 - k].clone()
-        } else {
-            String::new()
-        };
-        out.push((s, name));
+        cur = node.next.0.as_ref();
     }
     out
+}
+
+thread_local! {
+    /// The environment nodes of the LETs the enumerator of the initial
+    /// predicate / next-state relation is inside of.
+    static ENUM_LETS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The enumerator pushed the definitions of a LET (`n` nodes on top of
+/// `env`); dropped when it leaves the LET.
+pub struct EnumLet(usize);
+
+pub fn enum_let(env: &Env, n: usize) -> Option<EnumLet> {
+    if !attached() {
+        return None;
+    }
+    let mut k = 0;
+    let mut pushed = 0;
+    let mut cur = env.0.as_ref();
+    ENUM_LETS.with(|e| {
+        let mut e = e.borrow_mut();
+        while let Some(node) = cur {
+            if k >= n {
+                break;
+            }
+            e.push(Arc::as_ptr(node) as *const u8 as usize);
+            pushed += 1;
+            k += node.slots.len();
+            cur = node.next.0.as_ref();
+        }
+    });
+    Some(EnumLet(pushed))
+}
+
+impl Drop for EnumLet {
+    fn drop(&mut self) {
+        ENUM_LETS.with(|e| {
+            let mut e = e.borrow_mut();
+            let l = e.len();
+            e.truncate(l.saturating_sub(self.0));
+        })
+    }
 }
 
 /// Is `ir` a leaf TLC does not stop at (a numeral, decimal or string)?
@@ -971,8 +1103,69 @@ fn eval_impl0(
     );
     let r = if fast {
         without(|| crate::eval::eval_nohook(ctx, ir, env))
+    } else if let Some(body) = subst_body(ctx, ir) {
+        // `c <- d`: Tool.evalAppl evaluates d's body (not its cached value).
+        crate::eval::eval(ctx, &body, &Env::empty())
+    } else if let Some((node, substs, nargs)) = inst_call(d, ctx, ir) {
+        // A definition of an INSTANCE with substitutions applied from
+        // outside the instance: its body is a SubstInNode (a frame whose
+        // context the substitutions extend).
+        let mut f = d.make_frame(kind, node, None, env, true, None);
+        f.state = t.clone();
+        f.child_ctx = Some(Arc::new(
+            substs
+                .iter()
+                .map(|(n, e)| CtxEntry {
+                    name: n.clone(),
+                    val: CtxVal::Lazy(e.clone(), Env::empty()),
+                })
+                .collect(),
+        ));
+        match d.push_frame(f) {
+            Ok(sub) => {
+                dynamic_call(Some(nargs));
+                let r = crate::eval::eval_nohook(ctx, ir, env);
+                dynamic_call(None);
+                if let Err(e) = d.pop_frame(sub, None) {
+                    d.pop_frame(uid, None).ok();
+                    return Err(e);
+                }
+                r
+            }
+            Err(e) => {
+                d.pop_frame(uid, None).ok();
+                return Err(e);
+            }
+        }
+    } else if let (IrKind::SubstRef(..), Some(c)) = (&ir.kind, subst_caller_ctx(d)) {
+        // The substitution's expression is a LazyValue in the context of
+        // the INSTANCE's caller.
+        with_root_ctx(c, || crate::eval::eval_nohook(ctx, ir, env))
+    } else if let IrKind::Call(_, a) = &ir.kind {
+        // Tool.getOpContext: the body's context is the caller's plus the
+        // parameters.
+        dynamic_call(Some(a.len()));
+        let r = crate::eval::eval_nohook(ctx, ir, env);
+        dynamic_call(None);
+        r
     } else {
         crate::eval::eval_nohook(ctx, ir, env)
+    };
+    // DebugTool: a function constructor is converted to an explicit
+    // function while its frame is on the stack (its body's frames are
+    // the children of the constructor's).
+    let r = match (r, &ir.kind) {
+        // (With coverage, eval already converts like Java and counts it.)
+        (Ok(v @ Value::FcnLambda(_)), IrKind::FunDef(..))
+            if !crate::eval::in_lambda_apply() && !crate::coverage::on() =>
+        {
+            match crate::eval::lambda_memoized(&v) {
+                Some(Ok(x)) => Ok(x),
+                Some(Err(e)) if is_reset(&e) || e.dbg != 0 => Err(e),
+                _ => Ok(v),
+            }
+        }
+        (r, _) => r,
     };
     match r {
         Ok(v) => {
@@ -1003,13 +1196,84 @@ fn eval_impl0(
     }
 }
 
+/// The context of the innermost SubstInNode frame (its caller's).
+fn subst_caller_ctx(d: &Debugger) -> Option<Vec<CtxEntry>> {
+    if !d.need_states.load(Relaxed) {
+        return None;
+    }
+    let mut g = d.lock();
+    let i = g.stack.iter().rposition(|f| f.child_ctx.is_some())?;
+    fill_ctx(&mut g);
+    Some(g.stack[i].ctx.clone())
+}
+
+/// A call of a definition of an INSTANCE with substitutions from outside
+/// the instance: the SubstInNode's location, the substitutions and the
+/// number of arguments.
+fn inst_call(
+    d: &Debugger,
+    ctx: &Ctx,
+    ir: &IrRef,
+) -> Option<(Node, Arc<Vec<(String, IrRef)>>, usize)> {
+    let (id, nargs) = match &ir.kind {
+        IrKind::Call(id, a) => (*id, a.len()),
+        _ => return None,
+    };
+    let op = ctx.spec.ops.get(id)?;
+    let substs = op.inst_subst.clone()?;
+    if ir.module == op.module {
+        return None;
+    }
+    let (_, span, m) = op.inst_action.as_ref()?;
+    let module = d
+        .module_names
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(*m as usize)
+        .cloned()
+        .unwrap_or_else(|| Arc::from(""));
+    Some((
+        Node {
+            key: (Arc::as_ptr(ir) as usize) ^ 0x5,
+            ir: None,
+            module,
+            span: *span,
+        },
+        substs,
+        nargs,
+    ))
+}
+
+/// The body of the definition `d` a configuration substitution `c <- d`
+/// refers to.
+fn subst_body(ctx: &Ctx, ir: &IrRef) -> Option<IrRef> {
+    if crate::compile::debug_flags(ir) & crate::compile::DEBUG_SUBST == 0 {
+        return None;
+    }
+    match &ir.kind {
+        // Only where the port would use the definition's cached value (and
+        // not with coverage, whose accounting the call does).
+        IrKind::Call(id, a) if a.is_empty() && !crate::coverage::on() => {
+            let op = ctx.spec.ops.get(*id)?;
+            op.cached.get()?;
+            op.body.clone()
+        }
+        _ => None,
+    }
+}
+
 /// The states of a frame of `kind` evaluated in `ctx`.
 fn frame_states(kind: FrameKind, ctx: &Ctx) -> (Option<Arc<Snap>>, Option<Arc<Snap>>) {
     match kind {
         FrameKind::Plain => (None, None),
         FrameKind::State => {
             if let Some(sc) = TL.with(|t| t.succ.borrow().clone()) {
-                if same_view(&sc.vals, &ctx.s0) {
+                // (A value evaluated without the states, e.g. a function's
+                // body, belongs to the state checked.)
+                if matches!(ctx.s0, StateView::None)
+                    || same_view(&sc.vals, &ctx.s0)
+                    || equal_view(&sc.vals, &ctx.s0)
+                {
                     return (None, Some(sc));
                 }
             }
@@ -1026,22 +1290,38 @@ fn frame_states(kind: FrameKind, ctx: &Ctx) -> (Option<Arc<Snap>>, Option<Arc<Sn
             let cur = current();
             let s = match &cur {
                 Some(c) if same_view(&c.vals, &ctx.s0) => c.clone(),
-                Some(_) => {
-                    // ALIAS on the last state of a trace (current = successor):
-                    // Java's frame shows the successor's predecessor.
+                Some(c) => {
+                    // The ALIAS of a trace's last state t is evaluated on
+                    // (t, t); the frame's predecessor is t's predecessor
+                    // (TLCActionStackFrame.getS()), the state being explored.
                     let stutter = matches!((&ctx.s0, &ctx.s1), (StateView::Full(a), StateView::Full(b))
                         if a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| same_value(x, y)));
                     let l = level_of_state();
-                    snap_view(&ctx.s0, if stutter && l > 1 { l - 1 } else { l })
+                    if stutter && c.level + 1 == l {
+                        c.clone()
+                    } else if l == 1 {
+                        // A state of a trace (ALIAS): an initial state has the
+                        // initial predicate's action.
+                        let v = snap_view(&ctx.s0, l);
+                        Arc::new(Snap {
+                            vals: v.vals.clone(),
+                            level: 1,
+                            action: init_act_info(),
+                            pred: None,
+                        })
+                    } else {
+                        snap_view(&ctx.s0, l)
+                    }
                 }
                 None => snap_view(&ctx.s0, level_of_state()),
             };
+            let t_level = s.level + 1;
             let a = action();
             let hit = ASNAP.with(|c| {
                 c.borrow()
                     .as_ref()
                     .filter(|t| {
-                        t.level == s.level + 1
+                        t.level == t_level
                             && same_view(&t.vals, &ctx.s1)
                             && t.pred.as_ref().is_some_and(|p| Arc::ptr_eq(p, &s))
                             && match (&t.action, &a) {
@@ -1062,7 +1342,7 @@ fn frame_states(kind: FrameKind, ctx: &Ctx) -> (Option<Arc<Snap>>, Option<Arc<Sn
             };
             let t = Arc::new(Snap {
                 vals: Arc::new(vals),
-                level: s.level + 1,
+                level: t_level,
                 action: a,
                 pred: Some(s.clone()),
             });
@@ -1128,6 +1408,8 @@ impl Debugger {
         if kind == FrameKind::Action {
             f.act = action();
         }
+        f.root_ctx = ROOT_CTX.with(|r| r.borrow().clone());
+        f.dyn_args = DYN_ARGS.with(|d| d.take());
         f.state = t;
         g.stack.push(f);
         let n = g.stack.len();
@@ -1210,9 +1492,14 @@ impl Debugger {
             exc,
         );
         f.names = ir.and_then(crate::compile::scope_names);
+        f.root_ctx = ROOT_CTX.with(|r| r.borrow().clone());
         if !has_parent {
             let names: Vec<String> = f.names.as_ref().map(|n| (**n).clone()).unwrap_or_default();
-            f.ctx = ctx_of_slots(&take_slots(env, usize::MAX, &names));
+            f.ctx = ctx_of_slots(
+                env,
+                &take_slots(env, usize::MAX, &names),
+                f.node.ir.as_ref(),
+            );
         }
         f.ctx_ready = !has_parent;
         f
@@ -1517,12 +1804,9 @@ impl Debugger {
 fn matches_step(g: &Inner, i: usize) -> bool {
     match g.step {
         Step::In => true,
-        Step::Over | Step::Out => match g.source_frame {
-            Some(src) => match g.stack.iter().find(|f| f.uid == src) {
-                Some(sf) => same_syntax_level(sf, &g.stack[i]),
-                None => false,
-            },
-            None => false,
+        Step::Over | Step::Out => match (&g.source_frame, &g.source_node) {
+            (Some(_), Some(n)) => same_syntax_level(n, &g.stack[i].node),
+            _ => false,
         },
         _ => false,
     }
@@ -1530,9 +1814,9 @@ fn matches_step(g: &Inner, i: usize) -> bool {
 
 /// `TLCStackFrame.matches(TLCStackFrame)`: same syntax-tree level and same
 /// enclosing operator definition.
-fn same_syntax_level(a: &Frame, b: &Frame) -> bool {
-    let la = expr::syntax_level(&a.node);
-    let lb = expr::syntax_level(&b.node);
+fn same_syntax_level(a: &Node, b: &Node) -> bool {
+    let la = expr::syntax_level(a);
+    let lb = expr::syntax_level(b);
     match (la, lb) {
         (Some((da, oa)), Some((db, ob))) => da == db && oa == ob,
         _ => false,
@@ -1730,14 +2014,10 @@ pub fn gen_end(tok: GenTok, r: VResult<()>, ir: &IrRef) -> Option<VResult<()>> {
     }
 }
 
-/// A TLC invariant/property violation found while generating successors
-/// (`markInvariantViolatedFrame`): a copy of the top frame marked
-/// `(Invariant)`; halts if `haltInv`.
-pub fn violated() {
-    violated_with("Invariant violated")
-}
-
-/// [`violated`] with the exception's message (`SimulationWorkerError`).
+/// An invariant violation found while generating successors in simulation
+/// (`markInvariantViolatedFrame` for a `SimulationWorkerError`): a copy of
+/// the top frame marked `(Invariant)` with the exception's message; halts if
+/// `haltInv`.
 pub fn violated_with(msg: &str) {
     let d = match tl_debugger() {
         Some(d) => d,
@@ -1893,20 +2173,44 @@ pub fn init_state_frame<R>(st: &[Option<Value>], f: impl FnOnce() -> R) -> R {
         true,
         None,
     );
+    // The completed initial state is a copy with the initial predicate's
+    // action (`ps.copy().setAction(acts.getAction())`); the invariants and
+    // constraints are checked on it.
+    let mut succ = None;
     if d.need_states.load(Relaxed) {
-        frame.state = Some(Arc::new(Snap {
+        let action = init_act_info();
+        let snap = Arc::new(Snap {
             vals: Arc::new(st.to_vec()),
             level: 1,
-            action: None,
+            action,
             pred: None,
-        }));
+        });
+        frame.state = Some(snap.clone());
+        succ = Some(snap);
     }
     let uid = d.push_frame(frame).ok();
+    let old = succ
+        .is_some()
+        .then(|| TL.with(|t| t.succ.replace(succ.clone())));
     let r = f();
+    if let Some(old) = old {
+        TL.with(|t| *t.succ.borrow_mut() = old);
+    }
     if let Some(uid) = uid {
         let _ = d.pop_frame(uid, None);
     }
     r
+}
+
+/// The action of the initial states (the last initial predicate).
+pub fn init_act_info() -> Option<Arc<ActInfo>> {
+    let node = instance()?.spec_info()?.init_action?;
+    Some(Arc::new(ActInfo {
+        label: crate::checker::init_label(),
+        node,
+        env: None,
+        ctx: vec![],
+    }))
 }
 
 /// `markAssumptionViolatedFrame`: halt (if `haltInv`) on a false ASSUME.
@@ -2336,6 +2640,7 @@ impl Debugger {
                 None,
             );
             f.name = Some(format!("{:0width$}: {}", ts.level, ts.info, width = width));
+            f.ctx = ts.ctx.clone();
             f.state = Some(snap.clone());
             f.successor = Some(successor.clone());
             successor = snap;
@@ -2357,44 +2662,61 @@ impl Debugger {
         if simulate {
             // Simulator.getUncompressedTrace(s): s and its predecessors.
             let mut tr = crate::simulate::debug_trace(spec, s).unwrap_or_default();
+            // A copy of a state of the behavior without its action (e.g. the
+            // states of the error trace the ALIAS is evaluated on).
+            let known = if s.action.is_none() && s.level >= 1 {
+                tr.get((s.level - 1) as usize)
+                    .filter(|ts| {
+                        ts.vals.len() == s.vals.len()
+                            && ts
+                                .vals
+                                .iter()
+                                .zip(s.vals.iter())
+                                .all(|(a, b)| match (a, b) {
+                                    (Some(a), Some(b)) => a.equals(b).unwrap_or(false),
+                                    _ => false,
+                                })
+                    })
+                    .cloned()
+            } else {
+                None
+            };
             tr.truncate((s.level - 1).max(0) as usize);
+            if let Some(k) = known {
+                tr.push(k);
+                return Some(tr);
+            }
             {
                 // A state without an action: TLCStateInfo "<Initial predicate>"
                 // and Action.UNKNOWN's location.
                 let (info, node) = match &s.action {
                     Some(a) => (a.label.clone(), a.node.clone()),
-                    None => (
-                        "<Initial predicate>".to_string(),
-                        Node::at(
-                            "--TLA+ BUILTINS--",
-                            tla_front::ast::Span {
-                                line: 0,
-                                col: 0,
-                                end_line: 0,
-                                end_col: 1,
-                            },
-                        ),
-                    ),
+                    None => ("<Initial predicate>".to_string(), unknown_node()),
                 };
                 tr.push(TraceState {
                     vals: s.vals.to_vec(),
                     level: s.level,
                     info,
                     node,
+                    ctx: s.action.as_ref().map(|a| a.ctx.clone()).unwrap_or_default(),
                 });
             }
             return Some(tr);
         }
         if s.is_initial() {
             if s.all_assigned() {
+                // new TLCStateInfo(t): a state without an action (one being
+                // generated) has Action.UNKNOWN's location.
+                let (info, node) = match &s.action {
+                    Some(a) => (a.label.clone(), a.node.clone()),
+                    None => ("<Initial predicate>".to_string(), unknown_node()),
+                };
                 return Some(vec![TraceState {
                     vals: s.vals.to_vec(),
                     level: 1,
-                    info: crate::checker::init_label(),
-                    node: self
-                        .spec_info()
-                        .and_then(|i| i.init.clone())
-                        .unwrap_or_else(|| Node::at("", Default::default())),
+                    info,
+                    node,
+                    ctx: vec![],
                 }]);
             }
             return Some(vec![]);
@@ -2595,6 +2917,22 @@ impl Debugger {
             let fc = f.clone();
             for e in entries {
                 match frame::unlazy(spec, &fc, &e.val) {
+                    // An operator argument (a SemanticNode in Java's
+                    // context): its human-readable image.
+                    Ok(Value::Op(o)) if o.source().is_some() => {
+                        let (lambda, m, sp) = o.source().unwrap();
+                        let module = spec
+                            .module_names
+                            .get(m as usize)
+                            .cloned()
+                            .unwrap_or_default();
+                        let img = if lambda {
+                            Some(Node::at(&module, sp).location())
+                        } else {
+                            expr::def_image(&module, sp)
+                        };
+                        vars.push(DebugVar::plain(e.name.clone(), img.unwrap_or_default()));
+                    }
                     Ok(v) => {
                         let dv = DebugVar::new(e.name.clone()).with_value(&v, rnd);
                         f.nested.insert(dv.variables_reference, dv.clone());
@@ -2636,7 +2974,10 @@ impl Debugger {
             let mut out: Vec<DebugVar> = vec![];
             for fr in chain {
                 if let Some(v) = &fr.value {
-                    let dv = DebugVar::new(fr.node.location()).with_value(v, rnd);
+                    // getHumanReadableImage() of the node's syntax tree.
+                    let name = expr::human_image(&fr.node.module, fr.node.span)
+                        .unwrap_or_else(|| fr.node.location());
+                    let dv = DebugVar::new(name).with_value(v, rnd);
                     if !out.iter().any(|o| o.name == dv.name && o.value == dv.value) {
                         f.nested.insert(dv.variables_reference, dv.clone());
                         out.push(dv);
@@ -2827,6 +3168,14 @@ impl Debugger {
                 match v {
                     Ok(v) => {
                         let dv = DebugVar::new(e.name.clone()).with_value(&v, &mut rnd);
+                        // getVariable(..) registers the variable with the frame
+                        // (its nested values can be expanded).
+                        let fr = if syn {
+                            &mut g.synthetic[i]
+                        } else {
+                            &mut g.stack[i]
+                        };
+                        fr.nested.insert(dv.variables_reference, dv.clone());
                         EvalResult {
                             result: dv.value.clone(),
                             type_: None,
@@ -2910,6 +3259,7 @@ impl Debugger {
                 }
             }
             g.source_frame = g.stack.last().map(|f| f.uid);
+            g.source_node = g.stack.last().map(|f| f.node.clone());
             g.step = Step::Over;
             d.notify(g);
         })
@@ -2940,6 +3290,11 @@ impl Debugger {
                 let n = g.stack.len();
                 g.source_frame = if top.has_parent && n > 1 {
                     Some(g.stack[n - 2].uid)
+                } else {
+                    None
+                };
+                g.source_node = if top.has_parent && n > 1 {
+                    Some(g.stack[n - 2].node.clone())
                 } else {
                     None
                 };
@@ -3094,6 +3449,15 @@ impl Debugger {
                 .find(|f| f.id as i64 == id)
                 .cloned()
         })
+    }
+
+    /// `TLCStackFrame.evaluate(expression)` of the frame with DAP id `id`.
+    pub fn frame_evaluate(self: &Arc<Self>, id: i64, expression: Option<String>) -> EvalResult {
+        let e = match expression {
+            Some(e) => e,
+            None => return EvalResult::default(),
+        };
+        self.evaluate(id, e, Some("repl".into()))
     }
 
     /// The top of the stack (`stack.peek()`).
@@ -3260,6 +3624,19 @@ fn state_var(spec: &Arc<Spec>, f: &mut Frame, r: &Value, name: String, rnd: &mut
     });
     f.nested.insert(v.variables_reference, v.clone());
     v
+}
+
+/// The location of `Action.UNKNOWN`.
+fn unknown_node() -> Node {
+    Node::at(
+        "--TLA+ BUILTINS--",
+        tla_front::ast::Span {
+            line: 0,
+            col: 0,
+            end_line: 0,
+            end_col: 1,
+        },
+    )
 }
 
 /// The `Client` that discards events (no front-end connected).

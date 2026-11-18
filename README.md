@@ -4,7 +4,7 @@ A Rust port of the [TLA+ tools](https://github.com/tlaplus/tlaplus) (SANY parser
 the TLC model checker and the PlusCal translator), aiming for behaviour identical to the Java implementation:
 same accepted language, state counts, messages, counterexamples and exit codes.
 
-**Status: work in progress.** 1088 tests pass, none fail and 133
+**Status: work in progress.** 1117 tests pass, none fail and 107
 are ignored (each with a reason); model checking with one or more workers, liveness
 (incl. periodic checks), simulation, DFID, coverage, SpecTE generation, user operator overrides (as a library API), the Json
 module, `TLCExt!CounterExample`, `-dumpTrace`/`-loadTrace`, `-dump` and the PlusCal
@@ -34,7 +34,8 @@ Supported TLC options include `-config`, `-deadlock`, `-workers` (a number or
 `-tool`, `-noTimestamps`, `-nowarning`, `-coverage`, `-lncheck`, `-postCondition`,
 `-dumpTrace` (formats `json`, `tlc`, and with the CommunityModules on `TLA_LIBRARY`
 `tla`, `tlcplain`, `tlcTESpec`, `tlcaction`), `-loadTrace` (`json`, `tlc`), `-dump`
-(plain and `dot[,colorize,actionlabels,stuttering,strict,snapshot]`), `-debugger
+(plain and `dot[,colorize,actionlabels,stuttering,strict,snapshot,constrained]`),
+`-suppressMessages`, `-messagesAsErrors`, `-debugger
 [nosuspend][,port=N][,nohalt]` and the SpecTE
 options (`-generateSpecTE`, `-noGenerateSpecTE`, `-teSpecOutDir`). A few
 others are accepted and ignored.

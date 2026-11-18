@@ -340,7 +340,7 @@ fn alias_safety_test_t_trace_test() {
 
 /// Java: `tlc2.tool.BugzillaBug279Test_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: unknown identifier `Values`"]
+#[ignore = "port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` (SubsetValue.toString)"]
 fn bugzilla_bug279_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("InitStateBug")
@@ -375,7 +375,16 @@ fn bugzilla_bug279_test_t_trace_test() {
     let mut expected_trace = Vec::<String>::new();
     expected_trace.push("/\\ set = {}\n/\\ pc = 0\n/\\ fun = {}".to_string());
     expected_trace.push("/\\ set = SUBSET (1..20)\n/\\ pc = 1\n/\\ fun = {5}".to_string());
-    // TODO port (unknown identifier `Values`): expectedTrace.add("/\\ set = " + Values.ppr(new SubsetValue(new IntervalValue(1, 8)).toSetEnum().normalize()) + "\n/\\ pc = 2\n/\\ fun = {5}");
+    expected_trace.push(format!(
+        "/\\ set = {}\n/\\ pc = 2\n/\\ fun = {{5}}",
+        tlc::value::ppr(&tlc::value::Value::Set(
+            tlc::value::Value::Lazy(std::sync::Arc::new(tlc::value::LazySet::Subset(
+                tlc::value::Value::Interval(1, 8)
+            )))
+            .to_set_vec()
+            .unwrap()
+        ))
+    ));
     t.assert_trace_with(
         &t.recorder.get_records(ec::TLC_STATE_PRINT2),
         &expected_trace,
@@ -810,7 +819,6 @@ fn incomplete_next_test_t_trace_test() {
 
 /// Java: `tlc2.tool.PrintTraceRaceTest_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment"]
 fn print_trace_race_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("MC")
@@ -842,15 +850,33 @@ fn print_trace_race_test_t_trace_test() {
     );
     let mut records = t.recorder.get_records(ec::TLC_STATE_PRINT2);
     let mut i = 0;
-    // TODO port (postfix ++/--): Object[]objs = (Object[])records.get(i++);
-    // TODO port (unknown identifier `objs`): TLCStateInfo stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("S = [q |-> <<>>, i |-> 1]", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (assignment): objs = (Object[])records.get(i++);
-    // TODO port (assignment): stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("S = [q |-> <<1>>, i |-> 2]", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (unknown identifier `objs`): assertEquals(2, objs.length);
+    let mut objs = records[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    let mut state_info = objs.clone();
+    t.check_eq(
+        "S = [q |-> <<>>, i |-> 1]",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"S = [q |-> <<>>, i |-> 1]\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    objs = records[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    state_info = objs.clone();
+    t.check_eq(
+        "S = [q |-> <<1>>, i |-> 2]",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"S = [q |-> <<1>>, i |-> 2]\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    t.check_eq(2, objs.len() - 1, "assertEquals(2, objs.length);");
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -909,7 +935,6 @@ fn random_element_simulation_test_t_trace_test() {
 
 /// Java: `tlc2.tool.RandomElementT4Test_TTraceTest#test`
 #[test]
-#[ignore = "port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'); cast to int; unknown identifier `statenum`"]
 fn random_element_t4_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("RandomElement")
@@ -938,15 +963,26 @@ fn random_element_t4_test_t_trace_test() {
     t.check_eq(11, records.len(), "assertEquals(11, records.size());");
     let mut cnt = 0;
     for r in records.iter() {
-        let mut objs = r;
-        let mut info = objs;
-        // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>vals = info.state.getVals();
-        // TODO port (local of type IValue): final IValue y = vals.get(UniqueString.uniqueStringOf("y"));
-        // TODO port (postfix ++/--): assertEquals(cnt++, ((IntValue)y).val);
-        // TODO port (local of type IValue): final IValue x = info.state.getVals().get(UniqueString.uniqueStringOf("x"));
-        // TODO port (field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val')): assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);
-        // TODO port (cast to int): final int statenum = (int)objs[1];
-        // TODO port (unknown identifier `statenum`): assertEquals(cnt, statenum);
+        let mut objs = r.clone();
+        let mut info = objs.clone();
+        let vals = state_vals(&info);
+        let y = vals.get("y");
+        t.check_eq(
+            {
+                let old = cnt;
+                cnt += 1;
+                old
+            },
+            y.int_val(),
+            "assertEquals(cnt++, ((IntValue)y).val);",
+        );
+        let x = state_vals(&info).get("x");
+        t.check(
+            ((1) <= x.int_val()) && (x.int_val() <= (1000)),
+            "assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);",
+        );
+        let mut statenum = objs[0].parse::<i64>().unwrap();
+        t.check_eq(cnt, statenum, "assertEquals(cnt, statenum);");
     }
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
@@ -1041,7 +1077,6 @@ fn random_element_xand_y_test_t_trace_test() {
 /// Java: `tlc2.tool.RandomSubsetATest_TTraceTest#testSpec`
 /// (test method inherited from `tlc2.tool.RandomSubset_TTrace`)
 #[test]
-#[ignore = "port: call of state(...)"]
 fn random_subset_a_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("RandomSubset")
@@ -1080,8 +1115,8 @@ fn random_subset_a_test_t_trace_test() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     let mut expected_trace = Vec::<String>::new();
-    // TODO port (call of state(...)): expectedTrace.add(state("TRUE"));
-    // TODO port (call of state(...)): expectedTrace.add(state("FALSE"));
+    expected_trace.push(format!("/\\ p = <<113, 155, 35>>\n/\\ q = <<2708, 3048, 3471>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = TRUE", 129202, 100000008));
+    expected_trace.push(format!("/\\ p = <<113, 155, 35>>\n/\\ q = <<2708, 3048, 3471>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = FALSE", 129202, 100000008));
     t.assert_trace_with(
         &t.recorder.get_records(ec::TLC_STATE_PRINT2),
         &expected_trace,
@@ -1093,7 +1128,6 @@ fn random_subset_a_test_t_trace_test() {
 /// Java: `tlc2.tool.RandomSubsetBTest_TTraceTest#testSpec`
 /// (test method inherited from `tlc2.tool.RandomSubset_TTrace`)
 #[test]
-#[ignore = "port: call of state(...)"]
 fn random_subset_b_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("RandomSubset")
@@ -1132,8 +1166,14 @@ fn random_subset_b_test_t_trace_test() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     let mut expected_trace = Vec::<String>::new();
-    // TODO port (call of state(...)): expectedTrace.add(state("TRUE"));
-    // TODO port (call of state(...)): expectedTrace.add(state("FALSE"));
+    expected_trace.push(format!(
+        "/\\ p = <<15, 152, 5>>\n/\\ q = <<86, 170, 1612>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = TRUE",
+        604, 100000000
+    ));
+    expected_trace.push(format!(
+        "/\\ p = <<15, 152, 5>>\n/\\ q = <<86, 170, 1612>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = FALSE",
+        604, 100000000
+    ));
     t.assert_trace_with(
         &t.recorder.get_records(ec::TLC_STATE_PRINT2),
         &expected_trace,
@@ -1144,7 +1184,6 @@ fn random_subset_b_test_t_trace_test() {
 
 /// Java: `tlc2.tool.RandomSubsetNextT4Test_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'); cast to int; unknown identifier `statenum`"]
 fn random_subset_next_t4_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("RandomSubsetNext")
@@ -1172,15 +1211,26 @@ fn random_subset_next_t4_test_t_trace_test() {
     t.check_eq(11, records.len(), "assertEquals(11, records.size());");
     let mut cnt = 0;
     for r in records.iter() {
-        let mut objs = r;
-        let mut info = objs;
-        // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>vals = info.state.getVals();
-        // TODO port (local of type IValue): final IValue y = vals.get(UniqueString.uniqueStringOf("y"));
-        // TODO port (postfix ++/--): assertEquals(cnt++, ((IntValue)y).val);
-        // TODO port (local of type IValue): final IValue x = info.state.getVals().get(UniqueString.uniqueStringOf("x"));
-        // TODO port (field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val')): assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);
-        // TODO port (cast to int): final int statenum = (int)objs[1];
-        // TODO port (unknown identifier `statenum`): assertEquals(cnt, statenum);
+        let mut objs = r.clone();
+        let mut info = objs.clone();
+        let vals = state_vals(&info);
+        let y = vals.get("y");
+        t.check_eq(
+            {
+                let old = cnt;
+                cnt += 1;
+                old
+            },
+            y.int_val(),
+            "assertEquals(cnt++, ((IntValue)y).val);",
+        );
+        let x = state_vals(&info).get("x");
+        t.check(
+            ((1) <= x.int_val()) && (x.int_val() <= (1000)),
+            "assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);",
+        );
+        let mut statenum = objs[0].parse::<i64>().unwrap();
+        t.check_eq(cnt, statenum, "assertEquals(cnt, statenum);");
     }
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
@@ -1237,7 +1287,6 @@ fn random_subset_next_test_t_trace_test() {
 
 /// Java: `tlc2.tool.RandomSubsetTest_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: local of type Map<UniqueString,IValue>; unknown identifier `firstState`; local of type IntValue; field access ('field', ('name', 'firstX'), 'val'); field access ('field', ('name', 'firstY'), 'val'); field access ('field', ('name', 'BoolValue'), 'ValTrue'); local of type IValue; local of type TupleValue; field access ('field', ('name', 'tuple'), 'elems'); unknown identifier `secondState`; unk"]
 fn random_subset_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("RandomSubset").name("random_subset_test"),
@@ -1284,32 +1333,70 @@ fn random_subset_test_t_trace_test() {
             "assertTrue(((String)first.info).startsWith(\"<Initial predicate>\"));",
         );
     }
-    // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>firstState = first.state.getVals();
-    // TODO port (unknown identifier `firstState`): assertEquals(5, firstState.size());
-    // TODO port (local of type IntValue): final IntValue firstX = (IntValue)firstState.get(UniqueString.uniqueStringOf("x"));
-    // TODO port (field access ('field', ('name', 'firstX'), 'val')): assertTrue(1<=firstX.val && firstX.val<=100000000);
-    // TODO port (local of type IntValue): final IntValue firstY = (IntValue)firstState.get(UniqueString.uniqueStringOf("y"));
-    // TODO port (field access ('field', ('name', 'firstY'), 'val')): assertTrue(100000000<=firstY.val && firstX.val<=100000010);
-    // TODO port (field access ('field', ('name', 'BoolValue'), 'ValTrue')): assertEquals(BoolValue.ValTrue, (IBoolValue)firstState.get(UniqueString.uniqueStringOf("z")));
-    // TODO port (local of type IValue): final IValue firstP = firstState.get(UniqueString.uniqueStringOf("p"));
+    let first_state = state_vals(&first);
+    t.check_eq(5, first_state.size(), "assertEquals(5, firstState.size());");
+    let first_x = first_state.get("x");
+    t.check(
+        ((1) <= first_x.int_val()) && (first_x.int_val() <= (100000000)),
+        "assertTrue(1<=firstX.val && firstX.val<=100000000);",
+    );
+    let first_y = first_state.get("y");
+    t.check(
+        ((100000000) <= first_y.int_val()) && (first_x.int_val() <= (100000010)),
+        "assertTrue(100000000<=firstY.val && firstX.val<=100000010);",
+    );
+    t.check_eq(Val::Bool(true), first_state.get("z"), "assertEquals(BoolValue.ValTrue, (IBoolValue)firstState.get(UniqueString.uniqueStringOf(\"z\")));");
+    let first_p = first_state.get("p");
     // inlined: assertTupleIn(firstP, 200);
-    // TODO port (local of type TupleValue): final TupleValue tuple = (TupleValue)value;
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): assertEquals(3, tuple.elems.length);
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): for (int i = 0; i<tuple.elems.length; i++) ...
-    // TODO port (local of type IValue): final IValue firstQ = firstState.get(UniqueString.uniqueStringOf("q"));
+    let tuple = first_p.clone();
+    t.check_eq(
+        3,
+        tuple.elems().len(),
+        "assertEquals(3, tuple.elems.length);",
+    );
+    for i in (0)..(tuple.elems().len()) {
+        let mut component = (tuple.elems()[i].clone()).int_val();
+        t.check(
+            ((1) <= component) && (component <= (200)),
+            "assertTrue(1<=component && component<=n);",
+        );
+    }
+    let first_q = first_state.get("q");
     // inlined: assertTupleIn(firstQ, 4000);
-    // TODO port (local of type TupleValue): final TupleValue tuple = (TupleValue)value;
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): assertEquals(3, tuple.elems.length);
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): for (int i = 0; i<tuple.elems.length; i++) ...
+    let tuple = first_q.clone();
+    t.check_eq(
+        3,
+        tuple.elems().len(),
+        "assertEquals(3, tuple.elems.length);",
+    );
+    for i in (0)..(tuple.elems().len()) {
+        let mut component = (tuple.elems()[i].clone()).int_val();
+        t.check(
+            ((1) <= component) && (component <= (4000)),
+            "assertTrue(1<=component && component<=n);",
+        );
+    }
     let mut second = actual[1].clone();
     t.check(second[1].as_str().starts_with("<_next line 39, col 5 to line 51, col 29 of module RandomSubsetTestTTrace>"), "assertTrue(((String)second.info).startsWith(\"<_next line 39, col 5 to line 51, col 29 of module \" + getModuleName() + \">\"));");
-    // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>secondState = second.state.getVals();
-    // TODO port (unknown identifier `secondState`): assertEquals(5, secondState.size());
-    // TODO port (field access ('field', ('name', 'firstX'), 'val')): assertEquals(firstX.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf("x"))).val);
-    // TODO port (field access ('field', ('name', 'firstY'), 'val')): assertEquals(firstY.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf("y"))).val);
-    // TODO port (unknown identifier `firstP`): assertEquals(firstP, secondState.get(UniqueString.uniqueStringOf("p")));
-    // TODO port (unknown identifier `firstQ`): assertEquals(firstQ, secondState.get(UniqueString.uniqueStringOf("q")));
-    // TODO port (field access ('field', ('name', 'BoolValue'), 'ValFalse')): assertEquals(BoolValue.ValFalse, (IBoolValue)secondState.get(UniqueString.uniqueStringOf("z")));
+    let second_state = state_vals(&second);
+    t.check_eq(
+        5,
+        second_state.size(),
+        "assertEquals(5, secondState.size());",
+    );
+    t.check_eq(first_x.int_val(), second_state.get("x").int_val(), "assertEquals(firstX.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf(\"x\"))).val);");
+    t.check_eq(first_y.int_val(), second_state.get("y").int_val(), "assertEquals(firstY.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf(\"y\"))).val);");
+    t.check_eq(
+        first_p,
+        second_state.get("p"),
+        "assertEquals(firstP, secondState.get(UniqueString.uniqueStringOf(\"p\")));",
+    );
+    t.check_eq(
+        first_q,
+        second_state.get("q"),
+        "assertEquals(firstQ, secondState.get(UniqueString.uniqueStringOf(\"q\")));",
+    );
+    t.check_eq(Val::Bool(false), second_state.get("z"), "assertEquals(BoolValue.ValFalse, (IBoolValue)secondState.get(UniqueString.uniqueStringOf(\"z\")));");
     t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
@@ -2762,7 +2849,6 @@ fn live_check_example2_test_t_trace_test() {
 
 /// Java: `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment"]
 fn live_check_simulation_test2a_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("Test2a")
@@ -2796,13 +2882,26 @@ fn live_check_simulation_test2a_t_trace_test() {
     );
     let mut trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
     let mut i = 0;
-    // TODO port (postfix ++/--): Object[]objs = (Object[])trace.get(i++);
-    // TODO port (unknown identifier `objs`): TLCStateInfo stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 0", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (assignment): objs = (Object[])trace.get(trace.size()-1);
-    // TODO port (assignment): stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 4", stateInfo.toString().trim());
+    let mut objs = trace[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    let mut state_info = objs.clone();
+    t.check_eq(
+        "x = 0",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 0\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    objs = trace[trace.len() - (1)].clone();
+    state_info = objs.clone();
+    t.check_eq(
+        "x = 4",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 4\", stateInfo.toString().trim());",
+    );
     t.check(
         !t.recorder.recorded(ec::TLC_STATE_PRINT3),
         "assertFalse(recorder.recorded(EC.TLC_STATE_PRINT3));",
@@ -2812,14 +2911,17 @@ fn live_check_simulation_test2a_t_trace_test() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
-    // TODO port (assignment): objs = (Object[])trace.get(0);
-    // TODO port (unknown identifier `objs`): assertEquals(1, objs[1]);
+    objs = trace[0].clone();
+    t.check_eq(
+        (1).to_string(),
+        objs[0].as_str(),
+        "assertEquals(1, objs[1]);",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 
 /// Java: `tlc2.tool.liveness.simulation.SimulationTest2a_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment"]
 fn simulation_test2a_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("Test2a")
@@ -2853,13 +2955,26 @@ fn simulation_test2a_t_trace_test() {
     );
     let mut trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
     let mut i = 0;
-    // TODO port (postfix ++/--): Object[]objs = (Object[])trace.get(i++);
-    // TODO port (unknown identifier `objs`): TLCStateInfo stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 0", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (assignment): objs = (Object[])trace.get(trace.size()-1);
-    // TODO port (assignment): stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("x = 4", stateInfo.toString().trim());
+    let mut objs = trace[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    let mut state_info = objs.clone();
+    t.check_eq(
+        "x = 0",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 0\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    objs = trace[trace.len() - (1)].clone();
+    state_info = objs.clone();
+    t.check_eq(
+        "x = 4",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"x = 4\", stateInfo.toString().trim());",
+    );
     t.check(
         !t.recorder.recorded(ec::TLC_STATE_PRINT3),
         "assertFalse(recorder.recorded(EC.TLC_STATE_PRINT3));",
@@ -2869,8 +2984,12 @@ fn simulation_test2a_t_trace_test() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
-    // TODO port (assignment): objs = (Object[])trace.get(0);
-    // TODO port (unknown identifier `objs`): assertEquals(1, objs[1]);
+    objs = trace[0].clone();
+    t.check_eq(
+        (1).to_string(),
+        objs[0].as_str(),
+        "assertEquals(1, objs[1]);",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_LIVENESS); // ModelCheckerTestCase.tearDown
 }
 

@@ -17,6 +17,18 @@ use tlc::value::Value;
 /// `TraceExpressionSpecTest(specName, "TESpecTest", configName, mode, exit)`:
 /// runs TLC and returns the path of the generated TE spec.
 fn run_original(spec: &str, cfg: &str, mode: &str, exit: i32, check_deadlock: bool) -> PathBuf {
+    run_original_with(spec, cfg, mode, exit, check_deadlock, |s| s)
+}
+
+/// [`run_original`] with the test's overrides applied to its setup.
+fn run_original_with(
+    spec: &str,
+    cfg: &str,
+    mode: &str,
+    exit: i32,
+    check_deadlock: bool,
+    f: impl FnOnce(Setup) -> Setup,
+) -> PathBuf {
     let dir = te_root().join(format!("te_spec-{}", spec_test_name()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut s = Setup::new(spec)
@@ -26,7 +38,7 @@ fn run_original(spec: &str, cfg: &str, mode: &str, exit: i32, check_deadlock: bo
     if check_deadlock {
         s = s.check_deadlock();
     }
-    let t = s.run();
+    let t = f(s).run();
     t.assert_exit(exit);
     t.assert_recorded(ec::TLC_TE_SPEC_GENERATION_COMPLETE);
     // TraceExplorationSpec.deriveTESpecModuleName(spec, startTime)
@@ -244,14 +256,16 @@ fn trace_expression_spec_runtime_test() {
 
 /// Java: `tlc2.TraceExpressionSpecLassoTest#testSpec`
 #[test]
-#[ignore = "port: the original run relies on liveness checking of the incomplete state graph (TLCGlobals.livenessThreshold, periodic liveness checks), which is not ported: TESpecTest's state space is infinite and the run does not terminate"]
 fn trace_expression_spec_lasso_test() {
-    let te = run_original(
+    // getLivenessThreshold() returns TLCGlobals.livenessThreshold: TLC checks
+    // liveness on the incomplete (infinite) state graph periodically.
+    let te = run_original_with(
         "TESpecTest",
         "TESpecLassoTest.cfg",
         "-modelcheck",
         ec::exit_status::VIOLATION_LIVENESS,
         false,
+        |s| s.default_liveness_threshold(),
     );
     {
         let _g = lock();

@@ -285,6 +285,21 @@ pub trait OpFn: Send + Sync + std::fmt::Debug {
     fn arity(&self) -> usize;
     fn call(&self, args: &[Value]) -> VResult<Value>;
     fn name(&self) -> String;
+    /// Apply to unevaluated arguments (`OpLambdaValue.eval` binds
+    /// `LazyValue`s); `None` if the operator takes values.
+    fn call_lazy(
+        &self,
+        _ctx: &crate::eval::Ctx,
+        _args: &[crate::ir::IrRef],
+        _env: &crate::eval::Env,
+    ) -> Option<VResult<Value>> {
+        None
+    }
+    /// A user-defined operator (`Some(true)`: a LAMBDA) and the location of
+    /// its definition (module index, span).
+    fn source(&self) -> Option<(bool, u32, tla_front::ast::Span)> {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]

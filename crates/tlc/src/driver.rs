@@ -56,6 +56,13 @@ pub struct Options {
     pub cli_view: Option<ParamOp>,
     /// `-dump [dot[,options]] file` (`StateWriter` / `DotStateWriter`).
     pub dump: Option<crate::dump::DumpArgs>,
+    /// `-suppressMessages` / `-messagesAsErrors`: the TLC message codes
+    /// (`MP.addTlcSuppressed` / `MP.addTlcMessagesAsErrors`).
+    pub tlc_suppressed: Vec<i32>,
+    pub tlc_messages_as_errors: Vec<i32>,
+    /// ... and the SANY codes (`MP.addSanySuppressed` /
+    /// `MP.addSanyMessagesAsErrors`).
+    pub sany_controls: tla_front::semantic::MessageControls,
     /// `-checkpoint n`: the checkpoint interval in ms (`TLCGlobals.chkptDuration`,
     /// n minutes; 0 disables checkpoints). None: Java's default (30 minutes).
     pub checkpoint: Option<i64>,
@@ -212,6 +219,9 @@ impl Options {
             cli_constraints: vec![],
             cli_view: None,
             dump: None,
+            tlc_suppressed: vec![],
+            tlc_messages_as_errors: vec![],
+            sany_controls: Default::default(),
             checkpoint: None,
             metadir: None,
             recover: None,
@@ -223,6 +233,13 @@ impl Options {
     }
 }
 
+fn dedup_codes(it: impl Iterator<Item = i32>) -> Vec<i32> {
+    let mut v: Vec<i32> = it.collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 fn usage() -> i32 {
     eprintln!("Usage: tlc [-config file.cfg] [-deadlock] [-workers n] [-fp n] [-tool] Spec[.tla]");
     ec::exit_status::ERROR
@@ -231,6 +248,7 @@ fn usage() -> i32 {
 pub fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut opts = Options::new("");
     let mut spec = None;
+    let mut nowarning = false;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -538,9 +556,49 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 opts.coverage = n as i64;
             }
-            "-fpmem" | "-fpbits" | "-maxSetSize" | "-userFile" | "-suppressMessages"
-            | "-messagesAsErrors" => {
+            "-fpmem" | "-fpbits" | "-maxSetSize" | "-userFile" => {
                 next(&mut i)?;
+            }
+            "-suppressMessages" | "-messagesAsErrors" => {
+                let suppress = a == "-suppressMessages";
+                let list = args.get(i + 1).cloned().ok_or_else(|| {
+                    format!(
+                        "Error: {} requires a comma-separated list of message codes.",
+                        a
+                    )
+                })?;
+                i += 1;
+                for c in list.split(',') {
+                    let code: i32 = c
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("Error: For input string: \"{}\"", c.trim()))?;
+                    // TLC.classifyMessageCode
+                    if ec::is_known_code(code) {
+                        if suppress {
+                            opts.tlc_suppressed.push(code);
+                        } else {
+                            opts.tlc_messages_as_errors.push(code);
+                        }
+                    } else if code >= 0 && tla_front::semantic::is_standard_value(code as u32) {
+                        let sc = code as u32;
+                        if suppress {
+                            if tla_front::semantic::severity(sc)
+                                == tla_front::semantic::ErrorLevel::Error
+                            {
+                                return Err(format!(
+                                    "Error: code {} is an error and cannot be suppressed.",
+                                    code
+                                ));
+                            }
+                            opts.sany_controls.suppressed.insert(sc);
+                        } else {
+                            opts.sany_controls.as_errors.insert(sc);
+                        }
+                    } else {
+                        return Err(format!("Error: unknown message code: {}", code));
+                    }
+                }
             }
             "-gzip" => opts.gzip = true,
             "-recover" => {
@@ -571,7 +629,10 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             "-noGenerateSpecTEBin" => opts.te.generate_bin = false,
             a if a.eq_ignore_ascii_case("-noTE") => opts.te.generate = false,
             a if a.eq_ignore_ascii_case("-noTEBin") => opts.te.generate_bin = false,
-            "-nowarning" => mp::set_warn(false),
+            "-nowarning" => {
+                nowarning = true;
+                mp::set_warn(false)
+            }
             // TLCGlobals.expand = false: print lazy values symbolically.
             "-terse" => crate::value::set_expand(false),
             "-cleanup" | "-modelcheck" | "-debug" | "-nooutput" | "-h" | "-help" => {}
@@ -580,6 +641,31 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             s => spec = Some(s.to_string()),
         }
         i += 1;
+    }
+    // Conflict checks of the per-code message controls.
+    if nowarning && (!opts.tlc_suppressed.is_empty() || !opts.sany_controls.suppressed.is_empty()) {
+        return Err("Error: -nowarning already suppresses all warnings, making -suppressMessages redundant. Remove -nowarning to suppress only the specified messages, or remove -suppressMessages to suppress all warnings.".into());
+    }
+    let tlc_both: Vec<i32> = dedup_codes(
+        opts.tlc_suppressed
+            .iter()
+            .filter(|c| opts.tlc_messages_as_errors.contains(c))
+            .copied(),
+    );
+    let sany_both: Vec<i32> = dedup_codes(
+        opts.sany_controls
+            .suppressed
+            .intersection(&opts.sany_controls.as_errors)
+            .map(|c| *c as i32),
+    );
+    for both in [tlc_both, sany_both] {
+        if !both.is_empty() {
+            let l: Vec<String> = both.iter().map(|c| c.to_string()).collect();
+            return Err(format!(
+                "Error: The following codes were set to both -suppressMessages and -messagesAsErrors: [{}]",
+                l.join(", ")
+            ));
+        }
     }
     let spec = spec.ok_or_else(|| "Error: Missing input TLA+ module.".to_string())?;
     let mut p = PathBuf::from(&spec);
@@ -706,6 +792,9 @@ pub struct Built {
     /// (`getInitStateSpec().firstElement().pred`, `getNextStateSpec().pred`).
     pub debug_init: Option<IrRef>,
     pub debug_next: Option<IrRef>,
+    /// The action of the initial states (`TLCStateInfo` of an initial
+    /// state): the location of the last initial predicate.
+    pub debug_init_action: Option<IrRef>,
     /// See `Processed::prop_preds` (coverage).
     pub prop_preds: std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
 }
@@ -1223,6 +1312,10 @@ fn debug_spec_info(built: &Built, opts: &Options) -> crate::debug::SpecInfo {
     crate::debug::SpecInfo {
         init: built.debug_init.as_ref().map(|ir| Node::of(&spec, ir)),
         next: built.debug_next.as_ref().map(|ir| Node::of(&spec, ir)),
+        init_action: built
+            .debug_init_action
+            .as_ref()
+            .map(|ir| Node::of(&spec, ir)),
         spec,
         paths,
         constants,
@@ -1265,6 +1358,17 @@ fn debug_constants(
         let ir = Ir::new(IrKind::Call(id, vec![]), Default::default(), 0);
         crate::debug::without(|| crate::eval::eval(&ctx, &ir, &Env::empty())).ok()
     };
+    // The modules sharing the root's namespace (EXTENDS): the
+    // configuration's assignments apply to their constants.
+    let mut extended: std::collections::HashSet<String> = Default::default();
+    let mut todo = vec![ms.root.clone()];
+    while let Some(n) = todo.pop() {
+        if extended.insert(n.clone()) {
+            if let Some(m) = ms.get(&n) {
+                todo.extend(m.extends.iter().cloned());
+            }
+        }
+    }
     for (mname, m) in &ms.modules {
         if tla_front::is_standard_module(mname) && !ms.injected.contains(mname) {
             continue;
@@ -1279,7 +1383,11 @@ fn debug_constants(
                     };
                     if let Some(v) = ov.mod_values.get(&(mname.clone(), c.name.clone())) {
                         add(mname, sig, v.clone(), false);
-                    } else if let Some(v) = spec.root_values.get(&c.name) {
+                    } else if let Some(v) = spec
+                        .root_values
+                        .get(&c.name)
+                        .or_else(|| ov.values.get(&c.name).filter(|_| extended.contains(mname)))
+                    {
                         add(mname, sig, v.clone(), false);
                     } else if let Some((_, r)) =
                         cfg.get_overrides().iter().find(|(l, _)| *l == c.name)
@@ -1408,6 +1516,12 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         },
         None => "<Initial predicate>".into(),
     };
+    let debug_init_action = p.init_preds.last().map(|(ir, _)| match &ir.kind {
+        IrKind::Call(id, args) if args.is_empty() && spec.ops[*id].body.is_some() => {
+            spec.ops[*id].body.clone().unwrap()
+        }
+        _ => ir.clone(),
+    });
     let init_ir = if p.init_preds.is_empty() {
         // No initial predicate: TLC generates no initial states (Tool.getInitStates).
         let f = Ir::new(IrKind::Lit(Value::Bool(false)), Default::default(), 0);
@@ -1477,7 +1591,8 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
     // A configuration name (compiled from its text: line 1) stands for the
     // definition's body; `[][Next]_v` keeps its `Next` node.
     let debug_next = p.next.as_ref().map(|(ir, _)| {
-        if ir.span.line <= 1 {
+        // A configuration name (NEXT Next): its definition.
+        if ir.span.line <= 1 || crate::compile::is_transparent(ir) {
             debug_pred(&spec, ir)
         } else {
             ir.clone()
@@ -1509,6 +1624,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         init_label,
         debug_init,
         debug_next,
+        debug_init_action,
         prop_preds: p.prop_preds,
     })
 }
@@ -1527,6 +1643,25 @@ fn and_of(mut v: Vec<IrRef>) -> IrRef {
     let ir = Ir::new(IrKind::And(v), span, m);
     ir.primed.store(false, std::sync::atomic::Ordering::Relaxed);
     ir
+}
+
+/// The source text of the (single-line) expression `ir`
+/// (`SyntaxTreeNode.getHumanReadableImage` of an identifier).
+fn source_image(spec: &Spec, ir: &IrRef, opts: &Options) -> Option<String> {
+    let sp = ir.span;
+    if sp.line != sp.end_line || sp.col == 0 || sp.end_col <= sp.col {
+        return None;
+    }
+    let mname = spec.module_names.get(ir.module as usize)?;
+    let ms = load_spec(opts).ok()?;
+    let md = ms.get(mname)?;
+    let text = std::fs::read_to_string(&*md.file).ok()?;
+    let line: Vec<char> = text.lines().nth(sp.line as usize - 1)?.chars().collect();
+    let img: String = line
+        .get(sp.col as usize - 1..sp.end_col as usize - 1)?
+        .iter()
+        .collect();
+    Some(img.trim().to_string())
 }
 
 /// Location of the body of a zero-arity definition `ir` refers to (or of `ir`).
@@ -1550,6 +1685,7 @@ fn symmetry_perms(
     cfg: &ModelConfig,
     name: &str,
     ir: &IrRef,
+    opts: &Options,
 ) -> Result<Vec<Perm>, (i32, Vec<String>)> {
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
     let gen_err = |m: &str| (ec::GENERAL, vec![m.to_string()]);
@@ -1611,9 +1747,13 @@ fn symmetry_perms(
             IrKind::Builtin(crate::builtins::Bi::Permutations, x) if x.len() == 1 => x[0].clone(),
             _ => a.clone(),
         };
+        // Tool.addToSubTwoSizedSymmetrySetList: the argument's image
+        // (`Permutations(S)` -> `S`), e.g. a CONSTANT's name.
         let n = match &inner.kind {
             IrKind::Call(id, x) if x.is_empty() => spec.ops[*id].name.clone(),
-            _ => def_body_location(spec, &inner),
+            _ => {
+                source_image(spec, &inner, opts).unwrap_or_else(|| def_body_location(spec, &inner))
+            }
         };
         cfg.get_overriden_spec_name_for_config_name(&n)
             .map(|s| s.to_string())
@@ -2164,7 +2304,7 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         .unwrap_or_else(|e| e.into_inner()) = Some(spec.clone());
     crate::checker::set_features(f.clone());
     if let Some((n, ir)) = &ex.symmetry {
-        f.perms = symmetry_perms(spec, &built.cfg, n, ir)?;
+        f.perms = symmetry_perms(spec, &built.cfg, n, ir, opts)?;
         crate::checker::set_features(f);
     }
     Ok(())
@@ -2254,6 +2394,11 @@ pub(crate) fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
 
 /// Run TLC on the given options. Returns the process exit status.
 pub fn run(opts: &Options) -> i32 {
+    // TLC.handleParameters: the per-code message controls (MP's sets; a
+    // previous run in this process does not leave its codes behind).
+    mp::reset_message_control();
+    mp::add_tlc_suppressed(&opts.tlc_suppressed);
+    mp::add_tlc_messages_as_errors(&opts.tlc_messages_as_errors);
     // TLC.handleParameters/process: a trace exploration spec is generated
     // after TLC_FINISHED if an error trace was found.
     let start_secs = std::time::SystemTime::now()
@@ -2347,12 +2492,31 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
         finish(start);
         return ec::error_constant_to_exit_status(code);
     }
+    // TLC.process: the run's metadata directory (FileUtil.makeMetaDir),
+    // or a new directory named after the start time, created when a
+    // checkpoint is taken or a file is written into it.
+    let mut meta = match &opts.recover {
+        Some(d) => crate::checkpoint::MetaDir::recovered(d.clone()),
+        None => {
+            let spec_dir = if opts.spec.is_absolute() {
+                spec_dir(&opts.spec)
+            } else {
+                PathBuf::new()
+            };
+            crate::checkpoint::MetaDir::new(crate::checkpoint::meta_dir_name(
+                start_time,
+                &spec_dir,
+                opts.metadir.as_deref(),
+            ))
+        }
+    };
     // TLC.handleParameters: the state writer of -dump.
     if let Some(d) = &opts.dump {
         let mut d = d.clone();
-        if let Some(rest) = d.file.strip_prefix("${metadir}") {
-            let md = opts.metadir.clone().unwrap_or_else(|| "states".into());
-            d.file = format!("{}{}", md, rest);
+        if d.file.starts_with("${metadir}") {
+            // dumpFile.replace("${metadir}", metadir) (the directory exists).
+            let _ = meta.ensure();
+            d.file = d.file.replace("${metadir}", &meta.path);
         }
         if let Err(m) = crate::dump::open(&d) {
             mp::println(&m);
@@ -2439,23 +2603,6 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
             return ec::error_constant_to_exit_status(code);
         }
     }
-    // FileUtil.makeMetaDir: the checkpoint directory, or a new directory
-    // named after the start time (created when a checkpoint is taken).
-    let meta = match &opts.recover {
-        Some(d) => crate::checkpoint::MetaDir::recovered(d.clone()),
-        None => {
-            let spec_dir = if opts.spec.is_absolute() {
-                spec_dir(&opts.spec)
-            } else {
-                PathBuf::new()
-            };
-            crate::checkpoint::MetaDir::new(crate::checkpoint::meta_dir_name(
-                start_time,
-                &spec_dir,
-                opts.metadir.as_deref(),
-            ))
-        }
-    };
     let root = built.model.spec.root_module.clone();
     let mut checker = Checker::new(built.model);
     checker.set_workers(opts.workers);
@@ -2498,7 +2645,7 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
                 }
             }
             Ok(ms) => {
-                let rep = tla_front::semantic::sany_report(&ms);
+                let rep = tla_front::semantic::sany_report_with(&ms, &opts.sany_controls);
                 if !rep.output.is_empty() {
                     mp::println(rep.output.strip_suffix('\n').unwrap_or(&rep.output));
                 }

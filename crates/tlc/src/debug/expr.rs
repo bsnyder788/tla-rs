@@ -33,6 +33,9 @@ pub struct DebugExpr {
     pub params: Vec<String>,
     /// The operator's name (`expr.getName()`).
     pub name: String,
+    /// The parameters that stand for LET definitions in scope (Java: stubs
+    /// substituted by the definitions).
+    pub lets: Vec<String>,
 }
 
 impl std::fmt::Debug for DebugExpr {
@@ -63,6 +66,102 @@ fn modules(info: &SpecInfo) -> Option<Rc<ModuleSet>> {
         *m = Some((key, ms.clone()));
         LEVELS.with(|l| l.borrow_mut().clear());
         Some(ms)
+    })
+}
+
+/// The source text of `span` in `module` with whitespace and comments
+/// removed (`SyntaxTreeNode.getHumanReadableImage()` concatenates the
+/// tokens' images).
+pub fn human_image(module: &str, span: Span) -> Option<String> {
+    let info = current_info()?;
+    let path = info.paths.get(module)?;
+    let src = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> = src.split('\n').collect();
+    let mut text = String::new();
+    for l in span.line..=span.end_line {
+        let line: Vec<char> = lines.get(l as usize - 1)?.chars().collect();
+        let from = if l == span.line {
+            span.col as usize - 1
+        } else {
+            0
+        };
+        let to = if l == span.end_line {
+            (span.end_col as usize - 1).min(line.len())
+        } else {
+            line.len()
+        };
+        text.extend(line.get(from..to)?.iter());
+        text.push('\n');
+    }
+    let c: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut depth = 0;
+    while i < c.len() {
+        if depth > 0 {
+            if c[i] == '*' && c.get(i + 1) == Some(&')') {
+                depth -= 1;
+                i += 2;
+            } else if c[i] == '(' && c.get(i + 1) == Some(&'*') {
+                depth += 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        match c[i] {
+            '(' if c.get(i + 1) == Some(&'*') => {
+                depth += 1;
+                i += 2;
+            }
+            '\\' if c.get(i + 1) == Some(&'*') => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '"' => {
+                out.push('"');
+                i += 1;
+                while i < c.len() && c[i] != '"' {
+                    if c[i] == '\\' && i + 1 < c.len() {
+                        out.push(c[i]);
+                        i += 1;
+                    }
+                    out.push(c[i]);
+                    i += 1;
+                }
+                out.push('"');
+                i += 1;
+            }
+            ch if ch.is_whitespace() => i += 1,
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `OpDefNode.getHumanReadableImage()` of a definition: the images of its
+/// left-hand side, `==` and its body, separated by spaces.
+pub fn def_image(module: &str, span: Span) -> Option<String> {
+    let img = human_image(module, span)?;
+    match img.find("==") {
+        Some(i) => Some(format!("{} == {}", &img[..i], &img[i + 2..])),
+        None => Some(img),
+    }
+}
+
+/// The location of the definition `name` of `module` (`OpDefNode`).
+pub fn def_location(module: &str, name: &str) -> Option<String> {
+    let info = current_info()?;
+    let ms = modules(&info)?;
+    let m = ms.get(module)?.clone();
+    m.units.iter().find_map(|u| match u {
+        Unit::Def(d) if d.name == name => Some(Node::at(module, d.span).location()),
+        _ => None,
     })
 }
 
@@ -399,6 +498,19 @@ fn bp_span(line: i64, col: i64) -> Span {
 
 // ------------------------------------------------------------- compiling
 
+/// The modules a debug expression instantiates (`INSTANCE M`).
+fn instanced_modules(text: &str) -> Vec<String> {
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .filter(|w| w[0] == "INSTANCE")
+        .map(|w| w[1].to_string())
+        .collect()
+}
+
 /// `TLCDebuggerExpression.process(processor, root, location, expr)`.
 pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugExpr, String> {
     if text.trim().is_empty() {
@@ -412,6 +524,7 @@ pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugEx
             body: crate::ir::Ir::new(IrKind::Lit(v.clone()), Span::default(), 0),
             params: vec![],
             name: text.to_string(),
+            lets: vec![],
         });
     }
     // A constant replaced by a definition (`C <- D`).
@@ -439,6 +552,7 @@ pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugEx
                 body,
                 params: op.params.clone(),
                 name: op.name.clone(),
+                lets: vec![],
             });
         }
     }
@@ -448,12 +562,19 @@ pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugEx
         .get(&root)
         .cloned()
         .ok_or_else(|| "no root module".to_string())?;
+    // ModuleNode.pathTo(location): the location may be in a module the
+    // root extends or instantiates.
     let path = match at {
-        Some(n) if *n.module == *root => {
-            if n.span.line > n.span.end_line {
-                path_to(&root_mod, n.span, false)
+        Some(n) => {
+            let m = if *n.module == *root {
+                Some(root_mod.clone())
             } else {
-                path_to(&root_mod, n.span, true)
+                ms.get(&n.module).cloned()
+            };
+            match m {
+                Some(m) if n.span.line > n.span.end_line => path_to(&m, n.span, false),
+                Some(m) => path_to(&m, n.span, true),
+                None => vec![],
             }
         }
         _ => vec![],
@@ -461,14 +582,13 @@ pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugEx
     let ids = scoped_symbols(&path);
     // Parameters: the identifiers in scope (zero-arity LET definitions are
     // passed as values too; LET operators with parameters are not supported).
-    let params: Vec<String> = ids
+    // LET definitions (Java: LOCAL stubs substituted by the definitions)
+    // are parameters bound to the definitions' values (operators for LET
+    // definitions with parameters).
+    let params: Vec<String> = ids.iter().map(|(n, a, _)| signature(n, *a)).collect();
+    let lets: Vec<String> = ids
         .iter()
-        .filter(|(_, a, is_let)| !(*is_let && *a > 0))
-        .map(|(n, a, _)| signature(n, *a))
-        .collect();
-    let param_names: Vec<String> = ids
-        .iter()
-        .filter(|(_, a, is_let)| !(*is_let && *a > 0))
+        .filter(|(_, _, is_let)| *is_let)
         .map(|(n, _, _)| n.clone())
         .collect();
     let millis = std::time::SystemTime::now()
@@ -501,13 +621,34 @@ pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugEx
         parsed: ms.parsed.clone(),
         injected: ms.injected.clone(),
     };
-    // Modules the expression needs that the spec does not load.
-    for e in &parsed.extends {
-        if ms2.get(e).is_none() {
-            return Err(format!(
-                "Semantic error while parsing breakpoint expression \"{}\"",
-                text
-            ));
+    // SemanticException: the breakpoint's (or frame's) location and the
+    // message (`Errors.addMessage(GENERAL, location, ...)`).
+    let sem_err = || {
+        format!(
+            "{}\n\nSemantic error while parsing breakpoint expression \"{}\"",
+            at.map(|n| n.location())
+                .unwrap_or_else(|| "Unknown location".to_string()),
+            text
+        )
+    };
+    // TLCDebuggerExpression.resolveDependencies: the modules the expression
+    // needs that the spec does not load (EXTENDS or INSTANCE).
+    let needs_more = parsed.extends.iter().any(|e| ms2.get(e).is_none())
+        || instanced_modules(text).iter().any(|m| ms2.get(m).is_none());
+    if needs_more {
+        let loaded =
+            tla_front::load_from(parsed.clone(), ms.search_path.clone()).map_err(|_| sem_err())?;
+        for name in loaded.order.iter().rev() {
+            if *name == loaded.root || ms2.get(name).is_some() {
+                continue;
+            }
+            if let Some(m) = loaded.get(name) {
+                ms2.modules.insert(name.clone(), m.clone());
+                ms2.order.insert(0, name.clone());
+            }
+            if let Some(m) = loaded.parsed.get(name) {
+                ms2.parsed.insert(name.clone(), m.clone());
+            }
         }
     }
     ms2.modules.insert(bp_mod.clone(), Rc::new(parsed));
@@ -515,10 +656,8 @@ pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugEx
     let opts = info.opts.as_ref().ok_or_else(|| "no options".to_string())?;
     let ov = crate::driver::debug_overrides(opts, &ms2)?;
     let mut comp = Compiler::new(&ms2, ov);
-    let call = comp
-        .module_op(&bp_mod, &bp_op)
-        .map_err(|e| e.msg.to_string())?;
-    let new_spec = comp.finish().map_err(|e| e.msg.to_string())?;
+    let call = comp.module_op(&bp_mod, &bp_op).map_err(|_| sem_err())?;
+    let new_spec = comp.finish().map_err(|_| sem_err())?;
     let id = match &call.kind {
         IrKind::Call(id, _) => *id,
         _ => return Err(format!("Unable to find debugger expression op {}", bp_op)),
@@ -559,12 +698,12 @@ pub fn compile(info: &SpecInfo, text: &str, at: Option<&Node>) -> Result<DebugEx
             }
         }
     }
-    let _ = param_names;
     Ok(DebugExpr {
         spec: Arc::new(new_spec),
         body,
         params: op_params,
         name: bp_op,
+        lets,
     })
 }
 
@@ -593,6 +732,15 @@ fn level_exceeds_action(ir: &IrRef) -> bool {
     ) || found
 }
 
+fn fail_slot(m: String) -> Slot {
+    Slot::Thunk(Thunk {
+        ir: crate::ir::Ir::new(IrKind::Fail(m), Span::default(), 0),
+        env: Env::empty(),
+        cache: OnceLock::new(),
+        cm: crate::coverage::NONE,
+    })
+}
+
 impl DebugExpr {
     /// Bind the parameters from the frame's context by name
     /// (`c.lookup(sn -> sn.getName().equals(p.getName()))`).
@@ -605,12 +753,28 @@ impl DebugExpr {
             let e = f.ctx.iter().find(|e| e.name == *p);
             slots.push(match e.map(|e| &e.val) {
                 Some(CtxVal::Val(v)) => Slot::Val(v.clone()),
+                Some(v @ CtxVal::Let(..)) => {
+                    match current_info().and_then(|i| unlazy(&i.spec, f, v).ok()) {
+                        Some(v) => Slot::Val(v),
+                        None => Slot::Val(Value::str("")),
+                    }
+                }
                 Some(CtxVal::Lazy(ir, env)) => Slot::Thunk(Thunk {
                     ir: ir.clone(),
                     env: env.clone(),
                     cache: OnceLock::new(),
                     cm: crate::coverage::NONE,
                 }),
+                _ if self.lets.contains(p) => {
+                    match current_info().and_then(|i| let_def_value(&i.spec, f, p)) {
+                        Some(Ok(v)) => Slot::Val(v),
+                        Some(Err(m)) => fail_slot(m),
+                        None => fail_slot(format!(
+                            "The debugger could not find a value for {} in the current context.",
+                            p
+                        )),
+                    }
+                }
                 _ => Slot::Thunk(Thunk {
                     ir: crate::ir::Ir::new(
                         IrKind::Fail(format!(
@@ -694,7 +858,23 @@ impl DebugExpr {
         let old = crate::eval::runtime()
             .level
             .swap(level, std::sync::atomic::Ordering::Relaxed);
-        let r = match f.kind {
+        // TLCStateStackFrame.getEvaluateContext: CounterExample is bound
+        // (if TLCExt is loaded) to the simulator's trace up to the frame's
+        // state (model checking: no counterexample).
+        let ce = if f.kind.is_state() && self.spec.module_names.iter().any(|m| m == "TLCExt") {
+            let simulate = current_info().is_some_and(|i| i.simulate);
+            Some(if simulate {
+                s.as_ref()
+                    .or(t.as_ref())
+                    .and_then(|x| crate::simulate::debug_counter_example(&self.spec, x.level))
+                    .unwrap_or_else(|| crate::ce::build(&[], None, true))
+            } else {
+                crate::ce::build(&[], None, true)
+            })
+        } else {
+            None
+        };
+        let run = || match f.kind {
             FrameKind::Plain | FrameKind::InitStates => {
                 self.run(StateView::None, StateView::None, &env)
             }
@@ -706,6 +886,10 @@ impl DebugExpr {
             FrameKind::Synthetic => {
                 self.run(StateView::Partial(&tv), StateView::Partial(&succ), &env)
             }
+        };
+        let r = match ce {
+            Some(ce) => crate::ce::with_counter_example(ce, run),
+            None => run(),
         };
         crate::eval::runtime()
             .level
@@ -855,9 +1039,25 @@ pub fn hover(
     if std::env::var("TLC_DBG_TRACE").is_ok() {
         eprintln!("hover {} {:?} path {}", module, loc, path.len());
     }
+    let mut path = path;
     if path.is_empty() {
-        er.result = Some(Node::at(&module, loc).location());
-        return er;
+        // A FormalParamNode (a parameter in a definition's head or a bound
+        // variable's declaration): tool.lookup(sn, ctxt).
+        if let Some(r) = formal_param(&ms, &m, &module, loc, f, rnd) {
+            return r;
+        }
+        // Else the innermost expression (e.g. the record selection whose
+        // field is hovered over).
+        let mut enc = enclosing_path(&m, loc);
+        while matches!(enc.last(), Some(PNode::Def(..))) {
+            enc.pop();
+        }
+        if enc.is_empty() {
+            er.result = Some(Node::at(&module, loc).location());
+            return er;
+        }
+        enc.reverse();
+        path = enc;
     }
     let first = match &path[0] {
         PNode::Expr(e) => e.clone(),
@@ -946,7 +1146,9 @@ pub fn hover(
                 if std::env::var("TLC_DBG_TRACE").is_ok() {
                     eprintln!("hover eval error: {}", m);
                 }
-                er.result = Some(text);
+                // Not in the scope of this frame: the node itself.
+                er.result = Some(Node::at(&module, first.span).location());
+                er.type_ = Some("OpApplNode".into());
             }
         },
         Err(m) => {
@@ -957,6 +1159,95 @@ pub fn hover(
         }
     }
     er
+}
+
+/// The nodes whose locations include `loc` (outermost first).
+fn enclosing_path(m: &Module, loc: Span) -> Vec<PNode> {
+    fn walk(e: &Expr, loc: Span, path: &mut Vec<PNode>) {
+        if !includes(e.span, loc) {
+            return;
+        }
+        path.push(PNode::Expr(e.clone()));
+        let lets = let_defs(e);
+        for k in children(e) {
+            if includes(k.span, loc) {
+                if let Some(d) = lets.iter().find(|d| match &d.kind {
+                    ast::DefKind::Op { body, .. } | ast::DefKind::Fun { body, .. } => {
+                        Rc::ptr_eq(body, &k)
+                    }
+                    _ => false,
+                }) {
+                    path.push(def_pnode(d, false));
+                }
+                walk(&k, loc, path);
+                return;
+            }
+        }
+    }
+    let mut path = vec![];
+    for u in &m.units {
+        if let Unit::Def(d) = u {
+            if includes(d.span, loc) {
+                path.push(def_pnode(d, true));
+                match &d.kind {
+                    ast::DefKind::Op { body, .. } | ast::DefKind::Fun { body, .. } => {
+                        walk(body, loc, &mut path)
+                    }
+                    // The substitutions of an INSTANCE.
+                    ast::DefKind::Inst { inst, .. } => {
+                        for (_, e) in &inst.subst {
+                            walk(e, loc, &mut path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    path
+}
+
+/// Hovering over the declaration of a parameter or bound variable: its
+/// value in the frame's context, or the `FormalParamNode` (its location).
+fn formal_param(
+    ms: &ModuleSet,
+    m: &Module,
+    module: &str,
+    loc: Span,
+    f: &Frame,
+    rnd: &mut Rnd,
+) -> Option<EvalResult> {
+    let name = source_text(ms, module, loc)?;
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let path = enclosing_path(m, loc);
+    if !scoped_symbols(&path)
+        .iter()
+        .any(|(n, a, is_let)| *n == name && *a == 0 && !is_let)
+    {
+        return None;
+    }
+    let mut er = EvalResult::default();
+    let spec = current_info()?.spec;
+    match f.ctx.iter().find(|e| e.name == name) {
+        Some(e) => match unlazy(&spec, f, &e.val) {
+            Ok(v) => {
+                let dv = DebugVar::new(name).with_value(&v, rnd);
+                er.result = dv.value.clone();
+                er.type_ = Some(var::type_string(&v));
+                er.variables_reference = dv.variables_reference;
+            }
+            Err(_) => {
+                er.result = Some(Node::at(module, loc).location());
+                er.type_ = Some("FormalParamNode".into());
+            }
+        },
+        None => {
+            er.result = Some(Node::at(module, loc).location());
+            er.type_ = Some("FormalParamNode".into());
+        }
+    }
+    Some(er)
 }
 
 fn percent_decode(s: &str) -> String {

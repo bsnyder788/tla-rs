@@ -680,12 +680,26 @@ pub fn num_workers() -> usize {
 }
 
 /// Size the per-worker registers for `n` workers (`TLCGlobals.setNumWorkers`).
+/// Every run starts with empty registers (Java's `IdThread`s, which hold
+/// them, are created per run).
 pub fn set_num_workers(n: usize) {
     let n = n.max(1);
     NUM_WORKERS.store(n, AtOrd::Relaxed);
     let r = runtime();
-    r.registers.lock().unwrap().resize(n, vec![]);
-    r.named_registers.lock().unwrap().resize(n, HashMap::new());
+    *r.registers.lock().unwrap() = vec![vec![]; n];
+    *r.named_registers.lock().unwrap() = vec![HashMap::new(); n];
+}
+
+/// `AbstractChecker.getAllValue(idx)`: register `idx` of every worker
+/// (`None`: not set).
+pub fn get_all_value(idx: usize) -> Vec<Option<Value>> {
+    runtime()
+        .registers
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.get(idx).filter(|v| !is_unset(v)).cloned())
+        .collect()
 }
 
 /// The register index of the current thread (worker 0 for non-workers).

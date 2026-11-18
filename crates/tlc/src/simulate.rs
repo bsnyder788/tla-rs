@@ -176,6 +176,9 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
 struct DbgSim {
     labels: Vec<String>,
     nodes: Vec<crate::debug::frame::Node>,
+    ctxs: Vec<Vec<crate::debug::frame::CtxEntry>>,
+    /// `RecordValue(Action)` per action (0: the initial predicate).
+    ce_actions: Vec<Value>,
 }
 
 thread_local! {
@@ -209,9 +212,35 @@ pub fn debug_trace(
                         .get(*a)
                         .cloned()
                         .unwrap_or_else(|| crate::debug::frame::Node::at("", Default::default())),
+                    ctx: d.ctxs.get(*a).cloned().unwrap_or_default(),
                 })
                 .collect(),
         )
+    })
+}
+
+/// `new CounterExample(simulator.getUncompressedTrace(s))` for a debug
+/// expression evaluated in a frame whose state has level `level`.
+pub fn debug_counter_example(spec: &Spec, level: i64) -> Option<Value> {
+    let trace = with_shared(|s| s.trace.clone())?;
+    DBG_SIM.with(|d| {
+        let d = d.borrow();
+        let d = d.as_ref()?;
+        let steps: Vec<crate::ce::Step> = trace
+            .iter()
+            .take(level.max(0) as usize)
+            .enumerate()
+            .map(|(i, (st, a))| crate::ce::Step {
+                num: i + 1,
+                state: crate::ce::state_record(spec, st),
+                action: d
+                    .ce_actions
+                    .get(*a)
+                    .cloned()
+                    .unwrap_or_else(crate::ce::unknown_action),
+            })
+            .collect();
+        Some(crate::ce::build(&steps, None, true))
     })
 }
 
@@ -861,7 +890,12 @@ impl<'a, 'm> Worker<'a, 'm> {
         let sim = self.sim;
         let action = Some(Arc::new(crate::debug::frame::ActInfo {
             env: None,
-            ctx: vec![],
+            ctx: match n.action {
+                Some(a) => crate::checker::action_info(&sim.spec, &sim.m.actions[a])
+                    .ctx
+                    .clone(),
+                None => vec![],
+            },
             label: sim.info(n),
             node: match n.action {
                 Some(a) => crate::checker::action_node(&sim.spec, &sim.m.actions[a]),
@@ -1467,7 +1501,7 @@ pub fn simulate(
         // TLCGlobals.simulator is set: DebugTool stops at frames.
         let init_node = crate::debug::instance()
             .and_then(|d| d.spec_info())
-            .and_then(|i| i.init)
+            .and_then(|i| i.init_action)
             .unwrap_or_else(|| crate::debug::frame::Node::at("", Default::default()));
         let mut labels = vec![sim.info(&Node {
             state: Arc::new(vec![]),
@@ -1475,11 +1509,22 @@ pub fn simulate(
             action: None,
         })];
         let mut nodes = vec![init_node];
+        let mut ctxs = vec![vec![]];
+        let mut ce_actions = vec![crate::ce::unknown_action()];
         for a in &m.actions {
             labels.push(a.location(&spec));
             nodes.push(crate::checker::action_node(&spec, a));
+            ctxs.push(crate::checker::action_info(&spec, a).ctx.clone());
+            ce_actions.push(crate::ce::action_record(&spec, a));
         }
-        DBG_SIM.with(|d| *d.borrow_mut() = Some(DbgSim { labels, nodes }));
+        DBG_SIM.with(|d| {
+            *d.borrow_mut() = Some(DbgSim {
+                labels,
+                nodes,
+                ctxs,
+                ce_actions,
+            })
+        });
         crate::debug::activate();
     }
     // tool.checkAssumptions()

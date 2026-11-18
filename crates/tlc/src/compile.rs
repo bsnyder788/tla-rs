@@ -46,6 +46,10 @@ pub struct OpInfo {
     /// location of the INSTANCE, its module). Java's getActions does not
     /// split through such a SubstInNode.
     pub inst_action: Option<(String, Span, u32)>,
+    /// With the debugger, for a definition of an INSTANCE with
+    /// substitutions (and without parameters): the substitutions
+    /// (`SubstInNode.getSubsts()`), compiled in the instantiating module.
+    pub inst_subst: Option<Arc<Vec<(String, IrRef)>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -184,6 +188,9 @@ pub struct Compiler<'a> {
     /// Name of the operator whose body is being compiled (for cyclic
     /// redefinitions `Init <- ReDefInit` where ReDefInit refers to Init).
     current_op: Option<String>,
+    /// The location of the EXCEPT clauses being compiled (SANY's location
+    /// of `@`: the clause `![e] = v`).
+    at_spans: Vec<Span>,
     /// Definitions overridden by the configuration (`NoPid = NoPid`), by
     /// AST node: Java sets the override on the OpDefNode itself, so it also
     /// applies to references from INSTANCE'd modules.
@@ -231,6 +238,7 @@ impl<'a> Compiler<'a> {
             inline_depth: 0,
             nested_outer: HashMap::new(),
             current_op: None,
+            at_spans: vec![],
             overridden_defs: HashMap::new(),
             fallback_overrides: HashMap::new(),
             user_ops: vec![],
@@ -530,6 +538,7 @@ impl<'a> Compiler<'a> {
             constant: false,
             cached: std::sync::OnceLock::new(),
             inst_action: None,
+            inst_subst: None,
         });
         if let Some(info) = &self.ctxs[ctx].inst {
             if self.module_has_decls(&self.ctxs[ctx].module.name.clone()) {
@@ -547,6 +556,56 @@ impl<'a> Compiler<'a> {
             self.work.push(id);
         }
         id
+    }
+
+    /// The substitutions of the instances whose definitions were compiled
+    /// (`OpInfo::inst_subst`; the debugger shows them in the context).
+    fn inst_substs(&mut self) {
+        let mut cache: HashMap<usize, Arc<Vec<(String, IrRef)>>> = HashMap::new();
+        let mut id = 0;
+        while id < self.ops.len() {
+            if self.ops[id].inst_action.is_some() && self.ops[id].inst_subst.is_none() {
+                let ctx = self.op_src[id].1;
+                if let Some(info) = self.ctxs[ctx].inst.clone() {
+                    let key = self.ctxs[ctx].inst_key;
+                    let parent = info.parent;
+                    if info.own_params.is_empty()
+                        && info.let_scope.is_none()
+                        && self.ctxs[parent].prefix() == 0
+                    {
+                        if !cache.contains_key(&key) {
+                            let mut names: Vec<String> = self.ctxs[ctx]
+                                .ns
+                                .iter()
+                                .filter(|(_, (e, _))| matches!(e, Entry::Subst))
+                                .map(|(n, _)| n.clone())
+                                .collect();
+                            names.sort();
+                            let mut out = vec![];
+                            for n in names {
+                                let r = match info.subst.get(&n).cloned() {
+                                    Some(e) => self.expr(parent, &mut vec![], &e),
+                                    None => self.op_app(
+                                        parent,
+                                        &mut vec![],
+                                        &[],
+                                        &n,
+                                        &[],
+                                        Span::default(),
+                                    ),
+                                };
+                                if let Ok(ir) = r {
+                                    out.push((n, ir));
+                                }
+                            }
+                            cache.insert(key, Arc::new(out));
+                        }
+                        self.ops[id].inst_subst = cache.get(&key).cloned();
+                    }
+                }
+            }
+            id += 1;
+        }
     }
 
     /// Does a module (with its extensions) declare CONSTANTs or VARIABLEs, i.e.
@@ -710,6 +769,10 @@ impl<'a> Compiler<'a> {
             }
         }
         self.drain()?;
+        if crate::debug::configured() {
+            self.inst_substs();
+            self.drain()?;
+        }
         let mut root_ops = HashMap::new();
         let mut root_values = HashMap::new();
         for (k, (e, _)) in self.ctxs[self.root_ctx].ns.clone() {
@@ -1147,14 +1210,36 @@ impl<'a> Compiler<'a> {
                         name: "@".into(),
                         kind: SK::Val,
                     });
-                    let v = self.expr(ctx, scope, v)?;
+                    // `![e]...`: the clause starts two columns before e.
+                    let at_span = match path.first() {
+                        Some(ast::ExceptPathElem::Index(ix))
+                            if !ix.is_empty() && ix[0].span.col > 2 =>
+                        {
+                            Span {
+                                line: ix[0].span.line,
+                                col: ix[0].span.col - 2,
+                                end_line: v.span.end_line,
+                                end_col: v.span.end_col,
+                            }
+                        }
+                        _ => Span::default(),
+                    };
+                    self.at_spans.push(at_span);
+                    let v = self.expr(ctx, scope, v);
+                    self.at_spans.pop();
+                    let v = v?;
                     scope.pop();
                     out.push((p, v));
                 }
                 IrKind::Except(f, out)
             }
             ExprKind::At => match Self::lookup_scope(scope, "@") {
-                Some((k, _)) => IrKind::Local(k),
+                Some((k, _)) => {
+                    if let Some(a) = self.at_spans.last().filter(|a| a.line > 0) {
+                        return Ok(self.mk(ctx, IrKind::Local(k), *a));
+                    }
+                    IrKind::Local(k)
+                }
                 None => return err("@ used outside of EXCEPT", &self.mname(ctx), sp),
             },
             ExprKind::Times(v) => IrKind::Times(self.exprs(ctx, scope, v)?),
@@ -1405,6 +1490,7 @@ impl<'a> Compiler<'a> {
                 // original definition (SpecProcessor.allowCyclicRedefinitions).
                 if rhs != name && self.current_op.as_deref() != Some(rhs.as_str()) {
                     let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp)?;
+                    let r = mark_subst(r);
                     // The reference is located in this module (SANY's
                     // OpApplNode), not in the root module of the replacement.
                     let m = self.ctxs[ctx].mod_idx;
@@ -1416,6 +1502,7 @@ impl<'a> Compiler<'a> {
                         };
                         if let Some(kind) = kind {
                             let n = Ir::new(kind, r.span, m);
+                            let n = mark_subst(n);
                             n.primed
                                 .store(r.is_primed(), std::sync::atomic::Ordering::Relaxed);
                             n.state
@@ -2222,6 +2309,7 @@ mod debug_info {
     pub(super) const LEAF: u8 = 1;
     pub(super) const TRANSPARENT: u8 = 2;
     pub(super) const LABELS: u8 = 4;
+    pub(super) const SUBST: u8 = 8;
 
     #[derive(Default, Clone)]
     pub(super) struct Info {
@@ -2302,6 +2390,13 @@ mod debug_info {
         })
     }
 
+    pub(super) fn subst(ir: &IrRef) {
+        update(|info| {
+            *info.flags.entry(Arc::as_ptr(ir) as usize).or_default() |= SUBST;
+            keep(info, ir);
+        })
+    }
+
     pub(super) fn transparent(ir: &IrRef) {
         update(|info| {
             *info.flags.entry(Arc::as_ptr(ir) as usize).or_default() |= TRANSPARENT;
@@ -2336,6 +2431,18 @@ pub fn mark_transparent(ir: &IrRef) {
     if crate::debug::configured() {
         debug_info::transparent(ir);
     }
+}
+
+/// A configuration substitution `c <- d` (`ir` refers to `d` in place of
+/// `c`): TLC evaluates `d`'s definition at each reference (the frames of its
+/// body), even if `d` is a constant definition whose value is cached.
+pub const DEBUG_SUBST: u8 = debug_info::SUBST;
+
+fn mark_subst(ir: IrRef) -> IrRef {
+    if crate::debug::configured() && matches!(ir.kind, IrKind::Call(_, ref a) if a.is_empty()) {
+        debug_info::subst(&ir);
+    }
+    ir
 }
 
 pub fn is_transparent(ir: &IrRef) -> bool {

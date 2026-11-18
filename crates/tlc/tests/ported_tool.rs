@@ -481,9 +481,13 @@ fn alias_safety_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(4), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(4),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(4), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
 
@@ -670,7 +674,7 @@ fn bags_test() {
 
 /// Java: `tlc2.tool.BugzillaBug279Test#testSpec`
 #[test]
-#[ignore = "port: unknown identifier `Values`"]
+#[ignore = "port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` (SubsetValue.toString)"]
 fn bugzilla_bug279_test() {
     let t = Setup::new("InitStateBug")
         .path("Bug279")
@@ -701,7 +705,16 @@ fn bugzilla_bug279_test() {
     let mut expected_trace = Vec::<String>::new();
     expected_trace.push("/\\ set = {}\n/\\ pc = 0\n/\\ fun = {}".to_string());
     expected_trace.push("/\\ set = SUBSET (1..20)\n/\\ pc = 1\n/\\ fun = {5}".to_string());
-    // TODO port (unknown identifier `Values`): expectedTrace.add("/\\ set = " + Values.ppr(new SubsetValue(new IntervalValue(1, 8)).toSetEnum().normalize()) + "\n/\\ pc = 2\n/\\ fun = {5}");
+    expected_trace.push(format!(
+        "/\\ set = {}\n/\\ pc = 2\n/\\ fun = {{5}}",
+        tlc::value::ppr(&tlc::value::Value::Set(
+            tlc::value::Value::Lazy(std::sync::Arc::new(tlc::value::LazySet::Subset(
+                tlc::value::Value::Interval(1, 8)
+            )))
+            .to_set_vec()
+            .unwrap()
+        ))
+    ));
     t.assert_trace_with(
         &t.recorder.get_records(ec::TLC_STATE_PRINT2),
         &expected_trace,
@@ -858,9 +871,13 @@ fn chained_cdots_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(9), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(9),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(9), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -1585,9 +1602,18 @@ fn distributed_trace() {
 
 /// Java: `tlc2.tool.DotConstrainedTest#testSpec`
 #[test]
-#[ignore = "port: overrides getStateWriter() in DotConstrainedTest; setup: field access ('field', ('name', 'DotConstrainedTest'), 'class'); unknown identifier `constrained`"]
 fn dot_constrained_test() {
-    let t = Setup::new("?").run();
+    let t = Setup::new("Github602")
+        .args(&[
+            "-config",
+            "DotConstrained.cfg",
+            "-dump",
+            "dot,constrained",
+            "${metadir}/tlc2.tool.DotConstrainedTest.dot",
+        ])
+        .dump_dot(false)
+        .record_state_writer_flags()
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -1618,10 +1644,17 @@ fn dot_constrained_test() {
         &expected_trace,
         None,
     );
-    // TODO port (unknown identifier `constrained`): assertTrue(constrained.get());
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(4), allValue.get(0));
+    t.check(
+        t.state_writer_flagged(tlc::dump::IS_NOT_IN_MODEL),
+        "assertTrue(constrained.get());",
+    );
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(4),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(4), allValue.get(0));",
+    );
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",
@@ -1660,9 +1693,13 @@ fn dump_as_dot_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(18), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(18),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(18), allValue.get(0));",
+    );
     // TODO port (local of type File): final File dumpFile = new File(System.getProperty("java.io.tmpdir") + File.separator + "DumpAsDotTest.dot");
     // TODO port (unknown identifier `dumpFile`): assertTrue(dumpFile.exists());
     // TODO port (local of type InputStream): final InputStream master = getClass().getResourceAsStream("DumpAsDotTest.dot");
@@ -1673,9 +1710,10 @@ fn dump_as_dot_test() {
 
 /// Java: `tlc2.tool.ElevatedSanyWarning#testSpec`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in ElevatedSanyWarning; setup: unknown identifier `TEST_SPEC_PATH`"]
 fn elevated_sany_warning() {
-    let t = Setup::new("?").run();
+    let t = Setup::new("${BASE_DIR}/test/tla2sany/semantic/error_corpus/W4802_Pre_Test.tla")
+        .args(&["-messagesAsErrors", ((4802).to_string()).as_str()])
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_PARSING_FAILED),
         "assertTrue(recorder.recorded(EC.TLC_PARSING_FAILED));",
@@ -2096,9 +2134,13 @@ fn github1087_test() {
         &expected_trace,
         None,
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(2), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(2),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(2), allValue.get(0));",
+    );
     t.check(
         !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_FALSE));",
@@ -3718,7 +3760,6 @@ fn github361_test() {
 
 /// Java: `tlc2.tool.Github362Test#testSpec`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in Github362Test"]
 fn github362_test() {
     let t = Setup::new("Github362")
         .args(&["-config", "Github362.tla"])
@@ -3788,50 +3829,75 @@ fn github407_test() {
 
 /// Java: `tlc2.tool.Github432Test#testA`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in Github432Test; overrides beforeTearDown() in Github432Test; overrides assertExitStatus() in Github432Test"]
 fn github432_test_a() {
-    let t = Setup::new("Github432").run();
-    t.check(
-        !t.recorder.recorded(ec::TLC_SYMMETRY_SET_TOO_SMALL),
-        "Assert.assertFalse(recorder.recorded(EC.TLC_SYMMETRY_SET_TOO_SMALL));",
-    );
-    t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
+    let t = Setup::new("Github432")
+        .replace_in_model_file("Github432.cfg", &[("%1%", "Alice"), ("%2%", "Cat, Dog")])
+        .run();
+    // inlined: compareToExpectedResults((String[])recorder.getRecords(EC.TLC_SYMMETRY_SET_TOO_SMALL).get(0));
+    // Assert.assertNotNull("Reported parameters should not be null.", array);: a record is never null
+    t.check_eq((["", "Humans", "has", "s"]).len(), (t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0]).len(), "Assert.assertEquals(\"Expected warnings should be the same cardinality of the reported parameters encountered.\", expectedWarnings.length, array.length);");
+    for i in (0)..((t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0]).len()) {
+        t.check_eq(
+            (["", "Humans", "has", "s"])[i],
+            ((t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0])[i]).as_str(),
+            "Assert.assertEquals(expectedWarnings[i], array[i]);",
+        );
+    }
+    // assertExitStatus() overridden: the exit status is not checked
 }
 
 /// Java: `tlc2.tool.Github432Test#testB`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in Github432Test; overrides beforeTearDown() in Github432Test; overrides assertExitStatus() in Github432Test"]
 fn github432_test_b() {
-    let t = Setup::new("Github432").run();
-    t.check(
-        !t.recorder.recorded(ec::TLC_SYMMETRY_SET_TOO_SMALL),
-        "Assert.assertFalse(recorder.recorded(EC.TLC_SYMMETRY_SET_TOO_SMALL));",
-    );
-    t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
+    let t = Setup::new("Github432")
+        .replace_in_model_file("Github432.cfg", &[("%1%", ""), ("%2%", "Emu")])
+        .run();
+    // inlined: compareToExpectedResults((String[])recorder.getRecords(EC.TLC_SYMMETRY_SET_TOO_SMALL).get(0));
+    // Assert.assertNotNull("Reported parameters should not be null.", array);: a record is never null
+    t.check_eq((["s", "Humans, and Others", "have", ""]).len(), (t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0]).len(), "Assert.assertEquals(\"Expected warnings should be the same cardinality of the reported parameters encountered.\", expectedWarnings.length, array.length);");
+    for i in (0)..((t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0]).len()) {
+        t.check_eq(
+            (["s", "Humans, and Others", "have", ""])[i],
+            ((t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0])[i]).as_str(),
+            "Assert.assertEquals(expectedWarnings[i], array[i]);",
+        );
+    }
+    // assertExitStatus() overridden: the exit status is not checked
 }
 
 /// Java: `tlc2.tool.Github432Test#testC`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in Github432Test; overrides beforeTearDown() in Github432Test; overrides assertExitStatus() in Github432Test"]
 fn github432_test_c() {
-    let t = Setup::new("Github432").run();
-    t.check(
-        !t.recorder.recorded(ec::TLC_SYMMETRY_SET_TOO_SMALL),
-        "Assert.assertFalse(recorder.recorded(EC.TLC_SYMMETRY_SET_TOO_SMALL));",
-    );
-    t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
+    let t = Setup::new("Github432")
+        .replace_in_model_file("Github432.cfg", &[("%1%", "Frank, Glenda"), ("%2%", "")])
+        .run();
+    // inlined: compareToExpectedResults((String[])recorder.getRecords(EC.TLC_SYMMETRY_SET_TOO_SMALL).get(0));
+    // Assert.assertNotNull("Reported parameters should not be null.", array);: a record is never null
+    t.check_eq((["", "Others", "has", "s"]).len(), (t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0]).len(), "Assert.assertEquals(\"Expected warnings should be the same cardinality of the reported parameters encountered.\", expectedWarnings.length, array.length);");
+    for i in (0)..((t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0]).len()) {
+        t.check_eq(
+            (["", "Others", "has", "s"])[i],
+            ((t.recorder.get_records(ec::TLC_SYMMETRY_SET_TOO_SMALL)[0])[i]).as_str(),
+            "Assert.assertEquals(expectedWarnings[i], array[i]);",
+        );
+    }
+    // assertExitStatus() overridden: the exit status is not checked
 }
 
 /// Java: `tlc2.tool.Github432Test#testD`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in Github432Test; overrides beforeTearDown() in Github432Test; overrides assertExitStatus() in Github432Test"]
 fn github432_test_d() {
-    let t = Setup::new("Github432").run();
+    let t = Setup::new("Github432")
+        .replace_in_model_file(
+            "Github432.cfg",
+            &[("%1%", "Hauser, Ignatio"), ("%2%", "Jackal, Kangaroo")],
+        )
+        .run();
     t.check(
         !t.recorder.recorded(ec::TLC_SYMMETRY_SET_TOO_SMALL),
         "Assert.assertFalse(recorder.recorded(EC.TLC_SYMMETRY_SET_TOO_SMALL));",
     );
-    t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
+    // assertExitStatus() overridden: the exit status is not checked
 }
 
 /// Java: `tlc2.tool.Github461Test#testSpec`
@@ -5045,9 +5111,20 @@ fn github849_test() {
 
 /// Java: `tlc2.tool.Github858Test#testSpec`
 #[test]
-#[ignore = "port: setup: field access ('field', ('name', 'Github858Test'), 'class'); call of assertState(...)"]
+#[ignore = "port: call of assertState(...)"]
 fn github858_test() {
-    let t = Setup::new("?").run();
+    let t = Setup::new("EWD998")
+        .path("EWD998/")
+        .args(&[
+            "-config",
+            "Github858.cfg",
+            "-simulate",
+            "-dumptrace",
+            "tlcaction",
+            "states/tlc2.tool.Github858Test.tla",
+        ])
+        .coverage(false)
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",
@@ -6568,7 +6645,6 @@ fn post_conditions_fail_test() {
 
 /// Java: `tlc2.tool.PostConditionsTest#testSpec`
 #[test]
-#[ignore = "port: unknown identifier `reg100`; instanceof; unknown identifier `reg101`"]
 fn post_conditions_test() {
     let t = Setup::new("PostConditionsTest").run();
     t.check(
@@ -6587,12 +6663,18 @@ fn post_conditions_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>reg100 = TLCGlobals.mainChecker.getAllValue(100);
-    // TODO port (unknown identifier `reg100`): assertTrue("Post1 was not evaluated: register 100 is empty", !reg100.isEmpty());
-    // TODO port (instanceof): assertTrue("Post1 did not write generated count", reg100.get(0)instanceof IntValue && ((IntValue)reg100.get(0)).val == 4);
-    // TODO port (Java-internal state, skipped): final List<IValue>reg101 = TLCGlobals.mainChecker.getAllValue(101);
-    // TODO port (unknown identifier `reg101`): assertTrue("Post2 was not evaluated: register 101 is empty", !reg101.isEmpty());
-    // TODO port (instanceof): assertTrue("Post2 did not write distinct count", reg101.get(0)instanceof IntValue && ((IntValue)reg101.get(0)).val == 4);
+    let reg100 = t.get_all_value(100);
+    t.check(
+        !reg100.is_empty(),
+        "assertTrue(\"Post1 was not evaluated: register 100 is empty\", !reg100.isEmpty());",
+    );
+    t.check(((reg100[0].clone()).is_int()) && (((reg100[0].clone()).int_val()) == (4)), "assertTrue(\"Post1 did not write generated count\", reg100.get(0)instanceof IntValue && ((IntValue)reg100.get(0)).val == 4);");
+    let reg101 = t.get_all_value(101);
+    t.check(
+        !reg101.is_empty(),
+        "assertTrue(\"Post2 was not evaluated: register 101 is empty\", !reg101.isEmpty());",
+    );
+    t.check(((reg101[0].clone()).is_int()) && (((reg101[0].clone()).int_val()) == (4)), "assertTrue(\"Post2 did not write distinct count\", reg101.get(0)instanceof IntValue && ((IntValue)reg101.get(0)).val == 4);");
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -6612,7 +6694,6 @@ fn print_trace_exception_test() {
 
 /// Java: `tlc2.tool.PrintTraceRaceTest#testSpec`
 #[test]
-#[ignore = "port: postfix ++/--; unknown identifier `objs`; unknown identifier `stateInfo`; assignment"]
 fn print_trace_race_test() {
     let t = Setup::new("MC").path("PrintTraceRace").workers(4).run();
     t.check(
@@ -6634,15 +6715,33 @@ fn print_trace_race_test() {
     );
     let mut records = t.recorder.get_records(ec::TLC_STATE_PRINT2);
     let mut i = 0;
-    // TODO port (postfix ++/--): Object[]objs = (Object[])records.get(i++);
-    // TODO port (unknown identifier `objs`): TLCStateInfo stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("S = [q |-> <<>>, i |-> 1]", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (assignment): objs = (Object[])records.get(i++);
-    // TODO port (assignment): stateInfo = (TLCStateInfo)objs[0];
-    // TODO port (unknown identifier `stateInfo`): assertEquals("S = [q |-> <<1>>, i |-> 2]", stateInfo.toString().trim());
-    // TODO port (unknown identifier `objs`): assertEquals(i, objs[1]);
-    // TODO port (unknown identifier `objs`): assertEquals(2, objs.length);
+    let mut objs = records[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    let mut state_info = objs.clone();
+    t.check_eq(
+        "S = [q |-> <<>>, i |-> 1]",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"S = [q |-> <<>>, i |-> 1]\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    objs = records[{
+        let old = i;
+        i += 1;
+        old
+    }]
+    .clone();
+    state_info = objs.clone();
+    t.check_eq(
+        "S = [q |-> <<1>>, i |-> 2]",
+        state_info[2].as_str().trim(),
+        "assertEquals(\"S = [q |-> <<1>>, i |-> 2]\", stateInfo.toString().trim());",
+    );
+    t.check_eq(i.to_string(), objs[0].as_str(), "assertEquals(i, objs[1]);");
+    t.check_eq(2, objs.len() - 1, "assertEquals(2, objs.length);");
     t.assert_uncovered("line 15, col 12 to line 15, col 28 of module PrintTraceRace: 0");
     t.assert_exit(ec::exit_status::FAILURE_SAFETY_EVAL); // ModelCheckerTestCase.tearDown
 }
@@ -6701,7 +6800,6 @@ fn random_element_simulation_test() {
 
 /// Java: `tlc2.tool.RandomElementT4Test#test`
 #[test]
-#[ignore = "port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'); cast to int; unknown identifier `statenum`"]
 fn random_element_t4_test() {
     let t = Setup::new("RandomElement")
         .args(&["-seed", ((15041980).to_string()).as_str()])
@@ -6723,15 +6821,26 @@ fn random_element_t4_test() {
     t.check_eq(11, records.len(), "assertEquals(11, records.size());");
     let mut cnt = 0;
     for r in records.iter() {
-        let mut objs = r;
-        let mut info = objs;
-        // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>vals = info.state.getVals();
-        // TODO port (local of type IValue): final IValue y = vals.get(UniqueString.uniqueStringOf("y"));
-        // TODO port (postfix ++/--): assertEquals(cnt++, ((IntValue)y).val);
-        // TODO port (local of type IValue): final IValue x = info.state.getVals().get(UniqueString.uniqueStringOf("x"));
-        // TODO port (field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val')): assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);
-        // TODO port (cast to int): final int statenum = (int)objs[1];
-        // TODO port (unknown identifier `statenum`): assertEquals(cnt, statenum);
+        let mut objs = r.clone();
+        let mut info = objs.clone();
+        let vals = state_vals(&info);
+        let y = vals.get("y");
+        t.check_eq(
+            {
+                let old = cnt;
+                cnt += 1;
+                old
+            },
+            y.int_val(),
+            "assertEquals(cnt++, ((IntValue)y).val);",
+        );
+        let x = state_vals(&info).get("x");
+        t.check(
+            ((1) <= x.int_val()) && (x.int_val() <= (1000)),
+            "assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);",
+        );
+        let mut statenum = objs[0].parse::<i64>().unwrap();
+        t.check_eq(cnt, statenum, "assertEquals(cnt, statenum);");
     }
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
@@ -6814,7 +6923,6 @@ fn random_element_xand_y_test() {
 /// Java: `tlc2.tool.RandomSubsetATest#testSpec`
 /// (test method inherited from `tlc2.tool.RandomSubset`)
 #[test]
-#[ignore = "port: call of state(...)"]
 fn random_subset_a_test() {
     let t = Setup::new("RandomSubset")
         .args(&["-seed", ((15041980).to_string()).as_str()])
@@ -6843,8 +6951,8 @@ fn random_subset_a_test() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     let mut expected_trace = Vec::<String>::new();
-    // TODO port (call of state(...)): expectedTrace.add(state("TRUE"));
-    // TODO port (call of state(...)): expectedTrace.add(state("FALSE"));
+    expected_trace.push(format!("/\\ p = <<113, 155, 35>>\n/\\ q = <<2708, 3048, 3471>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = TRUE", 129202, 100000008));
+    expected_trace.push(format!("/\\ p = <<113, 155, 35>>\n/\\ q = <<2708, 3048, 3471>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = FALSE", 129202, 100000008));
     t.assert_trace_with(
         &t.recorder.get_records(ec::TLC_STATE_PRINT2),
         &expected_trace,
@@ -6856,7 +6964,6 @@ fn random_subset_a_test() {
 /// Java: `tlc2.tool.RandomSubsetBTest#testSpec`
 /// (test method inherited from `tlc2.tool.RandomSubset`)
 #[test]
-#[ignore = "port: call of state(...)"]
 fn random_subset_b_test() {
     let t = Setup::new("RandomSubset")
         .args(&["-seed", ((918347981374i64).to_string()).as_str()])
@@ -6885,8 +6992,14 @@ fn random_subset_b_test() {
         "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
     );
     let mut expected_trace = Vec::<String>::new();
-    // TODO port (call of state(...)): expectedTrace.add(state("TRUE"));
-    // TODO port (call of state(...)): expectedTrace.add(state("FALSE"));
+    expected_trace.push(format!(
+        "/\\ p = <<15, 152, 5>>\n/\\ q = <<86, 170, 1612>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = TRUE",
+        604, 100000000
+    ));
+    expected_trace.push(format!(
+        "/\\ p = <<15, 152, 5>>\n/\\ q = <<86, 170, 1612>>\n/\\ x = {}\n/\\ y = {}\n/\\ z = FALSE",
+        604, 100000000
+    ));
     t.assert_trace_with(
         &t.recorder.get_records(ec::TLC_STATE_PRINT2),
         &expected_trace,
@@ -6925,7 +7038,6 @@ fn random_subset_empty_test() {
 
 /// Java: `tlc2.tool.RandomSubsetNextT4Test#testSpec`
 #[test]
-#[ignore = "port: local of type Map<UniqueString,IValue>; local of type IValue; postfix ++/--; field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val'); cast to int; unknown identifier `statenum`"]
 fn random_subset_next_t4_test() {
     let t = Setup::new("RandomSubsetNext").workers(4).run();
     t.check(
@@ -6944,15 +7056,26 @@ fn random_subset_next_t4_test() {
     t.check_eq(11, records.len(), "assertEquals(11, records.size());");
     let mut cnt = 0;
     for r in records.iter() {
-        let mut objs = r;
-        let mut info = objs;
-        // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>vals = info.state.getVals();
-        // TODO port (local of type IValue): final IValue y = vals.get(UniqueString.uniqueStringOf("y"));
-        // TODO port (postfix ++/--): assertEquals(cnt++, ((IntValue)y).val);
-        // TODO port (local of type IValue): final IValue x = info.state.getVals().get(UniqueString.uniqueStringOf("x"));
-        // TODO port (field access ('field', ('cast', 'IntValue', ('name', 'x')), 'val')): assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);
-        // TODO port (cast to int): final int statenum = (int)objs[1];
-        // TODO port (unknown identifier `statenum`): assertEquals(cnt, statenum);
+        let mut objs = r.clone();
+        let mut info = objs.clone();
+        let vals = state_vals(&info);
+        let y = vals.get("y");
+        t.check_eq(
+            {
+                let old = cnt;
+                cnt += 1;
+                old
+            },
+            y.int_val(),
+            "assertEquals(cnt++, ((IntValue)y).val);",
+        );
+        let x = state_vals(&info).get("x");
+        t.check(
+            ((1) <= x.int_val()) && (x.int_val() <= (1000)),
+            "assertTrue(1<=((IntValue)x).val && ((IntValue)x).val<=1000);",
+        );
+        let mut statenum = objs[0].parse::<i64>().unwrap();
+        t.check_eq(cnt, statenum, "assertEquals(cnt, statenum);");
     }
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
@@ -6999,7 +7122,6 @@ fn random_subset_next_test() {
 
 /// Java: `tlc2.tool.RandomSubsetNextTuplesTest#testSpec`
 #[test]
-#[ignore = "port: local of type Map<UniqueString,IValue>; postfix ++/--; local of type TupleValue; field access ('field', ('name', 'tuple'), 'elems')"]
 fn random_subset_next_tuples_test() {
     let t = Setup::new("RandomSubsetNextTuples").run();
     t.check(
@@ -7028,18 +7150,52 @@ fn random_subset_next_tuples_test() {
     t.check_eq(7, records.len(), "assertEquals(7, records.size());");
     let mut y = 0;
     for record in records.iter() {
-        let mut objs = record;
-        // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>vals = ((TLCStateInfo)objs[0]).state.getVals();
-        // TODO port (postfix ++/--): assertEquals(y++, ((IntValue)vals.get(UniqueString.uniqueStringOf("y"))).val);
+        let mut objs = record.clone();
+        let vals = state_vals(&objs);
+        t.check_eq(
+            {
+                let old = y;
+                y += 1;
+                old
+            },
+            vals.get("y").int_val(),
+            "assertEquals(y++, ((IntValue)vals.get(UniqueString.uniqueStringOf(\"y\"))).val);",
+        );
         t.check_eq(y.to_string(), objs[0].as_str(), "assertEquals(y, objs[1]);");
         // inlined: assertTupleIn(vals.get(UniqueString.uniqueStringOf("p")), 200);
-        // TODO port (local of type TupleValue): final TupleValue tuple = (TupleValue)value;
-        // TODO port (field access ('field', ('name', 'tuple'), 'elems')): assertEquals(3, tuple.elems.length);
-        // TODO port (field access ('field', ('name', 'tuple'), 'elems')): for (int i = 0; i<tuple.elems.length; i++) ...
+        {
+            let value = vals.get("p");
+            let tuple = value.clone();
+            t.check_eq(
+                3,
+                tuple.elems().len(),
+                "assertEquals(3, tuple.elems.length);",
+            );
+            for i in (0)..(tuple.elems().len()) {
+                let mut component = (tuple.elems()[i].clone()).int_val();
+                t.check(
+                    ((1) <= component) && (component <= (200)),
+                    "assertTrue(1<=component && component<=n);",
+                );
+            }
+        }
         // inlined: assertTupleIn(vals.get(UniqueString.uniqueStringOf("q")), 4000);
-        // TODO port (local of type TupleValue): final TupleValue tuple = (TupleValue)value;
-        // TODO port (field access ('field', ('name', 'tuple'), 'elems')): assertEquals(3, tuple.elems.length);
-        // TODO port (field access ('field', ('name', 'tuple'), 'elems')): for (int i = 0; i<tuple.elems.length; i++) ...
+        {
+            let value = vals.get("q");
+            let tuple = value.clone();
+            t.check_eq(
+                3,
+                tuple.elems().len(),
+                "assertEquals(3, tuple.elems.length);",
+            );
+            for i in (0)..(tuple.elems().len()) {
+                let mut component = (tuple.elems()[i].clone()).int_val();
+                t.check(
+                    ((1) <= component) && (component <= (4000)),
+                    "assertTrue(1<=component && component<=n);",
+                );
+            }
+        }
     }
     t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
@@ -7078,7 +7234,6 @@ fn random_subset_set_of_fcns_test() {
 
 /// Java: `tlc2.tool.RandomSubsetTest#testSpec`
 #[test]
-#[ignore = "port: local of type Map<UniqueString,IValue>; unknown identifier `firstState`; local of type IntValue; field access ('field', ('name', 'firstX'), 'val'); field access ('field', ('name', 'firstY'), 'val'); field access ('field', ('name', 'BoolValue'), 'ValTrue'); local of type IValue; local of type TupleValue; field access ('field', ('name', 'tuple'), 'elems'); unknown identifier `secondState`; unk"]
 fn random_subset_test() {
     let t = Setup::new("RandomSubset").run();
     t.check(
@@ -7115,32 +7270,70 @@ fn random_subset_test() {
             "assertTrue(((String)first.info).startsWith(\"<Initial predicate>\"));",
         );
     }
-    // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>firstState = first.state.getVals();
-    // TODO port (unknown identifier `firstState`): assertEquals(5, firstState.size());
-    // TODO port (local of type IntValue): final IntValue firstX = (IntValue)firstState.get(UniqueString.uniqueStringOf("x"));
-    // TODO port (field access ('field', ('name', 'firstX'), 'val')): assertTrue(1<=firstX.val && firstX.val<=100000000);
-    // TODO port (local of type IntValue): final IntValue firstY = (IntValue)firstState.get(UniqueString.uniqueStringOf("y"));
-    // TODO port (field access ('field', ('name', 'firstY'), 'val')): assertTrue(100000000<=firstY.val && firstX.val<=100000010);
-    // TODO port (field access ('field', ('name', 'BoolValue'), 'ValTrue')): assertEquals(BoolValue.ValTrue, (IBoolValue)firstState.get(UniqueString.uniqueStringOf("z")));
-    // TODO port (local of type IValue): final IValue firstP = firstState.get(UniqueString.uniqueStringOf("p"));
+    let first_state = state_vals(&first);
+    t.check_eq(5, first_state.size(), "assertEquals(5, firstState.size());");
+    let first_x = first_state.get("x");
+    t.check(
+        ((1) <= first_x.int_val()) && (first_x.int_val() <= (100000000)),
+        "assertTrue(1<=firstX.val && firstX.val<=100000000);",
+    );
+    let first_y = first_state.get("y");
+    t.check(
+        ((100000000) <= first_y.int_val()) && (first_x.int_val() <= (100000010)),
+        "assertTrue(100000000<=firstY.val && firstX.val<=100000010);",
+    );
+    t.check_eq(Val::Bool(true), first_state.get("z"), "assertEquals(BoolValue.ValTrue, (IBoolValue)firstState.get(UniqueString.uniqueStringOf(\"z\")));");
+    let first_p = first_state.get("p");
     // inlined: assertTupleIn(firstP, 200);
-    // TODO port (local of type TupleValue): final TupleValue tuple = (TupleValue)value;
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): assertEquals(3, tuple.elems.length);
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): for (int i = 0; i<tuple.elems.length; i++) ...
-    // TODO port (local of type IValue): final IValue firstQ = firstState.get(UniqueString.uniqueStringOf("q"));
+    let tuple = first_p.clone();
+    t.check_eq(
+        3,
+        tuple.elems().len(),
+        "assertEquals(3, tuple.elems.length);",
+    );
+    for i in (0)..(tuple.elems().len()) {
+        let mut component = (tuple.elems()[i].clone()).int_val();
+        t.check(
+            ((1) <= component) && (component <= (200)),
+            "assertTrue(1<=component && component<=n);",
+        );
+    }
+    let first_q = first_state.get("q");
     // inlined: assertTupleIn(firstQ, 4000);
-    // TODO port (local of type TupleValue): final TupleValue tuple = (TupleValue)value;
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): assertEquals(3, tuple.elems.length);
-    // TODO port (field access ('field', ('name', 'tuple'), 'elems')): for (int i = 0; i<tuple.elems.length; i++) ...
+    let tuple = first_q.clone();
+    t.check_eq(
+        3,
+        tuple.elems().len(),
+        "assertEquals(3, tuple.elems.length);",
+    );
+    for i in (0)..(tuple.elems().len()) {
+        let mut component = (tuple.elems()[i].clone()).int_val();
+        t.check(
+            ((1) <= component) && (component <= (4000)),
+            "assertTrue(1<=component && component<=n);",
+        );
+    }
     let mut second = actual[1].clone();
     t.check(second[1].as_str().starts_with("<Next line 17, col 9 to line 18, col 21 of module RandomSubset>"), "assertTrue(((String)second.info).startsWith(\"<Next line 17, col 9 to line 18, col 21 of module RandomSubset>\"));");
-    // TODO port (local of type Map<UniqueString,IValue>): final Map<UniqueString, IValue>secondState = second.state.getVals();
-    // TODO port (unknown identifier `secondState`): assertEquals(5, secondState.size());
-    // TODO port (field access ('field', ('name', 'firstX'), 'val')): assertEquals(firstX.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf("x"))).val);
-    // TODO port (field access ('field', ('name', 'firstY'), 'val')): assertEquals(firstY.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf("y"))).val);
-    // TODO port (unknown identifier `firstP`): assertEquals(firstP, secondState.get(UniqueString.uniqueStringOf("p")));
-    // TODO port (unknown identifier `firstQ`): assertEquals(firstQ, secondState.get(UniqueString.uniqueStringOf("q")));
-    // TODO port (field access ('field', ('name', 'BoolValue'), 'ValFalse')): assertEquals(BoolValue.ValFalse, (IBoolValue)secondState.get(UniqueString.uniqueStringOf("z")));
+    let second_state = state_vals(&second);
+    t.check_eq(
+        5,
+        second_state.size(),
+        "assertEquals(5, secondState.size());",
+    );
+    t.check_eq(first_x.int_val(), second_state.get("x").int_val(), "assertEquals(firstX.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf(\"x\"))).val);");
+    t.check_eq(first_y.int_val(), second_state.get("y").int_val(), "assertEquals(firstY.val, ((IntValue)secondState.get(UniqueString.uniqueStringOf(\"y\"))).val);");
+    t.check_eq(
+        first_p,
+        second_state.get("p"),
+        "assertEquals(firstP, secondState.get(UniqueString.uniqueStringOf(\"p\")));",
+    );
+    t.check_eq(
+        first_q,
+        second_state.get("q"),
+        "assertEquals(firstQ, secondState.get(UniqueString.uniqueStringOf(\"q\")));",
+    );
+    t.check_eq(Val::Bool(false), second_state.get("z"), "assertEquals(BoolValue.ValFalse, (IBoolValue)secondState.get(UniqueString.uniqueStringOf(\"z\")));");
     t.assert_zero_uncovered();
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }
@@ -7271,9 +7464,13 @@ fn tlc_get_all_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(10101), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(10101),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(10101), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::SUCCESS); // ModelCheckerTestCase.tearDown
 }
 
@@ -7830,8 +8027,12 @@ fn view_map_test() {
         !t.recorder.recorded(ec::TLC_POSTCONDITION_EVALUATION_ERROR),
         "assertFalse(recorder.recorded(EC.TLC_POSTCONDITION_EVALUATION_ERROR));",
     );
-    // TODO port (Java-internal state, skipped): final List<IValue>allValue = TLCGlobals.mainChecker.getAllValue(42);
-    // TODO port (Java-internal state, skipped): assertTrue(!allValue.isEmpty());
-    // TODO port (Java-internal state, skipped): assertEquals(IntValue.gen(43), allValue.get(0));
+    let all_value = t.get_all_value(42);
+    t.check(!all_value.is_empty(), "assertTrue(!allValue.isEmpty());");
+    t.check_eq(
+        Val::Int(43),
+        all_value[0].clone(),
+        "assertEquals(IntValue.gen(43), allValue.get(0));",
+    );
     t.assert_exit(ec::exit_status::VIOLATION_SAFETY); // ModelCheckerTestCase.tearDown
 }

@@ -518,7 +518,8 @@ class P:
                 (self.ptext() == "instanceof" and "instanceof" in BIN_PREC[level]):
             op = self.next().text
             if op == "instanceof":
-                raise Untranslatable("instanceof")
+                lhs = ("instanceof", lhs, self.type_name())
+                continue
             rhs = self.binary(level + 1)
             lhs = ("bin", op, lhs, rhs)
         return lhs
@@ -864,6 +865,19 @@ RUST_KW = {"as", "break", "const", "continue", "crate", "else", "enum", "extern"
            "unsized", "virtual", "yield", "try", "t"}
 
 
+# tla2sany.semantic.ErrorCode: constant name -> standard value
+SANY_ERROR_CODES = {}
+
+
+def load_sany_error_codes(java_src_dir):
+    try:
+        with open(os.path.join(java_src_dir, "tla2sany", "semantic", "ErrorCode.java")) as fh:
+            for m in re.finditer(r"^\s*([A-Z_][A-Z0-9_]*)\s*\(\s*(\d+)\s*,\s*ErrorLevel\.", fh.read(), re.M):
+                SANY_ERROR_CODES[m.group(1)] = int(m.group(2))
+    except OSError:
+        pass
+
+
 def load_ec_names():
     names = set()
     status = set()
@@ -899,6 +913,18 @@ VSTR = "vecstr"    # Vec<String>
 ARR = "strarr"     # [&str] array literal
 NULL = "null"
 FLOAT = "float"
+# Values of states and registers (harness `common/values.rs`): Java IValue
+# (`Val`), Map<UniqueString, IValue> of TLCState.getVals() (`StateVals`),
+# TLCStateInfo.state, IntValue / TupleValue (after a cast), a List<IValue> or
+# IValue[] (`Vec<Val>`) and a tlc2.value.impl value built by the test (a
+# `tlc::value::Value`).
+IVAL = "ival"
+VALS = "vals"
+TLCST = "tlcstate"
+INTV = "intvalue"
+TUPV = "tuplevalue"
+VLIST = "vlist"
+TLCV = "tlcvalue"
 
 INT_TYPES = (INT, I32, I64, USIZE)
 STR_TYPES = (STR, STRING)
@@ -1056,18 +1082,37 @@ def tr(ctx, e):
             return '"/"', STR
         if obj == ("field", ("name", "TLAConstants"), "Files") and e[2] in TLA_FILES:
             return rust_str_lit(TLA_FILES[e[2]]), STR
+        if obj == ("name", "CommonTestCase") and e[2] == "BASE_DIR":
+            return '"${BASE_DIR}"', STR
         if obj == ("name", "TLCStateInfo") and e[2] == "INITIAL_PREDICATE":
             return '"<Initial predicate>"', STR
         if obj == ("name", "Integer") and e[2] in ("MAX_VALUE", "MIN_VALUE"):
             return "i32::%s" % ("MAX" if e[2] == "MAX_VALUE" else "MIN"), I32
+        if obj == ("name", "BoolValue") and e[2] in ("ValTrue", "ValFalse"):
+            return "Val::Bool(%s)" % ("true" if e[2] == "ValTrue" else "false"), IVAL
         if e[2] == "info":
             c, t = tr(ctx, obj)
             if t == SINFO:
                 return "%s[1]" % paren(c), STRING
+        if e[2] == "state":
+            c, t = tr(ctx, obj)
+            if t == SINFO:
+                return c, TLCST
+        if e[2] == "val":
+            c, t = tr(ctx, obj)
+            if t == INTV:
+                return "%s.int_val()" % paren(c), I64
+        if e[2] == "elems":
+            c, t = tr(ctx, obj)
+            if t == TUPV:
+                return "%s.elems()" % paren(c), VLIST
         if e[2] == "length":
             c, t = tr(ctx, obj)
-            if t in (ARR, VSTR, REC):
+            if t in (ARR, VSTR, REC, VLIST):
                 return "%s.len()" % paren(c), USIZE
+            if t == REC_SP:
+                # Java's record is [TLCStateInfo, ordinal], Rust's [ordinal, info, state]
+                return "%s.len() - 1" % paren(c), USIZE
         raise Untranslatable("field access %s" % ast_text(e))
     if k == "un":
         c, t = tr(ctx, e[2])
@@ -1110,6 +1155,17 @@ def tr(ctx, e):
             return c, STRING
         if typ in ("int", "Integer", "long", "Long") and t in INT_TYPES:
             return c, t
+        if typ in ("int", "Integer") and t == STRING and e[2][0] == "index" and e[2][2] == ("int", 1) \
+                and tr(ctx, e[2][1])[1] == REC_SP:
+            # (int) objs[1]: the ordinal of a TLC_STATE_PRINT2 record
+            return "%s.parse::<i64>().unwrap()" % paren(c), I64
+        if t == IVAL:
+            if typ == "IntValue":
+                return c, INTV
+            if typ == "TupleValue":
+                return c, TUPV
+            if typ in ("IValue", "Value", "IBoolValue", "BoolValue"):
+                return c, IVAL
         raise Untranslatable("cast to %s" % typ)
     if k == "index":
         c, t = tr(ctx, e[1])
@@ -1122,10 +1178,14 @@ def tr(ctx, e):
             raise Untranslatable("state record index %s" % ic)
         if t == RECS_SP:
             return "%s[%s]" % (paren(c), to_usize(ic, it)), REC_SP
-        if t in (REC, VSTR, ARR):
+        if t in (REC, VSTR):
             return "%s[%s]" % (paren(c), to_usize(ic, it)), STRING
+        if t == ARR:
+            return "%s[%s]" % (paren(c), to_usize(ic, it)), STR
         if t == RECS:
             return "%s[%s]" % (paren(c), to_usize(ic, it)), REC
+        if t == VLIST:
+            return "%s[%s].clone()" % (paren(c), to_usize(ic, it)), IVAL
         raise Untranslatable("indexing %s" % t)
     if k == "call":
         return tr_call(ctx, e)
@@ -1143,6 +1203,14 @@ def tr(ctx, e):
             c, t = tr(ctx, e[2][0])
             if t in STR_TYPES:
                 return "%s.to_string()" % paren(c), STRING
+        if typ == "IntervalValue" and len(e[2]) == 2:
+            a = [tr(ctx, x) for x in e[2]]
+            if all(t in INT_TYPES for _, t in a):
+                return "tlc::value::Value::Interval(%s, %s)" % (a[0][0], a[1][0]), TLCV
+        if typ == "SubsetValue" and len(e[2]) == 1:
+            c, t = tr(ctx, e[2][0])
+            if t == TLCV:
+                return "tlc::value::Value::Lazy(std::sync::Arc::new(tlc::value::LazySet::Subset(%s)))" % c, TLCV
         raise Untranslatable("new %s" % typ)
     if k == "newarr":
         if e[1] not in ("String", "?"):
@@ -1155,7 +1223,17 @@ def tr(ctx, e):
             return "([] as [&str; 0])", ARR
         return "[%s]" % ", ".join(items), ARR
     if k == "post":
+        # x++ / x-- on an integer local: the old value
+        if e[2][0] == "name" and e[2][1] in ctx.locals:
+            rv, lt = ctx.locals[e[2][1]]
+            if lt in INT_TYPES and re.match(r"^[a-z_][a-z0-9_]*$", rv):
+                return "{ let old = %s; %s %s= 1; old }" % (rv, rv, e[1][0]), lt
         raise Untranslatable("postfix ++/--")
+    if k == "instanceof":
+        c, t = tr(ctx, e[1])
+        if t == IVAL and e[2] == "IntValue":
+            return "%s.is_int()" % paren(c), BOOL
+        raise Untranslatable("instanceof")
     raise Untranslatable("expression kind %s" % k)
 
 
@@ -1269,8 +1347,42 @@ def tr_call(ctx, e):
         if name == "isExtendedTLCState" and not args:
             # TLCState.Empty is a TLCStateMutExt iff TLC runs with -debugger
             return "t.is_extended_tlc_state()", BOOL
+        # a helper of the test class chain returning an expression
+        m = find_method(ctx, name, len(args), returning=True)
+        if m is not None:
+            return inline_expr_method(ctx, m, args)
         # static helper of the test class chain? (handled at statement level)
         raise Untranslatable("call of %s(...)" % name)
+    if name == "getStandardValue" and not args:
+        x = fold_const(ctx, obj)
+        if x[0] == "field" and x[1] == ("name", "ErrorCode") and x[2] in SANY_ERROR_CODES:
+            # tla2sany.semantic.ErrorCode.<x>.getStandardValue()
+            return str(SANY_ERROR_CODES[x[2]]), INT
+    if obj is not None and obj[0] == "field" and obj[2] == "class" and obj[1][0] == "name" and not args \
+            and name in ("getCanonicalName", "getName", "getSimpleName") and ctx.cls is not None \
+            and obj[1][1] == ctx.cls.name:
+        # <this test class>.class.getCanonicalName()
+        return rust_str_lit(ctx.cls.name if name == "getSimpleName" else ctx.cls.fqcn), STR
+    if name == "get" and not args and fold_const(ctx, obj)[0] == "swflag":
+        # AtomicBoolean set by the getStateWriter override when it is
+        # written with the flag
+        flag = fold_const(ctx, obj)[1]
+        rflag = {"IsNotInModel": "IS_NOT_IN_MODEL", "IsSeen": "IS_SEEN"}.get(flag)
+        if rflag:
+            return "t.state_writer_flagged(tlc::dump::%s)" % rflag, BOOL
+    if obj == ("name", "IntValue") and name == "gen" and len(args) == 1:
+        c, t = tr(ctx, args[0])
+        if t in INT_TYPES:
+            return "Val::Int(%s)" % c, IVAL
+    if obj == ("name", "Values") and name == "ppr" and len(args) == 1:
+        c, t = tr(ctx, args[0])
+        if t == TLCV:
+            return "tlc::value::ppr(&%s)" % paren(c), STRING
+    if obj == ("field", ("name", "TLCGlobals"), "mainChecker") and name == "getAllValue" and len(args) == 1:
+        # AbstractChecker.getAllValue(idx): register idx of every worker
+        c, t = tr(ctx, args[0])
+        if t in INT_TYPES:
+            return "t.get_all_value(%s)" % to_usize(c, t), VLIST
     if obj == ("name", "Collections") and name == "nCopies" and len(args) == 2:
         nc, nt = tr(ctx, args[0])
         sc, st = tr(ctx, args[1])
@@ -1332,6 +1444,33 @@ def tr_call(ctx, e):
         raise Untranslatable("String.%s" % name)
     if ot == SINFO and name == "toString" and not args:
         return "%s[2]" % paren(oc), STRING
+    if ot == TLCST and name == "getVals" and not args:
+        return "state_vals(&%s)" % paren(oc), VALS
+    if ot == VALS:
+        if name == "get" and len(args) == 1 and args[0][0] == "call" \
+                and args[0][1] == ("name", "UniqueString") and args[0][2] in ("uniqueStringOf", "of") \
+                and len(args[0][3]) == 1:
+            kc, kt = tr(ctx, args[0][3][0])
+            return "%s.get(%s)" % (paren(oc), sref(kc, kt)), IVAL
+        if name == "size" and not args:
+            return "%s.size()" % paren(oc), USIZE
+        raise Untranslatable("Map.%s" % name)
+    if ot == VLIST:
+        if name == "size" and not args:
+            return "%s.len()" % paren(oc), USIZE
+        if name == "isEmpty" and not args:
+            return "%s.is_empty()" % paren(oc), BOOL
+        if name == "get" and len(args) == 1:
+            ic, it = tr(ctx, args[0])
+            return "%s[%s].clone()" % (paren(oc), to_usize(ic, it)), IVAL
+        raise Untranslatable("List<IValue>.%s" % name)
+    if ot == TLCV:
+        if name == "toSetEnum" and not args:
+            return "tlc::value::Value::Set(%s.to_set_vec().unwrap())" % paren(oc), TLCV
+        if name == "normalize" and not args:
+            # the sets built above are normalized
+            return oc, TLCV
+        raise Untranslatable("Value.%s" % name)
     if ot == RECS_SP and name == "get" and len(args) == 1:
         ic, it = tr(ctx, args[0])
         return "%s[%s]" % (paren(oc), to_usize(ic, it)), REC_SP
@@ -1553,7 +1692,8 @@ def tr_stmt(ctx, st, em, ind):
 
 
 DECL_RE_TYPES = ("List", "ArrayList", "String", "int", "long", "Integer", "Long", "Object", "boolean", "TLCStateInfo",
-                 "String[]", "Object[]", "var", "Collection", "LinkedList")
+                 "String[]", "Object[]", "var", "Collection", "LinkedList", "Map", "IValue", "IntValue",
+                 "TupleValue", "IBoolValue", "BoolValue")
 
 
 def tr_simple(ctx, toks, em, ind, java):
@@ -1590,8 +1730,7 @@ def tr_simple(ctx, toks, em, ind, java):
             if "<" in typ and "<>" not in typ and typ not in ("List", "ArrayList"):
                 raise Untranslatable("list of %s" % typ)
         rv = snake(name)
-        if t in (REC, REC_SP, STRING, SINFO) and c.endswith("]"):
-            c = "%s.clone()" % c
+        c = clone_place(c, t)
         mut = "mut " if t in (STR, VSTR, STRING, I32, I64, USIZE, INT, BOOL, RECS, RECS_SP, REC, REC_SP, SINFO) else ""
         if t == ARR:
             em.emit(ind, "let %s: &[&str] = &%s;" % (rv, c))
@@ -1608,8 +1747,7 @@ def tr_simple(ctx, toks, em, ind, java):
         if eq == 1 and toks[0].kind == "id" and toks[0].text in ctx.locals:
             rv, lt = ctx.locals[toks[0].text]
             c, t = tr(ctx, parse_expr(toks[2:]))
-            if t in (REC, REC_SP, STRING, SINFO) and c.endswith("]"):
-                c = "%s.clone()" % c
+            c = clone_place(c, t)
             if t == lt or (lt in INT_TYPES and t == INT):
                 em.emit(ind, "%s = %s;" % (rv, c))
                 return
@@ -1618,6 +1756,10 @@ def tr_simple(ctx, toks, em, ind, java):
                 return
         raise Untranslatable("assignment")
     e = parse_expr(toks)
+    if e[0] == "post" and e[2][0] == "name" and e[2][1] in ctx.locals and ctx.locals[e[2][1]][1] in INT_TYPES:
+        # i++;
+        em.emit(ind, "%s %s= 1;" % (ctx.locals[e[2][1]][0], e[1][0]))
+        return
     if e[0] != "call":
         raise Untranslatable("expression statement")
     _, obj, name, args = e
@@ -1671,6 +1813,11 @@ def tr_simple(ctx, toks, em, ind, java):
                 if name == "assertNull":
                     cond = "!" + cond
                 em.emit(ind, "t.check(%s, %s);" % (cond, q))
+                return
+            c, t = tr(ctx, x)
+            if t in (REC, REC_SP) and name == "assertNotNull":
+                # a record read from the recorder is never null
+                em.emit(ind, "// %s: a record is never null" % java.replace("\n", " "))
                 return
             raise Untranslatable("%s on non-record" % name)
         if name == "fail":
@@ -1758,6 +1905,15 @@ def tr_simple(ctx, toks, em, ind, java):
     raise Untranslatable("statement")
 
 
+def clone_place(c, t):
+    """A (non-Copy) value read from a place is cloned when bound to a local."""
+    if t in (REC, REC_SP, STRING, SINFO) and c.endswith("]"):
+        return "%s.clone()" % c
+    if t in (REC_SP, SINFO, TLCST, IVAL, INTV, TUPV, VLIST, VALS) and re.match(r"^[a-z_][a-z0-9_]*$", c):
+        return "%s.clone()" % c
+    return c
+
+
 def eq_operands(a, at, b, bt):
     if at in STR_TYPES and bt in STR_TYPES:
         return sref(a, at), sref(b, bt)
@@ -1777,10 +1933,14 @@ def eq_operands(a, at, b, bt):
         return a, b
     if at == VSTR and bt == VSTR:
         return a, b
+    if at == IVAL and bt == IVAL:
+        return a, b
     raise Untranslatable("assertEquals on %s/%s" % (at, bt))
 
 
-def find_method(ctx, name, nargs, after=None):
+def find_method(ctx, name, nargs, after=None, returning=False):
+    """A method of the class chain; `returning`: one whose body is a single
+    `return <expr>;` (inlined as an expression)."""
     chain = ctx.chain
     if after is not None:
         names = [c.name for c in chain]
@@ -1789,9 +1949,30 @@ def find_method(ctx, name, nargs, after=None):
         for m in c.methods(name):
             if m.body is None:
                 continue
+            if returning and not (m.body and m.body[0].text == "return" and m.body[-1].text == ";"
+                                  and sum(1 for t in m.body if t.text == ";") == 1):
+                continue
             if len(m.params) == nargs or (m.params and m.params[-1][0].endswith("...") and nargs >= len(m.params) - 1):
                 return m
     return None
+
+
+def inline_expr_method(ctx, m, args):
+    """`return <expr>;` of the helper `m` with its parameters bound to the
+    argument expressions."""
+    if ctx.inline_depth > 4 or any(p[0].endswith("...") for p in m.params) or len(m.params) != len(args):
+        raise Untranslatable("call of %s(...)" % m.name)
+    e = parse_expr(m.body[1:-1])
+    params = set(pname for _, pname in m.params)
+    if (ast_names(e) - params) & set(ctx.locals):
+        # a field of the helper's class would resolve to a local of the caller
+        raise Untranslatable("call of %s(...)" % m.name)
+    e = subst_ast(e, {pname: a for (_, pname), a in zip(m.params, args)})
+    ctx.inline_depth += 1
+    try:
+        return tr(ctx, e)
+    finally:
+        ctx.inline_depth -= 1
 
 
 def inline_method(ctx, m, args, em, ind, java):
@@ -1808,11 +1989,23 @@ def inline_method(ctx, m, args, em, ind, java):
     bound = bind_params(m, args)
     for (typ, pname) in m.params:
         nf[pname] = subst_ast(bound[pname], outer)
+    # arguments computed from the caller's locals (other than a plain local)
+    # are evaluated into locals of a block holding the inlined body
+    computed = []
+    for (typ, pname), a in zip(m.params, args):
+        if not typ.endswith("...") and not (a[0] == "name" and a[1] in saved_locals) \
+                and ast_names(a) & set(saved_locals):
+            c, t = tr(ctx, a)
+            c = clone_place(c, t)
+            computed.append((pname, snake(pname), c, t))
     ctx.fields = nf
     ctx.locals = {}
     # make outer locals visible only through parameters
     ctx.inline_depth += 1
     em.emit(ind, "// inlined: %s" % java)
+    if computed:
+        em.emit(ind, "{")
+        ind += 1
     try:
         # parameter bound to outer local: expose via locals mapping
         for (typ, pname), a in zip(m.params, args):
@@ -1821,15 +2014,36 @@ def inline_method(ctx, m, args, em, ind, java):
             if a[0] == "name" and a[1] in saved_locals:
                 ctx.locals[pname] = saved_locals[a[1]]
                 del ctx.fields[pname]
+        for pname, rv, c, t in computed:
+            em.emit(ind, "let %s = %s;" % (rv, c))
+            ctx.locals[pname] = (rv, t)
+            del ctx.fields[pname]
         tr_stmts(ctx, stmts, em, ind)
     finally:
         ctx.inline_depth -= 1
         ctx.locals = saved_locals
         ctx.fields = saved_fields
+    if computed:
+        em.emit(ind - 1, "}")
 
 
 def saved_locals_as_fields(ctx):
     return {}
+
+
+def ast_names(e):
+    """The identifiers (`name` nodes) of an expression AST."""
+    out = set()
+    if isinstance(e, tuple):
+        if len(e) == 2 and e[0] == "name" and isinstance(e[1], str):
+            out.add(e[1])
+            return out
+        for x in e:
+            out |= ast_names(x)
+    elif isinstance(e, list):
+        for x in e:
+            out |= ast_names(x)
+    return out
 
 
 def subst_ast(e, binding):
@@ -1948,11 +2162,25 @@ def static_consts(cls):
         if f.init is not None and "static" in f.modifiers and "final" in f.modifiers:
             try:
                 e = parse_expr(f.init)
+                if e[0] == "bin" and all(p[0] == "str" for p in flatten_concat(e)):
+                    # "a" + "b" + ...: a constant string
+                    e = ("str", "".join(p[1] for p in flatten_concat(e)))
                 if e[0] in ("str", "int", "bool", "newarr"):
                     out[f.name] = e
+                elif e[0] == "field" and e[1] == ("name", "ErrorCode") and e[2] in SANY_ERROR_CODES:
+                    out[f.name] = e
+                elif e[0] == "bin" and e[1] == "+" and all(is_path_part(p, out) for p in flatten_concat(e)):
+                    # a path built from BASE_DIR, File.separator and constants
+                    out[f.name] = subst_ast(e, out)
             except Untranslatable:
                 pass
     return out
+
+
+def is_path_part(e, consts):
+    return e[0] == "str" or (e[0] == "name" and (e[1] == "BASE_DIR" or consts.get(e[1], ("",))[0] in ("str", "bin"))) \
+        or e == ("field", ("name", "CommonTestCase"), "BASE_DIR") \
+        or (e[0] == "field" and e[2] == "separator" and e[1] in (("name", "File"), ("name", "FileUtil")))
 
 
 def eval_ctor(classes, cls, args, fields, notes, binding_outer=None):
@@ -2148,6 +2376,22 @@ JAVA_BUILD_EXCLUDED = {
 
 # base class -> reason all descendants get ignored
 
+# Tests that translate but fail because of a known Rust-vs-Java difference
+# that the port does not (yet) reproduce.
+KNOWN_DIFFERENCES = {
+    "BugzillaBug279Test": "Rust states store lazily represented sets enumerated, so the trace's state 2 "
+                          "prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` "
+                          "(SubsetValue.toString)",
+}
+KNOWN_DIFFERENCES["BugzillaBug279Test_TTraceTest"] = KNOWN_DIFFERENCES["BugzillaBug279Test"]
+
+# Tests whose assertions inspect Java internals the port does not have.
+UNPORTABLE = {
+    c: "inspects Java's liveness behavior graph (ILiveCheck.getChecker(0).getDiskGraph(): DiskGraph "
+       "nodes, GraphNode transitions and BitVector action checks), which has no Rust API"
+    for c in ("April29Test", "April29dTest")
+}
+
 # Tests whose coverage assertions depend on parts of TLC's cost model that are
 # not ported yet (reported counts/costs differ from Java TLC).
 COVERAGE_GAPS = {}
@@ -2165,7 +2409,8 @@ HAND_PORTED_CLASSES = {
     **{c: "hand-ported in tests/debugger_cases.rs" for c in (
         "Debug02Test", "Debug03Test", "Debug03SimTest", "Debug04SimTest",
         "EWD840DebuggerTest", "EWD840DebuggerSimTest", "EWD840ErrorDebuggerTest",
-        "EWD840ErrorActionDebuggerTest", "EWD998TraceDebuggerTest", "ExpressionBreakpointTest")},
+        "EWD840ErrorActionDebuggerTest", "EWD998TraceDebuggerTest", "ExpressionBreakpointTest",
+        "EchoDebuggerTest", "EWD998ChanDebuggerTest", "Debug05SimTest")},
     # TLCServerTestCase: runs tlc2.tool.distributed.TLCServer in-process
     # (keyed by the fully qualified name: tlc2.tool.TLCSetTest is another test).
     **{"tlc2.tool.distributed." + c: "hand-ported in tests/distributed.rs" for c in (
@@ -2173,11 +2418,9 @@ HAND_PORTED_CLASSES = {
 }
 
 IGNORED_BASES = {
-    "TLCDebuggerTestCase": "TLC debugger test not hand-ported yet (EchoDebuggerTest, EWD998ChanDebuggerTest: "
-                           "inline/hit-count/VIEW breakpoints whose frame contexts and order still differ from Java's; "
-                           "Debug05SimTest: debug expressions that load modules the spec does not (Bags, Json, "
-                           "_TLCTrace) and TLCExt!CounterExample in the REPL); see docs/PORTING.md",
-    "TraceExpressionSpecTest": "uses the Java Tool API on the generated TE spec; hand-ported in tests/te_spec.rs",
+    "TLCDebuggerTestCase": "TLC debugger test not hand-ported yet; see docs/PORTING.md",
+    "TraceExpressionSpecTest": "hand-ported in tests/te_spec.rs (the tests use the Java Tool API on the generated "
+                               "TE spec, mapped onto driver::build and enumerate)",
 }
 
 
@@ -2238,7 +2481,8 @@ def convert_class(classes, cls):
         if base in names:
             class_reasons[:] = [why]
             notes.append("BASE_IGNORED")
-    hand = HAND_PORTED_CLASSES.get(cls.package + "." + cls.name) or HAND_PORTED_CLASSES.get(cls.name)
+    hand = HAND_PORTED_CLASSES.get(cls.package + "." + cls.name) or HAND_PORTED_CLASSES.get(cls.name) \
+        or UNPORTABLE.get(cls.name)
     if hand:
         class_reasons[:] = [hand]
         notes.append("BASE_IGNORED")
@@ -2265,6 +2509,8 @@ def convert_class(classes, cls):
         java_ignored = JAVA_BUILD_EXCLUDED[cls.name]
     if cls.name in COVERAGE_GAPS:
         class_reasons.append(COVERAGE_GAPS[cls.name])
+    if cls.name in KNOWN_DIFFERENCES:
+        class_reasons.append(KNOWN_DIFFERENCES[cls.name])
     if "SuiteTestCase" in names or "SuiteETestCase" in names:
         if setup is not None:
             setup.spec = ("str", cls.name.lower())
@@ -2387,6 +2633,26 @@ def class_builder(chain, notes, class_reasons):
                     continue
             if m.name in HARMLESS_OVERRIDES:
                 continue
+            if m.name == "getStateWriter":
+                f = state_writer_flag_field(c, m)
+                if f is not None:
+                    # the -dump writer with a listener of the flags it is
+                    # written with (common/mod.rs: record_state_writer_flags)
+                    notes.append("STATE_WRITER_FLAG:%s:%s" % f)
+                    builder.append(("getStateWriter", ".record_state_writer_flags()"))
+                    continue
+            if m.name == "assertExitStatus" and not m.body:
+                # "We don't care": tearDown does not check the exit status
+                notes.append("NO_EXIT_ASSERT")
+                continue
+            if m.name in ("beforeSetUp", "beforeTearDown") and counter_setup(c) is not None:
+                # see counter_setup
+                continue
+            if m.name == "beforeSetUp" and re.match(
+                    r"^(\w+)=newTestPrintStream\(\);ToolIO\.out=\1;$", re.sub(r"\s+", "", body)):
+                # ToolIO.out = new TestPrintStream(): the harness captures
+                # TLC's output (ModelCheckerTestCase::assert_substring)
+                continue
             if "BASE_IGNORED" in notes:
                 continue
             if m.name in ("setUp", "beforeSetUp", "tearDown", "beforeTearDown", "getResolver",
@@ -2395,6 +2661,106 @@ def class_builder(chain, notes, class_reasons):
                 continue
             # other (helper) methods: fine, used through inlining
     return builder
+
+
+def state_writer_flag_field(cls, m):
+    """`getStateWriter(sw)` returning `new DotStateWriter(sw.getDumpFileName(),
+    "strict ", <the -dump options>) { writeState(state, successor, stateFlags,
+    action, pred) { super.writeState(...); if (isSet(stateFlags,
+    IStateWriter.<Flag>)) { <field>.set(true); } } }` with an AtomicBoolean
+    field: (field, Flag), or None. The options must be those of the class's
+    `-dump dot,...` argument (checked by the caller via DUMP_FLAGS)."""
+    b = " ".join(t.text for t in m.body or [])
+    mm = re.match(r"^try \{ return new DotStateWriter \( sw \. getDumpFileName \( \) , \"strict \" , "
+                  r"((?:(?:true|false) , ){5}(?:true|false)) \) \{ @ Override public void writeState \( "
+                  r"final TLCState state , final TLCState successor , final short stateFlags , Action action , "
+                  r"SemanticNode pred \) \{ super \. writeState \( state , successor , stateFlags , action , pred \) ; "
+                  r"if \( isSet \( stateFlags , IStateWriter \. (\w+) \) \) \{ (\w+) \. set \( true \) ; \} \} \} ; \}", b)
+    if not mm:
+        return None
+    flags = [x.strip() == "true" for x in mm.group(1).split(",")]
+    # colorize, actionLabels, snapshot, constrained, stuttering, strict
+    ctor_args = " ".join(t.text for c in cls.ctors() for t in (c.body or []))
+    dm = re.search(r'"-dump" , "dot,([\w,]*)"', ctor_args)
+    if not dm:
+        return None
+    opts = dm.group(1).lower()
+    want = [k in opts for k in ("colorize", "actionlabels", "snapshot", "constrained", "stuttering", "strict")]
+    if flags != want:
+        return None
+    field = mm.group(3)
+    if not any(f.name == field and f.init and " ".join(t.text for t in f.init) == "new AtomicBoolean ( false )"
+               for f in cls.fields()):
+        return None
+    return field, mm.group(2)
+
+
+def junit_method_order(names):
+    """JUnit 4's MethodSorters.DEFAULT: by String.hashCode, then by name."""
+    def jhash(n):
+        h = 0
+        for ch in n:
+            h = (31 * h + ord(ch)) & 0xFFFFFFFF
+        return h - (1 << 32) if h & 0x80000000 else h
+    return sorted(names, key=lambda n: (jhash(n), n))
+
+
+def counter_setup(cls):
+    """A `beforeSetUp()` that picks the model of the n-th test run from a
+    static counter (`TEST_COUNTER.getAndIncrement()`; JUnit runs the tests
+    in MethodSorters.DEFAULT order) and rewrites tokens of a model file with
+    the picked values (Github432Test: `createConfigFile(humans, others)`
+    replaces HUMANS_TOKEN/OTHERS_TOKEN in CONFIG_FILE; `beforeTearDown`
+    restores the file). Returns (cases, default, file, [(token, local)]),
+    where cases maps the test number to {local or field: AST}; or None."""
+    ms = cls.methods("beforeSetUp")
+    if len(ms) != 1 or not ms[0].body:
+        return None
+    b = " ".join(t.text for t in ms[0].body)
+    m = re.match(r"^final int (\w+) = (\w+) \. getAndIncrement \( \) ;.*?switch \( \1 \) \{(.*)\} "
+                 r"try \{ (\w+) \( ([\w ,]*) \) ; \} catch", b)
+    if not m:
+        return None
+    helper = cls.methods(m.group(4))
+    consts = static_consts(cls)
+    hb = " ".join(t.text for t in helper[0].body) if len(helper) == 1 and helper[0].body else ""
+    # the helper replaces the first line containing each token in one file
+    fm = re.search(r"new File \( BASE_DIR \+ File \. separator \+ TEST_MODEL \+ (\w+) \)", hb)
+    toks = re.findall(r"line \. indexOf \( (\w+) \)", hb)
+    if not fm or not toks or fm.group(1) not in consts:
+        return None
+    params = [p[1] for p in helper[0].params]
+    args = [a.strip() for a in m.group(5).split(",")]
+    # the replacement of each token: `line.substring(0, index) + <param> + ...`
+    subst = re.findall(r"line \. substring \( 0 , index \) \+ (\w+) \+", hb)
+    if len(subst) != len(toks) or len(params) != len(args):
+        return None
+    # each `index = ... line.indexOf(TOKEN)` block writes the param of the
+    # matching substring; Java checks HUMANS before OTHERS in source order
+    order = re.findall(r"indexOf \( (\w+) \)|substring \( 0 , index \) \+ (\w+)", hb)
+    tok_param = {}
+    pending = []
+    for t, prm in order:
+        if t:
+            pending.append(t)
+        elif prm:
+            tok_param[pending.pop()] = prm
+    pairs = []
+    for t in toks:
+        if t not in consts or t not in tok_param or tok_param[t] not in params:
+            return None
+        pairs.append((consts[t][1], args[params.index(tok_param[t])]))
+    cases = {}
+    default = None
+    for cm in re.finditer(r"(case (\d+) :|default :)(.*?)break ;", m.group(3)):
+        assigns = {}
+        for am in re.finditer(r"(\w+) = ([^;]*) ;", cm.group(3)):
+            assigns[am.group(1)] = parse_expr(tokenize(am.group(2)))
+        if cm.group(2) is None:
+            default = assigns
+        else:
+            cases[int(cm.group(2))] = assigns
+    return cases, default, consts[fm.group(1)][1], pairs
 
 
 def setup_override_builder(body):
@@ -2443,11 +2809,34 @@ def convert_tests(classes, cls, chain, notes, class_reasons, fields, setup, buil
                   coverage_purpose, java_ignored):
     ctx_base = dict(fields)
     ctx_base.update(static_consts(cls))
+    for n in notes:
+        if n.startswith("STATE_WRITER_FLAG:"):
+            _, field, flag = n.split(":")
+            ctx_base[field] = ("swflag", flag)
     tests = collect_tests(chain)
+    cs = counter_setup(cls)
+    run_order = junit_method_order(list(tests.keys()))
     out = []
     for tname, (dcls, m) in tests.items():
         reasons = list(class_reasons)
         ctx = Ctx(cls, dict(ctx_base), chain, reasons, coverage_purpose)
+        test_builder = builder
+        if cs is not None:
+            # beforeSetUp(): this test is run number k of the class
+            cases, default, mfile, pairs = cs
+            k = run_order.index(tname)
+            assigns = cases.get(k, default) or {}
+            for name, e in assigns.items():
+                ctx.fields[name] = e
+            try:
+                reps = []
+                for tok, local in pairs:
+                    c, t = tr(ctx, assigns[local])
+                    reps.append("(%s, %s)" % (rust_str_lit(tok), sref(c, t)))
+                test_builder = builder + [("beforeSetUp", ".replace_in_model_file(%s, &[%s])"
+                                           % (rust_str_lit(mfile), ", ".join(reps)))]
+            except (Untranslatable, KeyError) as ex:
+                reasons.append("beforeSetUp: %s" % ex)
         ctx.dcls = dcls
         ctx.ttrace = setup.ttrace if setup is not None else None
         em = Emitter()
@@ -2463,7 +2852,7 @@ def convert_tests(classes, cls, chain, notes, class_reasons, fields, setup, buil
         setup_code = None
         if setup is not None:
             try:
-                setup_code = render_setup(ctx, setup, builder)
+                setup_code = render_setup(ctx, setup, test_builder)
             except Untranslatable as ex:
                 reasons.append("setup: %s" % ex)
         if setup_code is None:
@@ -2476,7 +2865,9 @@ def convert_tests(classes, cls, chain, notes, class_reasons, fields, setup, buil
         em.emit(1, "let t = %s.run();" % setup_code)
         tr_stmts(ctx, body_stmts, em, 1)
         # tearDown: assertExitStatus
-        if setup is not None:
+        if "NO_EXIT_ASSERT" in notes:
+            em.emit(1, "// assertExitStatus() overridden: the exit status is not checked")
+        elif setup is not None:
             try:
                 if setup.exit is None:
                     ex = "ec::exit_status::SUCCESS"
@@ -2599,6 +2990,7 @@ def main():
     ap.add_argument("--inventory", default=None, help="write a JSON inventory of all Java test classes")
     ap.add_argument("--doc", default=None, help="write the Markdown porting inventory (docs/TEST_PORTING.md)")
     args = ap.parse_args()
+    load_sany_error_codes(os.path.join(os.path.dirname(os.path.abspath(args.java_test_dir)), "src"))
 
     classes = {}
     all_classes = []

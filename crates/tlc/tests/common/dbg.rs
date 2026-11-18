@@ -108,37 +108,100 @@ impl Session {
     }
 
     pub fn stack_trace(&self) -> Vec<Frame> {
-        self.d.stack_trace(None, None).0
+        let fs = self.d.stack_trace(None, None).0;
+        if std::env::var_os("DBG_DUMP").is_some() {
+            self.dump(&fs);
+        }
+        fs
+    }
+
+    /// Print the frames like the instrumented Java `TestTLCDebugger` (to
+    /// compare the stacks of both).
+    fn dump(&self, fs: &[Frame]) {
+        let mut sb = format!("== {}\n", fs.len());
+        for f in fs {
+            let class = match f.kind {
+                FrameKind::Plain => "TLCStackFrame",
+                FrameKind::State => "TLCStateStackFrame",
+                FrameKind::Action => "TLCActionStackFrame",
+                FrameKind::InitStates => "TLCInitStatesStackFrame",
+                FrameKind::NextStates => "TLCNextStatesStackFrame",
+                FrameKind::Synthetic => "TLCSyntheticStateStackFrame",
+            };
+            sb.push_str(&format!(
+                "  {} {}:{}-{}:{} {} [{}]",
+                class,
+                f.line(),
+                f.column(),
+                f.end_line(),
+                f.end_column(),
+                f.node.module,
+                f.name()
+            ));
+            for sc in self.d.frame_scopes_by_id(f.id as i64) {
+                if sc.name == "Context" {
+                    sb.push_str(" ctx{");
+                    for v in self.d.frame_vars(f.id as i64, sc.variables_reference) {
+                        sb.push_str(&format!("{}={}; ", v.name, v.value.unwrap_or_default()));
+                    }
+                    sb.push('}');
+                }
+            }
+            if f.kind.is_state() {
+                if let Some(t) = &f.state {
+                    let spec = self.d.spec_arc().unwrap();
+                    sb.push_str(&format!(
+                        " lvl={} un={}",
+                        t.level,
+                        t.unassigned(&spec).len()
+                    ));
+                }
+            }
+            sb.push('\n');
+        }
+        eprint!("{}", sb);
     }
 
     pub fn step_in(&mut self, n: usize) -> Vec<Frame> {
-        for _ in 0..n {
+        for i in 0..n {
             self.d.step_in();
             self.wait();
+            if std::env::var_os("DBG_DUMP_EACH").is_some() && i + 1 < n {
+                self.stack_trace();
+            }
         }
         self.stack_trace()
     }
 
     pub fn next(&mut self, n: usize) -> Vec<Frame> {
-        for _ in 0..n {
+        for i in 0..n {
             self.d.next();
             self.wait();
+            if std::env::var_os("DBG_DUMP_EACH").is_some() && i + 1 < n {
+                self.stack_trace();
+            }
         }
         self.stack_trace()
     }
 
     pub fn step_out(&mut self, n: usize) -> Vec<Frame> {
-        for _ in 0..n {
+        for i in 0..n {
             self.d.step_out();
             self.wait();
+            if std::env::var_os("DBG_DUMP_EACH").is_some() && i + 1 < n {
+                self.stack_trace();
+            }
         }
         self.stack_trace()
     }
 
     pub fn continue_(&mut self, n: usize) -> Vec<Frame> {
-        for _ in 0..n {
+        for i in 0..n {
             self.d.continue_();
             self.wait();
+            if std::env::var_os("DBG_DUMP_EACH").is_some() && i + 1 < n {
+                self.stack_trace();
+            }
         }
         self.stack_trace()
     }
@@ -160,9 +223,14 @@ impl Session {
     }
 
     /// `replaceAllBreakpointsWith(module, line[, condition])`.
-    pub fn replace_all_breakpoints_with(&self, module: &str, line: i64, cond: Option<&str>) {
+    pub fn replace_all_breakpoints_with(
+        &self,
+        module: &str,
+        line: i64,
+        cond: Option<&str>,
+    ) -> Vec<tlc::debug::BreakpointResult> {
         self.unset_breakpoints();
-        self.set_breakpoints(module, vec![bp(line, Some(0), -1, cond)]);
+        self.set_breakpoints(module, vec![bp(line, Some(0), -1, cond)])
     }
 
     /// `unsetBreakpoints()`.
@@ -281,9 +349,8 @@ fn assert_frame0(s: &Session, f: &Frame, bl: i64, el: i64, spec: &str, ctx: Opti
     match ctx {
         Some([]) => assert!(scope.is_none(), "unexpected Context scope at {}", f.name()),
         _ => {
-            if ctx.is_some() {
-                assert!(scope.is_some(), "no Context scope at {}", f.name());
-            }
+            // Java: a null context asserts that the frame has a context.
+            assert!(scope.is_some(), "no Context scope at {}", f.name());
             if let (Some(exp), Some(sc)) = (ctx, scope) {
                 let vals = s.d.ctx_values(f.id as i64).unwrap();
                 assert_eq!(
@@ -516,9 +583,10 @@ pub fn assert_tlc_synthetic_frame(
     el: i64,
     ec: i64,
     spec: &str,
+    ctx: Option<&[Value]>,
     level: i64,
 ) {
-    assert_frame0(s, f, bl, el, spec, None);
+    assert_frame0(s, f, bl, el, spec, ctx);
     assert_cols(f, bc, ec);
     assert_eq!(FrameKind::Synthetic, f.kind);
     let t = f.state.as_ref().unwrap();
