@@ -1143,6 +1143,56 @@ fn violation_trace_with_several_workers() {
     }
 }
 
+/// The state blocks (`/\\ ...` lines) of a trace recorded from Java TLC in
+/// `tests/expected/lazy/<case>.out`.
+fn java_trace_states(case: &str) -> Vec<String> {
+    let out = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/expected/lazy")
+            .join(format!("{}.out", case)),
+    )
+    .unwrap();
+    let mut states: Vec<Vec<&str>> = vec![];
+    let mut inside = false;
+    for l in out.lines() {
+        if l.starts_with("State ") {
+            states.push(vec![]);
+            inside = true;
+        } else if inside && l.starts_with("/\\ ") {
+            states.last_mut().unwrap().push(l);
+        } else {
+            inside = false;
+        }
+    }
+    states.into_iter().map(|s| s.join("\n")).collect()
+}
+
+/// Lazily represented sets (`SUBSET S`, `[S -> T]`, `S \X T`, ...) travel in
+/// their structural form, as Java serialization sends SubsetValue & co.: the
+/// violating state, which the worker computed from a state that went
+/// through the server's queue, prints `subBig = SUBSET (1..8)` like Java's
+/// sequential trace (`tests/expected/lazy/trace.out`).
+#[test]
+fn lazy_sets_in_transferred_states() {
+    let r = distributed(
+        "LazyState",
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/expected/lazy/LazyState"),
+        &["-deadlock"],
+        &Cluster::new(1, 1, 0).unlimiting(),
+    );
+    let t = &r.tc;
+    assert!(
+        t.recorded(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT),
+        "{}",
+        r.summary()
+    );
+    let expected = java_trace_states("trace");
+    let trace = t.recorder.get_records(ec::TLC_STATE_PRINT2);
+    let got: Vec<String> = trace.iter().map(|r| r[2].trim_end().to_string()).collect();
+    assert_eq!(got, expected, "{}", r.summary());
+    assert!(!t.recorded(ec::GENERAL), "{}", r.summary());
+}
+
 const DEADLOCK: &str = r#"---- MODULE Deadlock ----
 EXTENDS Naturals
 VARIABLE x

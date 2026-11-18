@@ -407,12 +407,19 @@ impl ValueOutputStream {
                     self.keep.push(v.clone());
                     return self.write_set(elems, false);
                 }
-                // SetPredValue, SubsetValue, ...: convertAndCache().write(vos)
-                // (KSubsetValue and the infinite sets cannot be pickled).
+                // Distributed TLC sends states with Java serialization, which
+                // keeps SubsetValue, SetOfFcnsValue, ... (and KSubsetValue)
+                // as they are (only SetPredValue and FcnLambdaValue convert
+                // themselves in writeObject).
+                if self.wire && self.write_wire_lazy(v, l)? {
+                    return Ok(());
+                }
+                // SetPredValue, SubsetValue, KSubsetValue (a SubsetValue),
+                // ...: convertAndCache().write(vos) (the infinite sets cannot
+                // be pickled).
                 let picklable = !matches!(
                     &**l,
-                    LazySet::KSubset(..)
-                        | LazySet::Nat
+                    LazySet::Nat
                         | LazySet::Int
                         | LazySet::Real
                         | LazySet::StringSet
@@ -426,7 +433,7 @@ impl ValueOutputStream {
                 if let Some(&i) = self.handles.get(&key) {
                     return self.dummy(i);
                 }
-                let set = v.to_set_vec().map_err(|e| io::Error::other(e.msg))?;
+                let set = v.convert_and_cache().map_err(|e| io::Error::other(e.msg))?;
                 let set = Value::Set(set);
                 let index = self.size;
                 self.keep.push(v.clone());
@@ -476,6 +483,60 @@ impl ValueOutputStream {
         self.write_byte(DUMMYVALUE);
         self.write_nat(index);
         Ok(())
+    }
+
+    /// Wire format only: a lazy set in its structural form (the tags of the
+    /// Java classes, which `.vos` itself never writes), followed by whether
+    /// it has been converted (Java serialization sends the `pset`/`fcnSet`/...
+    /// cache with it). False if `l` is sent enumerated.
+    fn write_wire_lazy(&mut self, v: &Value, l: &LazySet) -> io::Result<bool> {
+        match l {
+            LazySet::SetOfFcns(d, r) => {
+                self.write_byte(SETOFFCNSVALUE);
+                self.write_value(d)?;
+                self.write_value(r)?;
+            }
+            LazySet::SetOfRcds(names, sets) => {
+                self.write_byte(SETOFRCDSVALUE);
+                self.write_int(names.len() as i32);
+                for (n, v) in names.iter().zip(sets.iter()) {
+                    self.write_unique_string(*n);
+                    self.write_value(v)?;
+                }
+            }
+            LazySet::SetOfTuples(sets) => {
+                self.write_byte(SETOFTUPLESVALUE);
+                self.write_int(sets.len() as i32);
+                for v in sets {
+                    self.write_value(v)?;
+                }
+            }
+            LazySet::Subset(v) => {
+                self.write_byte(SUBSETVALUE);
+                self.write_value(v)?;
+            }
+            LazySet::Union(v) => {
+                self.write_byte(UNIONVALUE);
+                self.write_value(v)?;
+            }
+            LazySet::Cup(a, b) | LazySet::Cap(a, b) | LazySet::Diff(a, b) => {
+                self.write_byte(match l {
+                    LazySet::Cup(..) => SETCUPVALUE,
+                    LazySet::Cap(..) => SETCAPVALUE,
+                    _ => SETDIFFVALUE,
+                });
+                self.write_value(a)?;
+                self.write_value(b)?;
+            }
+            LazySet::KSubset(k, v) => {
+                self.write_byte(USERVALUE);
+                self.write_int(*k);
+                self.write_value(v)?;
+            }
+            _ => return Ok(false),
+        }
+        self.write_boolean(v.is_converted());
+        Ok(true)
     }
 
     /// The bytes of the stream (compressed if requested).
@@ -807,6 +868,50 @@ impl ValueInputStream {
                 let res = Value::tuple(elems);
                 self.assign(Handle::Val(res.clone()), index);
                 Ok(res)
+            }
+            SETOFFCNSVALUE | SUBSETVALUE | UNIONVALUE | SETCUPVALUE | SETCAPVALUE
+            | SETDIFFVALUE | SETOFTUPLESVALUE | SETOFRCDSVALUE | USERVALUE
+                if self.wire =>
+            {
+                let l = match kind {
+                    SETOFFCNSVALUE => {
+                        LazySet::SetOfFcns(self.read_value(ext)?, self.read_value(ext)?)
+                    }
+                    SUBSETVALUE => LazySet::Subset(self.read_value(ext)?),
+                    UNIONVALUE => LazySet::Union(self.read_value(ext)?),
+                    SETCUPVALUE => LazySet::Cup(self.read_value(ext)?, self.read_value(ext)?),
+                    SETCAPVALUE => LazySet::Cap(self.read_value(ext)?, self.read_value(ext)?),
+                    SETDIFFVALUE => LazySet::Diff(self.read_value(ext)?, self.read_value(ext)?),
+                    SETOFTUPLESVALUE => {
+                        let n = self.read_int()?.max(0) as usize;
+                        let mut sets = Vec::with_capacity(n);
+                        for _ in 0..n {
+                            sets.push(self.read_value(ext)?);
+                        }
+                        LazySet::SetOfTuples(sets)
+                    }
+                    SETOFRCDSVALUE => {
+                        let n = self.read_int()?.max(0) as usize;
+                        let mut names = Vec::with_capacity(n);
+                        let mut sets = Vec::with_capacity(n);
+                        for _ in 0..n {
+                            names.push(self.read_unique_string(true)?);
+                            sets.push(self.read_value(ext)?);
+                        }
+                        LazySet::SetOfRcds(names, sets)
+                    }
+                    _ => {
+                        let k = self.read_int()?;
+                        LazySet::KSubset(k, self.read_value(ext)?)
+                    }
+                };
+                let v = Value::Lazy(Arc::new(l));
+                if self.read_boolean()? {
+                    // It arrives with its cache, like a deserialized
+                    // SubsetValue with its `pset`.
+                    let _ = v.convert_and_cache();
+                }
+                Ok(v)
             }
             DUMMYVALUE => {
                 let idx = self.read_nat()?;

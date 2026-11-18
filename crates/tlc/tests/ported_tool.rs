@@ -674,7 +674,6 @@ fn bags_test() {
 
 /// Java: `tlc2.tool.BugzillaBug279Test#testSpec`
 #[test]
-#[ignore = "port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` (SubsetValue.toString)"]
 fn bugzilla_bug279_test() {
     let t = Setup::new("InitStateBug")
         .path("Bug279")

@@ -1,0 +1,80 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ uni = {}
+/\ sub = {}
+/\ fcnsBig = {}
+/\ subBig = {}
+/\ tup = {}
+/\ rcdsBig = {}
+/\ cap = {}
+/\ prd = {}
+/\ nest = {}
+/\ x = 0
+/\ tupBig = {}
+/\ cup = {}
+/\ dif = {}
+/\ itv = {}
+/\ fcn = {}
+/\ fcns = {}
+/\ rcds = {}
+State 2: <Next line 39, col 9 to line 41, col 18 of module LazyState>
+/\ uni = {0, 1, 2, 7}
+/\ sub = {{}, {1}}
+/\ fcnsBig = [1..11 -> {FALSE, TRUE}]
+/\ subBig = SUBSET (1..7)
+/\ tup = {<<1, 0>>, <<2, 0>>}
+/\ rcdsBig = [a: 1..50, b: 1..40]
+/\ cap = {1, 2, 3, 4, 5}
+/\ prd = {2, 4, 6}
+/\ nest = <<SUBSET (1..7), [f |-> [1..11 -> {FALSE, TRUE}]], {SUBSET (1..7)}>>
+/\ x = 1
+/\ tupBig = (1..50 \X 1..40)
+/\ cup = {7}
+/\ dif = {1, 2, 3, 4, 5}
+/\ itv = 0..3
+/\ fcn = <<SUBSET (1..7), SUBSET (1..8)>>
+/\ fcns = {<<FALSE>>, <<TRUE>>}
+/\ rcds = {[a |-> 1, b |-> "s"]}
+State 3: <Next line 39, col 9 to line 41, col 18 of module LazyState>
+/\ uni = {1, 2, 7}
+/\ sub = {{}, {1}, {2}, {1, 2}}
+/\ fcnsBig = [1..12 -> {FALSE, TRUE}]
+/\ subBig = SUBSET (1..8)
+/\ tup = {<<1, 1>>, <<2, 1>>}
+/\ rcdsBig = [a: 1..50, b: 1..41]
+/\ cap = {1, 2, 3, 4, 5}
+/\ prd = {1, 3, 5}
+/\ nest = <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>
+/\ x = 2
+/\ tupBig = (1..50 \X 1..41)
+/\ cup = {1, 7}
+/\ dif = {2, 3, 4, 5}
+/\ itv = 1..4
+/\ fcn = <<SUBSET (1..8), SUBSET (1..9)>>
+/\ fcns = {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}
+/\ rcds = {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}
+State 4: <Stutter line 44, col 12 to line 47, col 67 of module LazyState>
+/\ uni = {1, 2, 7}
+/\ sub = {{}, {1}, {2}, {1, 2}}
+/\ fcnsBig = [1..12 -> {FALSE, TRUE}]
+/\ subBig = SUBSET (1..8)
+/\ tup = {<<1, 1>>, <<2, 1>>}
+/\ rcdsBig = [a: 1..50, b: 1..41]
+/\ cap = {1, 2, 3, 4, 5}
+/\ prd = {1, 3, 5}
+/\ nest = <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>
+/\ x = 10
+/\ tupBig = (1..50 \X 1..41)
+/\ cup = {1, 7}
+/\ dif = {2, 3, 4, 5}
+/\ itv = 1..4
+/\ fcn = <<SUBSET (1..8), SUBSET (1..9)>>
+/\ fcns = {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}
+/\ rcds = {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}
+[action |-> {<<<<1, [x |-> 0, sub |-> {}, subBig |-> {}, fcns |-> {}, fcnsBig |-> {}, rcds |-> {}, rcdsBig |-> {}, tup |-> {}, tupBig |-> {}, uni |-> {}, cup |-> {}, cap |-> {}, dif |-> {}, prd |-> {}, itv |-> {}, nest |-> {}, fcn |-> {}]>>, [name |-> "Next", location |-> [beginLine |-> 39, beginColumn |-> 9, endLine |-> 41, endColumn |-> 18, module |-> "LazyState"]], <<2, [x |-> 1, sub |-> {{}, {1}}, subBig |-> SUBSET (1..7), fcns |-> {<<FALSE>>, <<TRUE>>}, fcnsBig |-> [1..11 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..40], tup |-> {<<1, 0>>, <<2, 0>>}, tupBig |-> (1..50 \X 1..40), uni |-> {0, 1, 2, 7}, cup |-> {7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {1, 2, 3, 4, 5}, prd |-> {2, 4, 6}, itv |-> 0..3, nest |-> <<SUBSET (1..7), [f |-> [1..11 -> {FALSE, TRUE}]], {SUBSET (1..7)}>>, fcn |-> <<SUBSET (1..7), SUBSET (1..8)>>]>>>>, <<<<2, [x |-> 1, sub |-> {{}, {1}}, subBig |-> SUBSET (1..7), fcns |-> {<<FALSE>>, <<TRUE>>}, fcnsBig |-> [1..11 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..40], tup |-> {<<1, 0>>, <<2, 0>>}, tupBig |-> (1..50 \X 1..40), uni |-> {0, 1, 2, 7}, cup |-> {7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {1, 2, 3, 4, 5}, prd |-> {2, 4, 6}, itv |-> 0..3, nest |-> <<SUBSET (1..7), [f |-> [1..11 -> {FALSE, TRUE}]], {SUBSET (1..7)}>>, fcn |-> <<SUBSET (1..7), SUBSET (1..8)>>]>>, [name |-> "Next", location |-> [beginLine |-> 39, beginColumn |-> 9, endLine |-> 41, endColumn |-> 18, module |-> "LazyState"]], <<3, [x |-> 2, sub |-> {{}, {1}, {2}, {1, 2}}, subBig |-> SUBSET (1..8), fcns |-> {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}, fcnsBig |-> [1..12 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..41], tup |-> {<<1, 1>>, <<2, 1>>}, tupBig |-> (1..50 \X 1..41), uni |-> {1, 2, 7}, cup |-> {1, 7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {2, 3, 4, 5}, prd |-> {1, 3, 5}, itv |-> 1..4, nest |-> <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>, fcn |-> <<SUBSET (1..8), SUBSET (1..9)>>]>>>>, <<<<3, [x |-> 2, sub |-> {{}, {1}, {2}, {1, 2}}, subBig |-> SUBSET (1..8), fcns |-> {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}, fcnsBig |-> [1..12 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..41], tup |-> {<<1, 1>>, <<2, 1>>}, tupBig |-> (1..50 \X 1..41), uni |-> {1, 2, 7}, cup |-> {1, 7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {2, 3, 4, 5}, prd |-> {1, 3, 5}, itv |-> 1..4, nest |-> <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>, fcn |-> <<SUBSET (1..8), SUBSET (1..9)>>]>>, [name |-> "Stutter", location |-> [beginLine |-> 44, beginColumn |-> 12, endLine |-> 47, endColumn |-> 67, module |-> "LazyState"]], <<4, [x |-> 10, sub |-> {{}, {1}, {2}, {1, 2}}, subBig |-> SUBSET (1..8), fcns |-> {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}, fcnsBig |-> [1..12 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..41], tup |-> {<<1, 1>>, <<2, 1>>}, tupBig |-> (1..50 \X 1..41), uni |-> {1, 2, 7}, cup |-> {1, 7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {2, 3, 4, 5}, prd |-> {1, 3, 5}, itv |-> 1..4, nest |-> <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>, fcn |-> <<SUBSET (1..8), SUBSET (1..9)>>]>>>>}, state |-> {<<1, [x |-> 0, sub |-> {}, subBig |-> {}, fcns |-> {}, fcnsBig |-> {}, rcds |-> {}, rcdsBig |-> {}, tup |-> {}, tupBig |-> {}, uni |-> {}, cup |-> {}, cap |-> {}, dif |-> {}, prd |-> {}, itv |-> {}, nest |-> {}, fcn |-> {}]>>, <<2, [x |-> 1, sub |-> {{}, {1}}, subBig |-> SUBSET (1..7), fcns |-> {<<FALSE>>, <<TRUE>>}, fcnsBig |-> [1..11 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..40], tup |-> {<<1, 0>>, <<2, 0>>}, tupBig |-> (1..50 \X 1..40), uni |-> {0, 1, 2, 7}, cup |-> {7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {1, 2, 3, 4, 5}, prd |-> {2, 4, 6}, itv |-> 0..3, nest |-> <<SUBSET (1..7), [f |-> [1..11 -> {FALSE, TRUE}]], {SUBSET (1..7)}>>, fcn |-> <<SUBSET (1..7), SUBSET (1..8)>>]>>, <<3, [x |-> 2, sub |-> {{}, {1}, {2}, {1, 2}}, subBig |-> SUBSET (1..8), fcns |-> {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}, fcnsBig |-> [1..12 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..41], tup |-> {<<1, 1>>, <<2, 1>>}, tupBig |-> (1..50 \X 1..41), uni |-> {1, 2, 7}, cup |-> {1, 7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {2, 3, 4, 5}, prd |-> {1, 3, 5}, itv |-> 1..4, nest |-> <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>, fcn |-> <<SUBSET (1..8), SUBSET (1..9)>>]>>, <<4, [x |-> 10, sub |-> {{}, {1}, {2}, {1, 2}}, subBig |-> SUBSET (1..8), fcns |-> {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}, fcnsBig |-> [1..12 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..41], tup |-> {<<1, 1>>, <<2, 1>>}, tupBig |-> (1..50 \X 1..41), uni |-> {1, 2, 7}, cup |-> {1, 7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {2, 3, 4, 5}, prd |-> {1, 3, 5}, itv |-> 1..4, nest |-> <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>, fcn |-> <<SUBSET (1..8), SUBSET (1..9)>>]>>}]
+<<[x |-> 0, sub |-> {}, subBig |-> {}, fcns |-> {}, fcnsBig |-> {}, rcds |-> {}, rcdsBig |-> {}, tup |-> {}, tupBig |-> {}, uni |-> {}, cup |-> {}, cap |-> {}, dif |-> {}, prd |-> {}, itv |-> {}, nest |-> {}, fcn |-> {}], [x |-> 1, sub |-> {{}, {1}}, subBig |-> SUBSET (1..7), fcns |-> {<<FALSE>>, <<TRUE>>}, fcnsBig |-> [1..11 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..40], tup |-> {<<1, 0>>, <<2, 0>>}, tupBig |-> (1..50 \X 1..40), uni |-> {0, 1, 2, 7}, cup |-> {7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {1, 2, 3, 4, 5}, prd |-> {2, 4, 6}, itv |-> 0..3, nest |-> <<SUBSET (1..7), [f |-> [1..11 -> {FALSE, TRUE}]], {SUBSET (1..7)}>>, fcn |-> <<SUBSET (1..7), SUBSET (1..8)>>], [x |-> 2, sub |-> {{}, {1}, {2}, {1, 2}}, subBig |-> SUBSET (1..8), fcns |-> {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}, fcnsBig |-> [1..12 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..41], tup |-> {<<1, 1>>, <<2, 1>>}, tupBig |-> (1..50 \X 1..41), uni |-> {1, 2, 7}, cup |-> {1, 7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {2, 3, 4, 5}, prd |-> {1, 3, 5}, itv |-> 1..4, nest |-> <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>, fcn |-> <<SUBSET (1..8), SUBSET (1..9)>>], [x |-> 10, sub |-> {{}, {1}, {2}, {1, 2}}, subBig |-> SUBSET (1..8), fcns |-> {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}, fcnsBig |-> [1..12 -> {FALSE, TRUE}], rcds |-> {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}, rcdsBig |-> [a: 1..50, b: 1..41], tup |-> {<<1, 1>>, <<2, 1>>}, tupBig |-> (1..50 \X 1..41), uni |-> {1, 2, 7}, cup |-> {1, 7}, cap |-> {1, 2, 3, 4, 5}, dif |-> {2, 3, 4, 5}, prd |-> {1, 3, 5}, itv |-> 1..4, nest |-> <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>, fcn |-> <<SUBSET (1..8), SUBSET (1..9)>>]>>
+5 states generated, 5 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 4.

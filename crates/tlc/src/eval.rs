@@ -974,14 +974,16 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
     })))
 }
 
-/// Convert lazily represented values into the explicit form stored in states
-/// (TLC normalizes values when states are fingerprinted / stored).
+/// The form of `v` stored in a state: TLC stores the value as evaluated and
+/// normalizes in place what `fingerPrint` normalizes (unnormalized
+/// enumerated sets, records); lazy sets stay lazy (see `normalize_deep`).
 pub fn state_value(v: Value) -> VResult<Value> {
     Ok(normalize_deep(&v)?.unwrap_or(v))
 }
 
-/// Deeply convert finite lazy sets and lazy functions into explicit values.
-/// Returns `None` if `v` is already fully explicit (avoids reallocation).
+/// Deeply normalize enumerated sets and records and convert lazy functions
+/// into explicit ones. Returns `None` if nothing changes (avoids
+/// reallocation).
 fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
     Ok(match v {
         Value::Bool(_)
@@ -994,17 +996,23 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
             let e = v.to_explicit_fcn()?;
             Some(normalize_deep(&e)?.unwrap_or(e))
         }
-        Value::Lazy(_) => {
-            if !v.is_finite_set()? {
-                return Ok(None);
+        // TLC keeps lazily represented sets (SubsetValue, SetOfFcnsValue,
+        // SetPredValue, ...) in states as they are: they are fingerprinted,
+        // written and compared through their (cached) enumeration and print
+        // as Java prints them. Only an unnormalized enumerated set
+        // (SetEnumValue with isNorm == false) is normalized, as its
+        // fingerPrint does in place.
+        Value::Lazy(l) => match &**l {
+            LazySet::Unnorm(_) => {
+                let elems = v.to_set_vec()?;
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems.iter() {
+                    out.push(normalize_deep(e)?.unwrap_or_else(|| e.clone()));
+                }
+                Some(Value::set_sorted(out))
             }
-            let elems = v.to_set_vec()?;
-            let mut out = Vec::with_capacity(elems.len());
-            for e in elems.iter() {
-                out.push(normalize_deep(e)?.unwrap_or_else(|| e.clone()));
-            }
-            Some(Value::set_sorted(out))
-        }
+            _ => None,
+        },
         Value::Set(elems) => map_changed(elems)?.map(Value::set_sorted),
         Value::Tuple(elems) => map_changed(elems)?.map(Value::tuple),
         // RecordValue.normalize (done in place when TLC fingerprints a

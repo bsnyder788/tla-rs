@@ -15,11 +15,11 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 94 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 92 |
 | Unit tests ported by hand | 45 | 430 | 439 | 17 |
 | Ported elsewhere (`crates/tla-front/tests`, `crates/pcal/tests`, `crates/formatter/tests`, ...) | 75 | 310 | see below | see below |
 | Not yet ported | 64 | 435 | 0 | - |
-| **All** | 890 | 1883 | 1147 | 111 |
+| **All** | 890 | 1883 | 1147 | 109 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -35,7 +35,6 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 3 | port: hand-ported in tests/dump_states.rs |
 | 3 | ignored in Java: FP64 only uses the low byte of each char |
 | 2 | ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC also writes the TE spec assertNoTE |
-| 2 | port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets whe |
 | 2 | ignored in Java: https://github.com/tlaplus/tlaplus/pull/588#issuecomment-821745313 |
 | 2 | port: hand-ported in tests/distributed.rs |
 | 2 | port: inspects Java's liveness behavior graph (ILiveCheck.getChecker(0).getDiskGraph(): DiskGraph nodes, Graph |
@@ -52,6 +51,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 1 | ignored in Java: https://github.com/tlaplus/tlaplus/issues/1487 |
 | 1 | port: overrides beforeSetUp() in Github1487InfiniteTest |
 | 1 | port: overrides beforeSetUp() in Github1487Test |
+| 1 | port: field access ('field', ('name', 'TEST_WRITER'), 'log') |
 
 ## ModelCheckerTestCase descendants (generated)
 
@@ -193,8 +193,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.AssignmentNext3Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.AssignmentNextTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.BagsTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.BugzillaBug279Test` | `ported_tool.rs` | 1 | ignored: port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` ... |
-| `tlc2.tool.BugzillaBug279Test_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` ... |
+| `tlc2.tool.BugzillaBug279Test` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.BugzillaBug279Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.CdotWithContextATest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.CdotWithContextBTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.CdotWithContextCTest` | `ported_tool.rs` | 1 | ported |

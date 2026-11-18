@@ -251,10 +251,7 @@ impl Fp64 {
                 return None;
             }
             // Images of the 64 basis vectors, combined per byte of `fp`.
-            let mut basis = [0u64; 64];
-            for (b, slot) in basis.iter_mut().enumerate() {
-                *slot = self.shift_steps(1u64 << b, n);
-            }
+            let basis = self.shift_basis(n);
             let mut t = Box::new([[0u64; 256]; 8]);
             for (p, row) in t.iter_mut().enumerate() {
                 for x in 1..256usize {
@@ -280,7 +277,65 @@ impl Fp64 {
             ^ t[7][(fp >> 56) as usize]
     }
 
-    pub fn shift_steps(&self, mut fp: u64, mut n: u64) -> u64 {
+    /// Images of the 64 basis vectors under `shift(_, n)`: stepping for small
+    /// `n`, square-and-multiply of the (GF(2)-linear) one-byte shift
+    /// otherwise (a huge cached value, e.g. an enumerated `SUBSET (1..20)`,
+    /// absorbs tens of megabytes).
+    fn shift_basis(&self, n: u64) -> [u64; 64] {
+        let mut basis = [0u64; 64];
+        if n <= 4096 {
+            for (b, slot) in basis.iter_mut().enumerate() {
+                *slot = self.shift_steps_small(1u64 << b, n);
+            }
+            return basis;
+        }
+        fn apply(m: &[u64; 64], x: u64) -> u64 {
+            let mut r = 0;
+            let mut x = x;
+            while x != 0 {
+                r ^= m[x.trailing_zeros() as usize];
+                x &= x - 1;
+            }
+            r
+        }
+        let mut p = [0u64; 64];
+        for (b, slot) in p.iter_mut().enumerate() {
+            *slot = self.extend_byte(1u64 << b, 0);
+            basis[b] = 1u64 << b;
+        }
+        let mut k = n;
+        while k > 0 {
+            if k & 1 == 1 {
+                for x in basis.iter_mut() {
+                    *x = apply(&p, *x);
+                }
+            }
+            k >>= 1;
+            if k > 0 {
+                let q = p;
+                for x in p.iter_mut() {
+                    *x = apply(&q, *x);
+                }
+            }
+        }
+        basis
+    }
+
+    pub fn shift_steps(&self, fp: u64, n: u64) -> u64 {
+        if n > 4096 {
+            let basis = self.shift_basis(n);
+            let mut r = 0;
+            let mut x = fp;
+            while x != 0 {
+                r ^= basis[x.trailing_zeros() as usize];
+                x &= x - 1;
+            }
+            return r;
+        }
+        self.shift_steps_small(fp, n)
+    }
+
+    fn shift_steps_small(&self, mut fp: u64, mut n: u64) -> u64 {
         while n >= 8 {
             fp = self.extend8(fp, 0);
             n -= 8;
@@ -406,6 +461,18 @@ mod tests {
             };
             for fp in [f.new_fp(), 0x0123_4567_89ab_cdef, u64::MAX] {
                 assert_eq!(run(fp), f.shift(fp, len as u64) ^ run(0), "len {}", len);
+            }
+        }
+    }
+
+    /// Square-and-multiply shifts (long values) agree with stepping.
+    #[test]
+    fn shift_large() {
+        let f = Fp64::new(5);
+        for n in [4097u64, 5000, 65_537, 1_000_003] {
+            for fp in [f.new_fp(), 0x0123_4567_89ab_cdef, u64::MAX] {
+                assert_eq!(f.shift_steps(fp, n), f.shift_steps_small(fp, n), "n {}", n);
+                assert_eq!(f.shift(fp, n), f.shift_steps_small(fp, n), "n {}", n);
             }
         }
     }

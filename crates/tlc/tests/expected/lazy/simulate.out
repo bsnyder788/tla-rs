@@ -1,0 +1,79 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Init line 33, col 9 to line 37, col 19 of module LazyState>
+/\ uni = {}
+/\ sub = {}
+/\ fcnsBig = {}
+/\ subBig = {}
+/\ tup = {}
+/\ rcdsBig = {}
+/\ cap = {}
+/\ prd = {}
+/\ nest = {}
+/\ x = 0
+/\ tupBig = {}
+/\ cup = {}
+/\ dif = {}
+/\ itv = {}
+/\ fcn = {}
+/\ fcns = {}
+/\ rcds = {}
+State 2: <Next line 39, col 9 to line 41, col 18 of module LazyState>
+/\ uni = {0, 1, 2, 7}
+/\ sub = {{}, {1}}
+/\ fcnsBig = [1..11 -> {FALSE, TRUE}]
+/\ subBig = SUBSET (1..7)
+/\ tup = {<<1, 0>>, <<2, 0>>}
+/\ rcdsBig = [a: 1..50, b: 1..40]
+/\ cap = {1, 2, 3, 4, 5}
+/\ prd = {2, 4, 6}
+/\ nest = <<SUBSET (1..7), [f |-> [1..11 -> {FALSE, TRUE}]], {SUBSET (1..7)}>>
+/\ x = 1
+/\ tupBig = (1..50 \X 1..40)
+/\ cup = {7}
+/\ dif = {1, 2, 3, 4, 5}
+/\ itv = 0..3
+/\ fcn = <<SUBSET (1..7), SUBSET (1..8)>>
+/\ fcns = {<<FALSE>>, <<TRUE>>}
+/\ rcds = {[a |-> 1, b |-> "s"]}
+State 3: <Next line 39, col 9 to line 41, col 18 of module LazyState>
+/\ uni = {1, 2, 7}
+/\ sub = {{}, {1}, {2}, {1, 2}}
+/\ fcnsBig = [1..12 -> {FALSE, TRUE}]
+/\ subBig = SUBSET (1..8)
+/\ tup = {<<1, 1>>, <<2, 1>>}
+/\ rcdsBig = [a: 1..50, b: 1..41]
+/\ cap = {1, 2, 3, 4, 5}
+/\ prd = {1, 3, 5}
+/\ nest = <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>
+/\ x = 2
+/\ tupBig = (1..50 \X 1..41)
+/\ cup = {1, 7}
+/\ dif = {2, 3, 4, 5}
+/\ itv = 1..4
+/\ fcn = <<SUBSET (1..8), SUBSET (1..9)>>
+/\ fcns = {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}
+/\ rcds = {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}
+State 4: <Stutter line 44, col 12 to line 47, col 67 of module LazyState>
+/\ uni = {1, 2, 7}
+/\ sub = {{}, {1}, {2}, {1, 2}}
+/\ fcnsBig = [1..12 -> {FALSE, TRUE}]
+/\ subBig = SUBSET (1..8)
+/\ tup = {<<1, 1>>, <<2, 1>>}
+/\ rcdsBig = [a: 1..50, b: 1..41]
+/\ cap = {1, 2, 3, 4, 5}
+/\ prd = {1, 3, 5}
+/\ nest = <<SUBSET (1..8), [f |-> [1..12 -> {FALSE, TRUE}]], {SUBSET (1..8)}>>
+/\ x = 10
+/\ tupBig = (1..50 \X 1..41)
+/\ cup = {1, 7}
+/\ dif = {2, 3, 4, 5}
+/\ itv = 1..4
+/\ fcn = <<SUBSET (1..8), SUBSET (1..9)>>
+/\ fcns = {<<FALSE, FALSE>>, <<FALSE, TRUE>>, <<TRUE, FALSE>>, <<TRUE, TRUE>>}
+/\ rcds = {[a |-> 1, b |-> "s"], [a |-> 2, b |-> "s"]}
+The number of states generated: 10
+Simulation using seed 1 and aril 0
+Progress: 10 states checked, 3 traces generated (trace length: mean=4, var(x)=0, sd=0)

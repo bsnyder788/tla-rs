@@ -834,7 +834,8 @@ pub fn equals(a: &Value, b: &Value) {
     let _ = equals_j(&java(a), false, &java(b), false);
 }
 
-/// A state stores `explicit`, the normalization of `v`: TLC fingerprints
+/// A state stores `explicit` for `v` (`v` itself for a lazy set, the
+/// normalized set for an unnormalized one): TLC fingerprints the state
 /// (`convertAndCache`, `normalize`) and keeps `v` itself.
 pub fn state_value(v: &Value, explicit: &Value) {
     let _ = (|| -> VResult<()> {

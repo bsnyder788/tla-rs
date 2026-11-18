@@ -1,0 +1,15 @@
+Computing initial states...
+Computed 2 initial states...
+Finished computing initial states: 4 distinct states generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ n = 0
+/\ s = {{}, {0}, {1}, {5}}
+/\ x = {0}
+State 2: <Next line 13, col 9 to line 16, col 22 of module LazyOrder>
+/\ n = 1
+/\ s = {{}, {0}, {1}, {5}}
+/\ x = {5}
+8 states generated, 8 distinct states found, 6 states left on queue.
+The depth of the complete state graph search is 2.

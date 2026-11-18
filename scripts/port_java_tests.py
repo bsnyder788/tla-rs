@@ -2378,12 +2378,7 @@ JAVA_BUILD_EXCLUDED = {
 
 # Tests that translate but fail because of a known Rust-vs-Java difference
 # that the port does not (yet) reproduce.
-KNOWN_DIFFERENCES = {
-    "BugzillaBug279Test": "Rust states store lazily represented sets enumerated, so the trace's state 2 "
-                          "prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` "
-                          "(SubsetValue.toString)",
-}
-KNOWN_DIFFERENCES["BugzillaBug279Test_TTraceTest"] = KNOWN_DIFFERENCES["BugzillaBug279Test"]
+KNOWN_DIFFERENCES = {}
 
 # Tests whose assertions inspect Java internals the port does not have.
 UNPORTABLE = {

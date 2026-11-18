@@ -1248,7 +1248,8 @@ pub fn permute(v: &Value, perm: &[(Value, Value)]) -> VResult<Value> {
             v.clone()
         }
         Value::Set(_) | Value::Lazy(_) => {
-            let elems = v.to_set_vec()?;
+            // SubsetValue & co.: convertAndCache().permute(perm).
+            let elems = v.convert_and_cache()?;
             let mut out = Vec::with_capacity(elems.len());
             for e in elems.iter() {
                 out.push(permute(e, perm)?);

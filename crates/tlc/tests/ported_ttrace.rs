@@ -340,7 +340,6 @@ fn alias_safety_test_t_trace_test() {
 
 /// Java: `tlc2.tool.BugzillaBug279Test_TTraceTest#testSpec`
 #[test]
-#[ignore = "port: Rust states store lazily represented sets enumerated, so the trace's state 2 prints the 2^20 subsets where Java prints `set = SUBSET (1..20)` (SubsetValue.toString)"]
 fn bugzilla_bug279_test_t_trace_test() {
     let t = Setup::ttrace(
         Setup::new("InitStateBug")

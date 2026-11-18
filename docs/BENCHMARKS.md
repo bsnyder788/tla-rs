@@ -107,6 +107,41 @@ The cost: `Env` became a 16-byte fat pointer and slots grew to 64 bytes, so
 the many single-binding nodes of quantifier-heavy specs (VoteProof, whose
 operator arguments are almost all plain values) got a little more expensive.
 
+### Lazy sets kept in states (2026-11-18)
+
+States keep lazily represented sets (`SUBSET S`, `[S -> T]`, `S \X T`, ...)
+as TLC does instead of enumerating them when a variable is assigned (see
+"Parity rules" in PORTING.md). Interleaved runs against the previous build
+(medians of 8 alternating runs, `-workers 1` and `-workers 4`, identical
+final summary lines; a loaded machine, so ±5% is noise):
+
+| Spec | 1 worker before | after | 4 workers before | after |
+|------|---------:|------:|---------:|------:|
+| Counter2D    | 0.24 s | 0.25 s | 0.18 s | 0.15 s |
+| Hanoi        | 0.19 s | 0.19 s | 0.08 s | 0.07 s |
+| Philosophers | 0.77 s | 0.77 s | 0.27 s | 0.27 s |
+| TwoPhase     | 3.90 s | 3.87 s | 1.33 s | 1.32 s |
+| LazySubset (new) | 2.45 s | 1.61 s | 1.28 s | 0.71 s |
+
+`benchmarks/specs/LazySubset.tla` (N = 10, M = 100: 10,201 states, half of
+the steps create a fresh `SUBSET (1..10)`/`SUBSET (1..11)`, the other half
+keep it, and the 200-state error trace prints it in every state): −34% with
+one worker, −45% with four (the four-worker summary depends on which worker
+finds the violation first); the output shrinks from 3.2 MB (every subset
+of every state) to 23 KB (`SUBSET (1..10)`), as Java prints it. On
+`test-model/Bug279` (`SUBSET (1..20)` in a state, `BugzillaBug279Test`):
+3.5 s / 1.4 GB → 0.12 s / 0.36 GB (Java: 1.3 s).
+
+What changed for speed: a lazy set's fingerprint contribution is cached
+per allocation in the fingerprint cache (held by a weak reference, so the
+cache does not keep sets and their enumerations alive), so an UNCHANGED lazy
+set is not re-enumerated; FP64's `shift(fp, n)` for long values uses
+square-and-multiply of the byte shift instead of stepping `n` bytes (caching
+the fingerprint of a 2^20-element set used to take seconds); the
+enumeration cache of lazy sets is sharded (32 mutexes) and sweeps freed
+entries in proportion to the elements cached (it used to rescan on every
+insertion past 64 entries).
+
 ### Where the time goes now
 
 * Environment nodes are now 96 bytes (64-byte slots, 16-byte fat `Env`

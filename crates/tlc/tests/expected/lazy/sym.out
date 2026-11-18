@@ -1,0 +1,31 @@
+Warning: Declaring symmetry during liveness checking is dangerous. It might cause TLC to miss violations of the stated liveness properties. Please check liveness without symmetry defined.
+(Use the -nowarning option to disable this warning.)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Progress(3) at <TIME>: 21 states generated, 4 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 4 total distinct states at (<TIME>)
+Error: Temporal property Live was violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+/\ s = {}
+/\ t = 0
+/\ u = {}
+/\ w = {}
+State 2: <Next line 6, col 12 to line 10, col 45 of module LazySym>
+/\ s = {(p2 :> 0 @@ p3 :> 0)}
+/\ t = 1
+/\ u = SUBSET {p1, p2, p3, 1, 2, 3, 4, 5}
+/\ w = {}
+State 3: <Next line 6, col 12 to line 10, col 45 of module LazySym>
+/\ s = { (p2 :> 0 @@ p3 :> 0),
+  (p2 :> 0 @@ p3 :> 1),
+  (p2 :> 1 @@ p3 :> 0),
+  (p2 :> 1 @@ p3 :> 1) }
+/\ t = 2
+/\ u = SUBSET {p1, p2, p3, 1, 2, 3, 4, 5, 6}
+/\ w = {<<p1, 1>>}
+State 4: Stuttering
+Finished checking temporal properties in 00s at <TIME>
+21 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
