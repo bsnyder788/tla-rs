@@ -2525,7 +2525,11 @@ impl Checker {
                     Some(p) => (p, Env::empty()),
                     None => (ir.clone(), env.clone()),
                 };
-                crate::coverage::with_cur(r, || self.holds_in(&p, &e, s0, s1))
+                let eval = || crate::coverage::with_cur(r, || self.holds_in(&p, &e, s0, s1));
+                match crate::coverage::root_subst(r) {
+                    Some(inst) => crate::eval::with_subst_frame(inst, eval),
+                    None => eval(),
+                }
             }
             None => self.holds_in(ir, env, s0, s1),
         }
@@ -3428,7 +3432,7 @@ impl Checker {
                 return Ok(Some(LOST));
             }
             mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
-            self.print_trace(cur_idx, None)?;
+            self.print_trace(cur_idx, &cur[..], None)?;
             self.do_post_condition(cur_idx, None, true);
             return Ok(Some(Outcome::Error(ec::TLC_DEADLOCK_REACHED)));
         }
@@ -3475,7 +3479,7 @@ impl Checker {
                         ec::GENERAL
                     };
                     report_failure(&e);
-                    self.print_trace(cur_idx, None)?;
+                    self.print_trace(cur_idx, &cur[..], None)?;
                     // doNextFailed returns normally: Worker.run still
                     // records this state's outdegree sample.
                     *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
@@ -3802,7 +3806,7 @@ impl Checker {
                             ec::TLC_INVARIANT_EVALUATION_FAILED,
                             &[name.clone(), error_text(&e)],
                         );
-                        self.print_trace(cur_idx, Some(&s))?;
+                        self.print_trace(cur_idx, &cur[..], Some(&s))?;
                         // doNextEvalFailed keeps the call stack: replay.
                         self.replay_code = Some(ec::TLC_INVARIANT_EVALUATION_FAILED);
                         return Ok(Some(Outcome::Error(ec::TLC_INVARIANT_EVALUATION_FAILED)));
@@ -3821,16 +3825,16 @@ impl Checker {
                     );
                     if cont {
                         // -continue: print the trace and go on (Worker.doNextCheckInvariants).
-                        let r = self.print_trace(cur_idx, Some(&s));
+                        let r = self.print_trace(cur_idx, &cur[..], Some(&s));
                         self.unlock_errors();
                         r?;
                         break;
                     }
                     if in_model {
-                        self.print_trace(succ_idx, None)?;
+                        self.print_trace(succ_idx, &s[..], None)?;
                         self.do_post_condition(succ_idx, None, true);
                     } else {
-                        self.print_trace(cur_idx, Some(&s))?;
+                        self.print_trace(cur_idx, &cur[..], Some(&s))?;
                         self.do_post_condition(cur_idx, Some(&s), true);
                     }
                     // InvariantViolatedException: markInvariantViolatedFrame.
@@ -3852,7 +3856,7 @@ impl Checker {
                         ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
                         &[name.clone(), error_text(&e)],
                     );
-                    self.print_trace(cur_idx, Some(&s))?;
+                    self.print_trace(cur_idx, &cur[..], Some(&s))?;
                     self.replay_code = Some(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED);
                     return Ok(Some(Outcome::Error(
                         ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
@@ -3871,16 +3875,16 @@ impl Checker {
                     std::slice::from_ref(name),
                 );
                 if cont {
-                    let r = self.print_trace(cur_idx, Some(&s));
+                    let r = self.print_trace(cur_idx, &cur[..], Some(&s));
                     self.unlock_errors();
                     r?;
                     break;
                 }
                 if unseen && in_model {
-                    self.print_trace(succ_idx, None)?;
+                    self.print_trace(succ_idx, &s[..], None)?;
                     self.do_post_condition(succ_idx, None, true);
                 } else {
-                    self.print_trace(cur_idx, Some(&s))?;
+                    self.print_trace(cur_idx, &cur[..], Some(&s))?;
                     self.do_post_condition(cur_idx, Some(&s), true);
                 }
                 crate::debug::violated();
@@ -3935,7 +3939,7 @@ impl Checker {
         }
         let code = e.code.unwrap_or(ec::GENERAL);
         report_failure(&e);
-        self.print_trace(cur_idx, succ.as_deref())?;
+        self.print_trace(cur_idx, &cur[..], succ.as_deref())?;
         if fp_succ {
             report_failure(&e);
         }
@@ -3991,10 +3995,12 @@ impl Checker {
         let mut failed: Option<EvalError> = None;
         let mut fp_state: Option<(Vec<Value>, EvalError)> = None;
         let actions = self.m.actions.clone();
-        'actions: for a in &actions {
+        'actions: for ai in 0..actions.len() {
             // ModelChecker.doNext: the successors of an action are computed
             // first; constraints and fingerprints are evaluated afterwards
-            // (with only their own frames on the call stack).
+            // (with only their own frames on the call stack). With coverage,
+            // the replay counts like the search (the CallStackTool shares
+            // the cost model).
             let mut succs: Vec<Vec<Value>> = vec![];
             let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
                 if let Some(s) = complete(st) {
@@ -4002,7 +4008,7 @@ impl Checker {
                 }
                 Ok(true)
             };
-            if let Err(re) = next_states(&spec, &a.ir, &a.env, cur, &mut sink) {
+            if let Err(re) = recon_next_states(&spec, &actions, ai, cur, &mut sink) {
                 failed = Some(re);
                 break;
             }
@@ -4039,8 +4045,9 @@ impl Checker {
                 // evaluation failure ends the replay with that exception; a
                 // violation ends it silently (the error state is already set).
                 if unseen {
-                    for (_, inv, ienv) in &self.m.invariants {
-                        match self.holds_in(inv, ienv, &s, None) {
+                    for (ii, (_, inv, ienv)) in self.m.invariants.iter().enumerate() {
+                        let root = cov_root(|m| m.invariants.get(ii).copied());
+                        match self.holds_cov(root, inv, ienv, &s, None) {
                             Ok(true) => {}
                             Ok(false) => break 'actions,
                             Err(re) => {
@@ -4050,8 +4057,9 @@ impl Checker {
                         }
                     }
                 }
-                for (_, act, aenv) in &self.m.implied_actions {
-                    match self.holds_in(act, aenv, cur, Some(&s)) {
+                for (ii, (_, act, aenv)) in self.m.implied_actions.iter().enumerate() {
+                    let root = cov_root(|m| m.implied_actions.get(ii).copied());
+                    match self.holds_cov(root, act, aenv, cur, Some(&s)) {
                         Ok(true) => {}
                         Ok(false) => break 'actions,
                         Err(re) => {
@@ -4253,8 +4261,15 @@ impl Checker {
 
     /// `TLCTrace.printTrace(s1, s2)`: the path to trace record `idx` (s1),
     /// optionally followed by the successor `extra` (s2).
-    fn print_trace(&self, idx: u64, extra: Option<&[Value]>) -> VResult<()> {
-        print_trace_path(&self.m, &self.path_fps(idx), extra)
+    /// `s1` is the state of `idx`; if it is an initial state, TLC does not
+    /// recreate the trace (`TLCTrace.printTrace(s1, s2, prefix)`).
+    fn print_trace(&self, idx: u64, s1: &[Value], extra: Option<&[Value]>) -> VResult<()> {
+        let fps = self.path_fps(idx);
+        if fps.len() == 1 {
+            mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
+            return print_trace_states(&self.m, vec![(s1.to_vec(), init_label())], extra);
+        }
+        print_trace_path(&self.m, &fps, extra)
     }
 }
 
@@ -4288,6 +4303,15 @@ impl Checker {
     /// the violation (`!tlc.done` before `setErrState`).
     fn do_post_condition(&self, idx: u64, extra: Option<&[Value]>, console: bool) {
         if !has_post_conditions() {
+            if crate::coverage::on() {
+                // Worker.doPostCondition recreates the counterexample (the
+                // trace and `tool.getState`) even without postconditions.
+                if let Ok(states) = self.reconstruct(idx) {
+                    if let (Some(s), Some(last)) = (extra, states.last()) {
+                        let _ = self.step_label(&last.0, s);
+                    }
+                }
+            }
             return;
         }
         let spec = self.m.spec.clone();
@@ -4356,9 +4380,18 @@ pub(crate) fn print_trace_path_partial(
 /// `TLCTrace.printTrace(s1, s2)`: the path `fps` to s1 (initial state
 /// first), optionally followed by the successor `extra` (s2).
 pub(crate) fn print_trace_path(m: &Model, fps: &[u64], extra: Option<&[Value]>) -> VResult<()> {
-    let spec = m.spec.clone();
     mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
     let states = reconstruct_path(&m.spec, &m.init, &m.actions, &m.fp, fps)?;
+    print_trace_states(m, states, extra)
+}
+
+/// [`print_trace_path`] of the reconstructed `states`.
+fn print_trace_states(
+    m: &Model,
+    states: Vec<(Vec<Value>, String)>,
+    extra: Option<&[Value]>,
+) -> VResult<()> {
+    let spec = m.spec.clone();
     let s1_initial = states.len() == 1;
     let mut all: Vec<(Arc<Vec<Value>>, String)> =
         states.into_iter().map(|(s, i)| (Arc::new(s), i)).collect();

@@ -69,6 +69,9 @@ pub struct Gen<'a, 's> {
     no_byname: bool,
     /// Number of states passed to the sink (TLC's `copy != s1`).
     emitted: u64,
+    /// The node whose call-stack frame [`Self::gen_nodebug`] pushed before
+    /// processing it with coverage (not pushed again by `gen_nocov`).
+    cs_top: *const Ir,
 }
 
 impl<'a, 's> Gen<'a, 's> {
@@ -85,6 +88,7 @@ impl<'a, 's> Gen<'a, 's> {
             enabled_mode: false,
             no_byname: false,
             emitted: 0,
+            cs_top: std::ptr::null(),
         }
     }
 
@@ -190,7 +194,7 @@ impl<'a, 's> Gen<'a, 's> {
             // A substituted instance variable (unprimed in Init).
             (IrKind::SubstRef(_, inner), _) => self.target(inner, env),
             // A primed substituted instance variable: the substituted expression.
-            (IrKind::SubstPrime(_, inner), _) => self.target(inner, env),
+            (IrKind::SubstPrime(_, inner, _), _) => self.target(inner, env),
             // Tool.getPrimedVar looks through zero-arity definitions.
             (IrKind::Call(id, args), _) if args.is_empty() => {
                 let b = self.spec.ops[*id].body.as_ref()?;
@@ -229,7 +233,7 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     fn resume(&mut self, cont: Option<&Cont>) -> VResult<()> {
-        if crate::coverage::on() && !crate::eval::callstack::enabled() {
+        if crate::coverage::on() {
             return self.resume_cov(cont);
         }
         self.resume0(cont)
@@ -383,7 +387,12 @@ impl<'a, 's> Gen<'a, 's> {
         // Java keeps the value as computed; a set TLC cannot normalize only
         // fails later, when the state is fingerprinted (outside evaluation).
         let v = match state_value(v.clone()) {
-            Ok(n) => n,
+            Ok(n) => {
+                if crate::coverage::on() {
+                    crate::covcost::state_value(&v, &n);
+                }
+                n
+            }
             Err(_) => v,
         };
         self.st[i] = Some(v);
@@ -422,17 +431,37 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     fn gen_nodebug(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
-        if crate::coverage::on()
-            && !crate::eval::callstack::enabled()
-            && crate::coverage::cur() != crate::coverage::NONE
-        {
+        if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+            if crate::eval::callstack::enabled() {
+                return self.gen_cov_callstack(ir, env, cont);
+            }
             return self.gen_cov(ir, env, cont);
         }
         self.gen_nocov(ir, env, cont)
     }
 
+    /// The CallStackTool replay counts too (it shares the cost model).
+    #[cold]
+    #[inline(never)]
+    fn gen_cov_callstack(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        crate::eval::callstack::push(ir);
+        let saved = std::mem::replace(&mut self.cs_top, Arc::as_ptr(ir));
+        let r = self.gen_cov(ir, env, cont);
+        self.cs_top = saved;
+        if r.is_ok() {
+            crate::eval::callstack::pop();
+        } else {
+            crate::eval::callstack::freeze();
+        }
+        r
+    }
+
     fn gen_nocov(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
         if crate::eval::callstack::enabled() {
+            if std::ptr::eq(self.cs_top, Arc::as_ptr(ir)) {
+                self.cs_top = std::ptr::null();
+                return self.gen_inner(ir, env, cont);
+            }
             crate::eval::callstack::push(ir);
             let r = self.gen_inner(ir, env, cont);
             if r.is_ok() {
@@ -616,7 +645,7 @@ impl<'a, 's> Gen<'a, 's> {
             Eq(lhs, rhs) | In(lhs, rhs)
                 if self.enabled_mode && !self.no_byname && matches!(lhs.kind, SubstPrime(..)) =>
             {
-                let SubstPrime(name, _) = &lhs.kind else {
+                let SubstPrime(name, _, _) = &lhs.kind else {
                     unreachable!()
                 };
                 let is_in = matches!(ir.kind, In(..));
@@ -709,6 +738,17 @@ impl<'a, 's> Gen<'a, 's> {
                         let v = self.eval_v(rhs, env)?;
                         return self.assign(i, v, cont);
                     }
+                    if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+                        // OPCODE_eq of an assigned variable: lval.equals(rval)
+                        // (the coverage counts show `x'` is not evaluated).
+                        let v = self.eval_v(rhs, env)?;
+                        let cur = self.st[i].clone().unwrap();
+                        return if cur.equals(&v)? {
+                            self.resume(cont)
+                        } else {
+                            Ok(())
+                        };
+                    }
                 }
                 if self.eval_b(ir, env)? {
                     self.resume(cont)
@@ -740,6 +780,16 @@ impl<'a, 's> Gen<'a, 's> {
                             }
                         }
                         return Ok(());
+                    }
+                    if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+                        // OPCODE_in of an assigned variable: rval.member(lval).
+                        let s = self.eval_v(rhs, env)?;
+                        let cur = self.st[i].clone().unwrap();
+                        return if s.member(&cur)? {
+                            self.resume(cont)
+                        } else {
+                            Ok(())
+                        };
                     }
                 }
                 if self.eval_b(ir, env)? {
@@ -1141,6 +1191,23 @@ impl<'a, 's> Gen<'a, 's> {
             Unchanged(e) if self.mode == Mode::Next && !self.enabled_mode => {
                 self.unchanged_cov(e, env, cont)
             }
+            Unchanged(e) if self.mode == Mode::Next => {
+                // Tool.enabledUnchanged evaluates each variable (in its cost
+                // model) until one is bound to a different value.
+                let mut items = vec![];
+                self.collect_unchanged_cov(e, env, cov::cur(), &mut items, 0);
+                for (var, _, _, cm) in &items {
+                    if let Some(i) = var {
+                        cov::inc(*cm);
+                        if let Some(v) = &self.st[*i] {
+                            if !v.equals(&self.s0[*i])? {
+                                break;
+                            }
+                        }
+                    }
+                }
+                self.gen_nocov(ir, env, cont)
+            }
             Builtin(b @ crate::builtins::Bi::UserEval(_), args) => {
                 self.user_eval(ir, *b, args, env, cont)
             }
@@ -1238,7 +1305,8 @@ impl<'a, 's> Gen<'a, 's> {
                         break;
                     }
                 }
-                cov::enumerated(&set, n, !self.stopped, true);
+                // OPCODE_be: a ContextEnumerator.
+                crate::covcost::context(std::slice::from_ref(&set), n);
                 Ok(())
             }
             In(lhs, rhs) if !self.enabled_mode => {
@@ -1258,7 +1326,8 @@ impl<'a, 's> Gen<'a, 's> {
                                 break;
                             }
                         }
-                        cov::enumerated(&s, n, !self.stopped, false);
+                        // OPCODE_in: rval.elements() (to the end unless stopped).
+                        crate::covcost::direct(&s, false, n + !self.stopped as u64);
                         return Ok(());
                     }
                 }
@@ -1389,8 +1458,9 @@ impl<'a, 's> Gen<'a, 's> {
             return Ok(());
         }
         let cm = cov::cur();
-        if self.mode == Mode::Next {
-            // TLC counts the expression iff the remainder generated a state.
+        if self.mode == Mode::Next && !self.enabled_mode {
+            // TLC counts the expression iff the remainder generated a state
+            // (Tool.getNextStates; Tool.enabled does not count).
             let before = self.emitted;
             let r = self.resume_cov0(cont, cm);
             if self.emitted > before {

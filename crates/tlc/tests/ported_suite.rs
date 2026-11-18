@@ -161,7 +161,6 @@ fn e_test5() {
 
 /// Java: `tlc2.tool.suite.ETest6#testSpec`
 #[test]
-#[ignore = "port: coverage: TLC also counts the evaluations of the CallStackTool replay after an error"]
 fn e_test6() {
     let t = Setup::new("etest6").path("suite").run();
     t.check(t.recorder.recorded_with_sub_string_value(ec::GENERAL, "In evaluation, the identifier x is either undefined or not an operator.\nline 16, col 23 to line 16, col 23 of module etest6"), "assertTrue(recorder.recordedWithSubStringValue(EC.GENERAL, \"In evaluation, the identifier x is either undefined or not an operator.\\nline 16, col 23 to line 16, col 23 of module etest6\"));");
@@ -404,7 +403,6 @@ fn test16() {
 /// Java: `tlc2.tool.suite.Test17#testSpec`
 /// (test method inherited from `tlc2.tool.suite.SuiteTestCase`)
 #[test]
-#[ignore = "port: coverage: counts of LET / CASE / function constructs differ from TLC"]
 fn test17() {
     let t = Setup::new("test17").path("suite").run();
     t.check(
@@ -853,7 +851,6 @@ fn test215() {
 
 /// Java: `tlc2.tool.suite.Test216#testSpec`
 #[test]
-#[ignore = "port: coverage: actions/properties of INSTANCEs with substitutions in invariants differ from TLC"]
 fn test216() {
     let t = Setup::new("test216").path("suite").run();
     t.check(
@@ -1732,7 +1729,6 @@ fn test51() {
 /// Java: `tlc2.tool.suite.Test52#testSpec`
 /// (test method inherited from `tlc2.tool.suite.SuiteTestCase`)
 #[test]
-#[ignore = "port: coverage: costs of lazy set values normalized in states (SetCupValue) not ported"]
 fn test52() {
     let t = Setup::new("test52").path("suite").run();
     t.check(
@@ -1839,7 +1835,6 @@ fn test55() {
 /// Java: `tlc2.tool.suite.Test56#testSpec`
 /// (test method inherited from `tlc2.tool.suite.SuiteTestCase`)
 #[test]
-#[ignore = "port: coverage: ENABLED of an INSTANCE'd operator in an implied action is not counted"]
 fn test56() {
     let t = Setup::new("test56").path("suite").run();
     t.check(
@@ -2038,7 +2033,6 @@ fn test62() {
 /// Java: `tlc2.tool.suite.Test63#testSpec`
 /// (test method inherited from `tlc2.tool.suite.SuiteTestCase`)
 #[test]
-#[ignore = "port: coverage: counts of INSTANCE'd operators with parameters differ from TLC"]
 fn test63() {
     let t = Setup::new("test63").path("suite").run();
     t.check(

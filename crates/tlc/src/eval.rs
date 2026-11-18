@@ -478,6 +478,8 @@ struct LambdaFcn {
     excepts: Vec<(Value, Value)>,
     /// `FcnLambdaValue.cm` (coverage).
     cm: u32,
+    /// `FcnLambdaValue.control` has KeepLazy (coverage).
+    keep_lazy: bool,
 }
 
 impl FcnFn for LambdaFcn {
@@ -508,7 +510,10 @@ impl FcnFn for LambdaFcn {
         self.check_arg(arg)?;
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
         if crate::coverage::on() {
-            return crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env));
+            // FcnLambdaValue.select evaluates the body with its control.
+            return with_keep_lazy_as(self.keep_lazy, || {
+                crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env))
+            });
         }
         eval(&ctx, &self.body, &env)
     }
@@ -864,6 +869,7 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         primed: ctx.primed,
         excepts: vec![],
         cm: cur_cm(),
+        keep_lazy: crate::coverage::on() && KEEP_LAZY.with(|k| k.get()),
     })))
 }
 
@@ -1030,12 +1036,85 @@ pub fn for_each_binding(
     if bounds.is_empty() {
         return f(env);
     }
+    if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+        return for_each_binding_cov(ctx, bounds, env, f);
+    }
+    for_each_binding0(ctx, bounds, env, f, None)
+}
+
+thread_local! {
+    /// The next [`for_each_binding`] enumerates its bound like CHOOSE (no
+    /// `ContextEnumerator`).
+    static DIRECT_ENUM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`for_each_binding`] with coverage: the bounds' enumerations count like
+/// TLC's `ContextEnumerator` (or CHOOSE's enumeration).
+fn for_each_binding_cov(
+    ctx: &Ctx,
+    bounds: &[BoundIr],
+    env: &Env,
+    f: &mut dyn FnMut(&Env) -> VResult<bool>,
+) -> VResult<bool> {
+    let direct = DIRECT_ENUM.with(|c| c.replace(false));
+    let nvars: usize = bounds
+        .iter()
+        .map(|b| if let BoundIr::Names(n, _) = b { *n } else { 1 })
+        .sum();
+    let mut sets: Vec<Value> = vec![];
+    let mut consumed = 0u64;
+    let mut stopped = false;
+    let r = {
+        let mut g = |e: &Env| -> VResult<bool> {
+            consumed += 1;
+            let r = f(e);
+            if !matches!(r, Ok(true)) {
+                stopped = true;
+            }
+            r
+        };
+        for_each_binding0(ctx, bounds, env, &mut g, Some(&mut sets))
+    };
+    if sets.len() == nvars {
+        if direct && nvars == 1 {
+            crate::covcost::direct(&sets[0], true, consumed + !stopped as u64);
+        } else {
+            crate::covcost::context(&sets, consumed);
+        }
+    }
+    r
+}
+
+/// Evaluate a CHOOSE's bound with [`for_each_binding`].
+pub(crate) fn for_each_binding_direct(
+    ctx: &Ctx,
+    bounds: &[BoundIr],
+    env: &Env,
+    f: &mut dyn FnMut(&Env) -> VResult<bool>,
+) -> VResult<bool> {
+    if crate::coverage::on() {
+        DIRECT_ENUM.with(|c| c.set(true));
+    }
+    let r = for_each_binding(ctx, bounds, env, f);
+    DIRECT_ENUM.with(|c| c.set(false));
+    r
+}
+
+/// `sets`: the bound set of each variable (coverage).
+#[inline(always)]
+fn for_each_binding0(
+    ctx: &Ctx,
+    bounds: &[BoundIr],
+    env: &Env,
+    f: &mut dyn FnMut(&Env) -> VResult<bool>,
+    sets: Option<&mut Vec<Value>>,
+) -> VResult<bool> {
     let nvars: usize = bounds
         .iter()
         .map(|b| if let BoundIr::Names(n, _) = b { *n } else { 1 })
         .sum();
     if nvars > 1 {
-        return for_each_binding_multi(ctx, bounds, env, f);
+        return for_each_binding_multi(ctx, bounds, env, f, sets);
     }
     let b = &bounds[0];
     let set = eval(ctx, b.set(), env)?;
@@ -1043,38 +1122,9 @@ pub fn for_each_binding(
         return Err(gen_err(msg));
     }
     let elems = force_set(&set, "The bound of a quantifier")?;
-    if crate::coverage::on() && bounds.len() == 1 {
-        // ContextEnumerator: each nextElement of the bound's enumeration.
+    if let Some(sets) = sets {
         crate::coverage::elements_created(&set, &elems);
-        let mut n = 0u64;
-        let mut done = true;
-        let r = match b {
-            BoundIr::Names(1, _) => {
-                let mut res = Ok(true);
-                for e in elems.iter() {
-                    n += 1;
-                    match f(&env.push(e.clone())) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            done = false;
-                            res = Ok(false);
-                            break;
-                        }
-                        Err(x) => {
-                            done = false;
-                            res = Err(x);
-                            break;
-                        }
-                    }
-                }
-                Some(res)
-            }
-            _ => None,
-        };
-        if let Some(r) = r {
-            crate::coverage::enumerated(&set, n, done, true);
-            return r;
-        }
+        sets.push(set.clone());
     }
     match b {
         BoundIr::Names(n, _) => bind_names(ctx, *n, &elems, &bounds[1..], env, f),
@@ -1114,9 +1164,11 @@ fn for_each_binding_multi(
     bounds: &[BoundIr],
     env: &Env,
     f: &mut dyn FnMut(&Env) -> VResult<bool>,
+    mut sets: Option<&mut Vec<Value>>,
 ) -> VResult<bool> {
     // (domain, tuple arity or 0 for a plain name)
     let mut doms: Vec<(Arc<Vec<Value>>, usize)> = vec![];
+    let mut bsets: Vec<Value> = vec![];
     for b in bounds {
         let set = eval(ctx, b.set(), env)?;
         if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
@@ -1127,10 +1179,21 @@ fn for_each_binding_multi(
             BoundIr::Names(n, _) => {
                 for _ in 0..*n {
                     doms.push((elems.clone(), 0));
+                    if sets.is_some() {
+                        bsets.push(set.clone());
+                    }
                 }
             }
-            BoundIr::Tuple(n, _) => doms.push((elems, *n)),
+            BoundIr::Tuple(n, _) => {
+                doms.push((elems, *n));
+                if sets.is_some() {
+                    bsets.push(set.clone());
+                }
+            }
         }
+    }
+    if let Some(s) = sets.as_mut() {
+        s.extend(bsets);
     }
     if doms.iter().any(|(d, _)| d.is_empty()) {
         return Ok(true);
@@ -1605,15 +1668,7 @@ pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
     if hooks != 0 {
         if hooks & HOOK_CALLSTACK != 0 {
-            callstack::push(ir);
-            let r = eval_inner(ctx, ir, env);
-            if let Ok(v) = &r {
-                fpsrc::record(ir, v);
-                callstack::pop();
-            } else {
-                callstack::freeze();
-            }
-            return r;
+            return eval_callstack(ctx, ir, env);
         }
         return crate::debug::eval(ctx, ir, env);
     }
@@ -1621,6 +1676,26 @@ pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         return eval_cov(ctx, ir, env);
     }
     eval_inner(ctx, ir, env)
+}
+
+/// [`eval`] recording the call stack (`CallStackTool`).
+#[cold]
+#[inline(never)]
+fn eval_callstack(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    callstack::push(ir);
+    // The CallStackTool replay counts too (it shares the cost model).
+    let r = if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+        eval_cov(ctx, ir, env)
+    } else {
+        eval_inner(ctx, ir, env)
+    };
+    if let Ok(v) = &r {
+        fpsrc::record(ir, v);
+        callstack::pop();
+    } else {
+        callstack::freeze();
+    }
+    r
 }
 
 /// [`eval`] without the debugger hook (`DebugTool` delegating to `Tool`).
@@ -1647,8 +1722,9 @@ fn eval_cov(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     let r = eval_cov_inner(ctx, ir, env);
     cov::set_cur(saved);
     if let Ok(v) = &r {
-        // `setSource(expr, new XValue(..., cm))`: the set constructors of
-        // Tool.evalAppl remember their cost model.
+        // `setSource(expr, new XValue(..., cm))`: the constructors of
+        // Tool.evalAppl remember their cost model (UNION and \cup decide in
+        // modules.rs).
         let ctor = matches!(
             &ir.kind,
             SetEnum(_)
@@ -1657,26 +1733,11 @@ fn eval_cov(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 | Times(_)
                 | RecordSet(..)
                 | FunSet(..)
-                | Builtin(
-                    crate::builtins::Bi::Subset
-                        | crate::builtins::Bi::Union
-                        | crate::builtins::Bi::Cup
-                        | crate::builtins::Bi::Cap
-                        | crate::builtins::Bi::SetMinus,
-                    _
-                )
+                | Tuple(_)
+                | Record(..)
+                | Builtin(crate::builtins::Bi::Subset, _)
         );
-        let ctor = ctor
-            && !matches!(
-                &ir.kind,
-                Builtin(
-                    crate::builtins::Bi::Union
-                        | crate::builtins::Bi::Cap
-                        | crate::builtins::Bi::SetMinus,
-                    _
-                )
-            );
-        if ctor && matches!(v, Value::Set(_) | Value::Lazy(_)) {
+        if ctor {
             cov::register_value(v, c);
         }
     }
@@ -1691,7 +1752,7 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     match &ir.kind {
         // Tool.evalAppl OPCODE_fa: evaluate the function (no fast path).
         FunApp(f, a) if matches!(f.kind, RecFcn(_)) => {
-            let fv = eval(ctx, f, env)?;
+            let fv = with_keep_lazy(|| eval(ctx, f, env))?;
             let arg = eval(ctx, a, env)?;
             fv.apply(&arg)
         }
@@ -1721,7 +1782,14 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             if r == box_ {
                 return Ok(Value::Bool(box_));
             }
-            let before = eval(ctx, v, env)?;
+            // eval(args[1], c, s0, TLCState.Empty, ...)
+            let c1 = Ctx {
+                spec: ctx.spec,
+                s0: ctx.s0,
+                s1: StateView::None,
+                primed: ctx.primed,
+            };
+            let before = eval(&c1, v, env)?;
             let c2 = Ctx {
                 spec: ctx.spec,
                 s0: ctx.s1,
@@ -1732,16 +1800,46 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             let same = before.equals(&after)?;
             Ok(Value::Bool(if box_ { same } else { !same }))
         }
-        SubstRef(_, e) => {
+        SubstPrime(name, e, Some(sr)) if cov::cur() != cov::NONE => {
+            // `v'` for a substituted variable `v`: TLC evaluates the prime,
+            // then `v` (an OpApplNode) and its LazyValue.
+            if let Some(v) = enabled_binding(name) {
+                return Ok(v);
+            }
+            let c = cov::get_and_inc(cov::cur(), e);
+            let c2 = Ctx {
+                spec: ctx.spec,
+                s0: ctx.s1,
+                s1: StateView::None,
+                primed: true,
+            };
+            cov::with_cur(c, || eval(&c2, sr, env))
+        }
+        SubstRef(name, e) => {
             // The LazyValue of the substitution, in the root's cost model.
-            let s = cov::subst(cov::cur(), e);
-            if s != cov::NONE && cov::is_appl(e) {
+            let key = cov::subst_key(name, e);
+            if let Some(v) = subst_cached(ctx, key) {
+                return Ok(v);
+            }
+            let s = cov::subst(cov::cur(), name, e);
+            let r = if s != cov::NONE && cov::is_appl(e) {
                 // Every reference has its own copy of the substituted
                 // expression; they share the substitution's wrapper.
                 cov::inc(s);
-                return cov::with_cur(s, || eval_cov_inner(ctx, e, env));
+                cov::with_cur(s, || eval_cov_inner(ctx, e, env))
+            } else {
+                cov::with_cur(s, || eval(ctx, e, env))
+            };
+            if let Ok(v) = &r {
+                subst_cache(ctx, key, v);
             }
-            cov::with_cur(s, || eval(ctx, e, env))
+            r
+        }
+        // The body of a definition of an INSTANCE with substitutions is a
+        // SubstInNode: its substitutions are LazyValues (cachable).
+        Call(id, _) if ctx.spec.ops[*id].inst_action.is_some() => {
+            let (_, sp, m) = ctx.spec.ops[*id].inst_action.clone().unwrap();
+            with_subst_frame((sp, m), || eval_inner(ctx, ir, env))
         }
         CallLocal(k, args) => {
             // An operator argument (LAMBDA or operator name) is applied like a
@@ -1751,6 +1849,50 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 return eval(ctx, &body, &e);
             }
             eval_inner(ctx, ir, env)
+        }
+        // OPCODE_eq / OPCODE_noteq: arg1.equals(arg2).
+        Eq(a, b) | Neq(a, b) => {
+            let x = eval(ctx, a, env)?;
+            let y = eval(ctx, b, env)?;
+            crate::covcost::equals(&x, &y);
+            let r = x.equals(&y)?;
+            Ok(Value::Bool(if matches!(ir.kind, Eq(..)) { r } else { !r }))
+        }
+        // OPCODE_fa: the function is evaluated with EvalControl.KeepLazy.
+        FunApp(f, a) if !matches!(f.kind, RecFcn(_)) => {
+            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == HOOK_DEBUG {
+                // Tool.evalAppl OPCODE_fa: the function first, then the argument.
+                let fv = with_keep_lazy(|| eval(ctx, f, env))?;
+                let arg = eval(ctx, a, env)?;
+                return apply_value(ctx, ir, fv, &arg);
+            }
+            let arg = eval(ctx, a, env)?;
+            let fv = with_keep_lazy(|| eval(ctx, f, env))?;
+            apply_value(ctx, ir, fv, &arg)
+        }
+        // OPCODE_fc: [x \in S |-> e] over Reducible domains is converted
+        // to a FcnRcdValue at once (unless KeepLazy).
+        FunDef(..) => {
+            let keep = KEEP_LAZY.with(|k| k.get());
+            let v = eval_inner(ctx, ir, env)?;
+            if !keep {
+                if let Some((dom, cm)) = lambda_dom_cm(&v) {
+                    let reducible = match &dom {
+                        Value::Set(_) | Value::Interval(..) => true,
+                        Value::Lazy(l) => matches!(&**l, LazySet::Unnorm(_)),
+                        _ => false,
+                    };
+                    if reducible && cm != cov::NONE {
+                        // toFcnRcd: the domain is enumerated and the body
+                        // evaluated for each element.
+                        crate::covcost::lambda_to_fcn(&v, &dom, cm);
+                        let e = v.to_explicit_fcn()?;
+                        cov::register_value(&e, cm);
+                        return Ok(e);
+                    }
+                }
+            }
+            Ok(v)
         }
         Case(arms, other) => {
             let cm = cov::cur();
@@ -1802,6 +1944,128 @@ pub fn eval_uncounted(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     eval_cov_inner(ctx, ir, env)
 }
 
+/// The cached value of a substitution's LazyValue (`LazyValue.cache`).
+struct SubstCache {
+    s0: Option<Arc<Vec<Option<Value>>>>,
+    s1: Option<Arc<Vec<Option<Value>>>>,
+    primed: bool,
+    val: Value,
+}
+
+/// The LazyValues of the substitutions of one evaluation of a SubstInNode
+/// (coverage: a cached value is not evaluated, so not counted).
+struct SubstFrame {
+    inst: (tla_front::ast::Span, u32),
+    cache: std::collections::HashMap<usize, SubstCache>,
+}
+
+thread_local! {
+    static SUBST_FRAMES: std::cell::RefCell<Vec<SubstFrame>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Evaluate `f` in the SubstInNode of the INSTANCE at `inst` (a new one
+/// unless already inside it).
+pub fn with_subst_frame<R>(inst: (tla_front::ast::Span, u32), f: impl FnOnce() -> R) -> R {
+    let inside = SUBST_FRAMES.with(|fs| fs.borrow().last().map(|x| x.inst) == Some(inst));
+    if inside {
+        return f();
+    }
+    SUBST_FRAMES.with(|fs| {
+        fs.borrow_mut().push(SubstFrame {
+            inst,
+            cache: Default::default(),
+        })
+    });
+    let r = f();
+    SUBST_FRAMES.with(|fs| fs.borrow_mut().pop());
+    r
+}
+
+/// `TLCState.isSubset(cur, cached)`.
+fn state_subset(cur: &StateView, cached: &Option<Arc<Vec<Option<Value>>>>) -> bool {
+    match cached {
+        None => true,
+        Some(c) => c.iter().enumerate().all(|(i, v)| match v {
+            None => true,
+            Some(v) => match cur.get(i) {
+                Some(x) => x.equals(v).unwrap_or(false),
+                None => false,
+            },
+        }),
+    }
+}
+
+/// `LazyValue.getCachedValue` of the substitution `e`.
+fn subst_cached(ctx: &Ctx, key: usize) -> Option<Value> {
+    SUBST_FRAMES.with(|fs| {
+        let fs = fs.borrow();
+        let c = fs.last()?.cache.get(&key)?;
+        (c.primed == ctx.primed && state_subset(&ctx.s0, &c.s0) && state_subset(&ctx.s1, &c.s1))
+            .then(|| c.val.clone())
+    })
+}
+
+/// `LazyValue.getValue` caches the value it computed.
+fn subst_cache(ctx: &Ctx, key: usize, v: &Value) {
+    SUBST_FRAMES.with(|fs| {
+        if let Some(f) = fs.borrow_mut().last_mut() {
+            f.cache.insert(
+                key,
+                SubstCache {
+                    s0: ctx.s0.snapshot(),
+                    s1: ctx.s1.snapshot(),
+                    primed: ctx.primed,
+                    val: v.clone(),
+                },
+            );
+        }
+    })
+}
+
+thread_local! {
+    /// EvalControl.KeepLazy (coverage): the function of an application is
+    /// being evaluated.
+    static KEEP_LAZY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn with_keep_lazy<R>(f: impl FnOnce() -> R) -> R {
+    with_keep_lazy_as(true, f)
+}
+
+/// Evaluate with (or without) EvalControl.KeepLazy, which, like TLC's
+/// `control`, reaches everything evaluated in the meantime.
+fn with_keep_lazy_as<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let saved = KEEP_LAZY.with(|k| k.replace(on));
+    let r = f();
+    KEEP_LAZY.with(|k| k.set(saved));
+    r
+}
+
+/// Tool.evalAppl OPCODE_fa: apply `fv` to `arg`.
+fn apply_value(ctx: &Ctx, ir: &IrRef, fv: Value, arg: &Value) -> VResult<Value> {
+    if !fv.is_fcn_like() {
+        return Err(gen_err(format!(
+            "A non-function ({}) was applied as a function.\n{}",
+            kind_string(&fv),
+            crate::checker::location(ctx.spec, ir)
+        )));
+    }
+    fv.apply(arg)
+}
+
+/// The domain and cost model of a lazily represented function without
+/// EXCEPTs.
+fn lambda_dom_cm(v: &Value) -> Option<(Value, u32)> {
+    if let Value::FcnLambda(fl) = v {
+        if let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() {
+            if l.excepts.is_empty() {
+                return Some((l.domain.clone(), l.cm));
+            }
+        }
+    }
+    None
+}
+
 /// The cost model of a lazily represented function (`FcnLambdaValue.cm`).
 pub fn lambda_cm(v: &Value) -> u32 {
     if let Value::FcnLambda(fl) = v {
@@ -1818,10 +2082,7 @@ pub fn cov_normalize_cost(v: &Value) {
     if let Value::FcnLambda(fl) = v {
         if let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() {
             if l.cm != crate::coverage::NONE && l.excepts.is_empty() {
-                if let Ok(d) = l.domain.to_set_vec() {
-                    crate::coverage::inc_secondary(l.cm, d.len() as u64);
-                    crate::coverage::enumerated(&l.domain, d.len() as u64, true, false);
-                }
+                crate::covcost::lambda_to_fcn(v, &l.domain, l.cm);
             }
         }
     }
@@ -1969,7 +2230,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Local(k) => lookup(ctx, env, *k),
         Closed(e, cenv) => eval(ctx, e, cenv),
-        SubstPrime(name, e) => match enabled_binding(name) {
+        SubstPrime(name, e, _) => match enabled_binding(name) {
             Some(v) => Ok(v),
             None => eval(ctx, e, env),
         },
@@ -2135,7 +2396,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Choose(b, body) => {
             let mut found = None;
-            for_each_binding(ctx, std::slice::from_ref(b), env, &mut |e| {
+            for_each_binding_direct(ctx, std::slice::from_ref(b), env, &mut |e| {
                 if expect_bool(eval(ctx, body, e)?, "The body of CHOOSE")? {
                     // Recover the bound value(s).
                     found = Some(match b {
@@ -2188,8 +2449,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             if reducible {
                 let mut out = vec![];
                 if crate::coverage::on() {
-                    let n = set.elements()?.len() as u64;
-                    crate::coverage::enumerated(&set, n, true, true);
+                    // OPCODE_sso: inVal.elements() to the end.
+                    crate::covcost::direct(&set, false, u64::MAX);
                 }
                 for x in set.elements()? {
                     let e = match b {
@@ -2649,6 +2910,7 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                         primed: l.primed,
                         excepts,
                         cm: l.cm,
+                        keep_lazy: l.keep_lazy,
                     })))
                 }
                 None => Err(gen_err("EXCEPT on this function value is not supported")),

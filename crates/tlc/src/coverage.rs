@@ -38,10 +38,6 @@ static GEN: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static CUR: Cell<u32> = const { Cell::new(NONE) };
     static TL: RefCell<(u64, Option<Arc<Model>>)> = const { RefCell::new((u64::MAX, None)) };
-    /// Set-like values created by an expression (`Value.cm`): the wrapper of
-    /// the expression, keyed by the value's allocation (the value is kept
-    /// alive so the address is not reused).
-    static VALUE_CM: RefCell<HashMap<usize, (Value, u32)>> = RefCell::new(HashMap::new());
 }
 
 /// `TLCGlobals.isCoverageEnabled()`.
@@ -136,6 +132,9 @@ struct RootInfo {
     body: Option<Loc>,
     /// Location of the action's predicate.
     pred: Loc,
+    /// The predicate is a SubstInNode (`Specs.addSubsts`) of the INSTANCE
+    /// at this location.
+    subst: Option<(Span, u32)>,
 }
 
 enum Kind {
@@ -198,6 +197,9 @@ pub struct Model {
     /// Literal IR nodes that are `OpApplNode`s in SANY (TRUE, FALSE,
     /// references to constants).
     appl_lits: HashSet<usize>,
+    /// Bodies of the LAMBDAs that stand for operator symbols passed as
+    /// arguments (`F(UNCHANGED)`): no OpApplNode in SANY.
+    synthetic: HashSet<usize>,
     pub inits: Vec<u32>,
     /// Per `Model.actions` index.
     pub actions: Vec<u32>,
@@ -262,7 +264,7 @@ fn get_in(m: &Model, cm: u32, k: usize, ir: Option<&IrRef>) -> u32 {
         return *c;
     }
     // TODO Not all places in Tool lookup the correct CM yet.
-    if crate::mp::is_warn() {
+    if crate::mp::is_warn() && !m.synthetic.contains(&k) {
         let first = m
             .mismatches
             .lock()
@@ -297,7 +299,7 @@ pub const TAG_SUBST: usize = 4;
 
 /// `cm.getSubst(subst)`: the wrapper of the substituted expression `e` in
 /// the root of `cm`.
-pub fn subst(cm: u32, e: &IrRef) -> u32 {
+pub fn subst(cm: u32, name: &str, e: &IrRef) -> u32 {
     if cm == NONE {
         return NONE;
     }
@@ -305,21 +307,34 @@ pub fn subst(cm: u32, e: &IrRef) -> u32 {
     let r = m.root_of[cm as usize];
     m.nodes[r as usize]
         .map
-        .get(&subst_key(e))
+        .get(&subst_key(name, e))
         .copied()
         .unwrap_or(NONE)
 }
 
 /// Substitutions are identified by the location of the substituted
 /// expression (one `Subst` per instantiation).
-fn subst_key(e: &Ir) -> usize {
+pub fn subst_key(name: &str, e: &Ir) -> usize {
     let s = e.span;
-    let h = (s.line as u64) << 44
+    let mut h = (s.line as u64) << 44
         ^ (s.col as u64) << 32
         ^ (s.end_line as u64) << 16
         ^ (s.end_col as u64)
         ^ (e.module as u64) << 56;
+    // Implicit substitutions (`x <- x`) all have the INSTANCE's location.
+    for b in name.bytes() {
+        h = h.rotate_left(5) ^ b as u64;
+    }
     ((h as usize) << 3) | TAG_SUBST
+}
+
+/// The INSTANCE whose SubstInNode an action root's predicate is.
+pub fn root_subst(r: u32) -> Option<(Span, u32)> {
+    let m = model()?;
+    match &m.nodes[r as usize].kind {
+        Kind::Root(i) => i.subst,
+        _ => None,
+    }
 }
 
 /// The predicate of an action root.
@@ -331,7 +346,19 @@ pub fn root_pred(r: u32) -> Option<IrRef> {
 /// `CostModel.getAndIncrement` for `ir`, which must be an `OpApplNode`.
 #[inline]
 pub fn get_and_inc(cm: u32, ir: &IrRef) -> u32 {
-    let c = get(cm, ir);
+    if cm == NONE {
+        return NONE;
+    }
+    let Some(m) = model() else { return NONE };
+    let k = key(ir);
+    let n = &m.nodes[cm as usize];
+    if !m.synthetic.is_empty() && n.key != k && !n.map.contains_key(&k) && m.synthetic.contains(&k)
+    {
+        // The body of an operator symbol passed as argument: TLC applies the
+        // operator without a node of its own.
+        return cm;
+    }
+    let c = get_in(&m, cm, k, Some(ir));
     inc(c);
     c
 }
@@ -409,78 +436,18 @@ pub fn with_model<R>(f: impl FnOnce(&Model) -> R) -> Option<R> {
 // ------------------------------------------------- Value.cm (set costs)
 
 /// Remember that `v` was created by the expression whose wrapper is `cm`
-/// (`setSource(expr, new XValue(..., cm))`).
+/// (`setSource(expr, new XValue(..., cm))`); see [`crate::covcost`].
 pub fn register_value(v: &Value, cm: u32) {
-    if cm == NONE {
-        return;
-    }
-    let k = match value_key(v) {
-        Some(k) => k,
-        None => return,
-    };
-    VALUE_CM.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() > 100_000 {
-            m.clear();
-        }
-        m.entry(k).or_insert_with(|| (v.clone(), cm));
-    });
-}
-
-fn value_key(v: &Value) -> Option<usize> {
-    match v {
-        Value::Set(s) => Some(Arc::as_ptr(s) as *const u8 as usize),
-        Value::Lazy(l) => Some(Arc::as_ptr(l) as *const u8 as usize),
-        _ => None,
-    }
+    crate::covcost::register(v, cm);
 }
 
 /// The wrapper of the expression that created `v` (`Value.cm`).
 pub fn value_cm(v: &Value) -> u32 {
-    let Some(k) = value_key(v) else { return NONE };
-    VALUE_CM.with(|m| m.borrow().get(&k).map(|x| x.1).unwrap_or(NONE))
+    crate::covcost::cm_of(v)
 }
 
 pub fn clear_values() {
-    VALUE_CM.with(|m| m.borrow_mut().clear());
-}
-
-/// Account for enumerating `n` elements of `v` (`ValueEnumeration.nextElement`
-/// increments the secondary count of `v.cm`). `exhausted`: the enumeration
-/// ran to its end (one more `nextElement` call returning null);
-/// `normalized`: `elements(Ordering.NORMALIZED)` (quantifier bounds), which
-/// converts lazy sets to an enumerated set first.
-pub fn enumerated(v: &Value, n: u64, exhausted: bool, normalized: bool) {
-    let _ = normalized;
-    let cm = value_cm(v);
-    if cm == NONE {
-        return;
-    }
-    use crate::value::LazySet;
-    let len = |x: &Value| x.to_set_vec().map(|e| e.len() as u64).unwrap_or(0);
-    let cost = match v {
-        // SetEnumValue.Enumerator: every call, including the final one.
-        Value::Set(_) => n + exhausted as u64,
-        Value::Lazy(l) => match &**l {
-            // SubsetValue.elementsNormalized: free, but each subset is a
-            // SetEnumValue with the SubsetValue's cost model.
-            LazySet::Subset(_) => 0,
-            LazySet::SetOfFcns(d, _) => {
-                // SetOfFcnsValue.Enumerator: |domain| per element.
-                let dn = len(d);
-                if dn == 0 {
-                    n
-                } else {
-                    n * dn
-                }
-            }
-            LazySet::SetOfTuples(s) => n * s.len() as u64,
-            LazySet::SetOfRcds(names, _) => n * names.len() as u64,
-            _ => n + exhausted as u64,
-        },
-        _ => 0,
-    };
-    inc_secondary(cm, cost);
+    crate::covcost::clear();
 }
 
 /// The elements of `v` that TLC creates with `v`'s cost model (the subsets
@@ -610,6 +577,9 @@ struct Creator<'a> {
     nodes: Vec<Node>,
     root_of: Vec<u32>,
     appl_lits: HashSet<usize>,
+    /// Bodies of the LAMBDAs that stand for operator symbols passed as
+    /// arguments (`F(UNCHANGED)`): no OpApplNode in SANY.
+    synthetic: HashSet<usize>,
     sources: &'a [Option<String>],
     pred_locs: &'a HashMap<usize, (Span, u32)>,
     std_modules: Vec<bool>,
@@ -633,6 +603,8 @@ struct Creator<'a> {
     subst_at: (u32, usize),
     /// LET definitions: definition node key -> key of the LET body.
     let_ins: HashMap<usize, usize>,
+    /// Substitutions walked: (wrapper of the instantiation, substitution).
+    substs_walked: HashSet<(u32, usize)>,
 }
 
 impl<'a> Creator<'a> {
@@ -674,8 +646,15 @@ impl<'a> Creator<'a> {
         self.register_let(child);
         let k = self.nodes[child as usize].key;
         let p = &mut self.nodes[parent as usize];
-        if p.map.insert(k, child).is_none() {
-            p.children.push(child);
+        // A LinkedHashMap: a second child for the same node replaces the
+        // first one in place.
+        match p.map.insert(k, child) {
+            None => p.children.push(child),
+            Some(old) => {
+                if let Some(x) = p.children.iter_mut().find(|x| **x == old) {
+                    *x = child;
+                }
+            }
         }
     }
 
@@ -696,12 +675,13 @@ impl<'a> Creator<'a> {
             }
             None => (None, None, None),
         };
-        let pl = match self.pred_locs.get(&key(pred)) {
-            Some((span, module)) if op.is_none() => Loc {
-                span: *span,
-                module: *module,
-            },
-            _ => Loc::of(pred),
+        let subst = match self.pred_locs.get(&key(pred)) {
+            Some(l) if op.is_none() => Some(*l),
+            _ => None,
+        };
+        let pl = match subst {
+            Some((span, module)) => Loc { span, module },
+            None => Loc::of(pred),
         };
         let info = RootInfo {
             relation: rel,
@@ -709,6 +689,7 @@ impl<'a> Creator<'a> {
             decl,
             body,
             pred: pl,
+            subst,
         };
         self.root = self.nodes.len() as u32;
         let loc = decl.unwrap_or(Loc::of(pred));
@@ -729,6 +710,7 @@ impl<'a> Creator<'a> {
         self.preds.insert(r, pred.clone());
         self.subst_at = (r, 0);
         self.let_ins.clear();
+        self.substs_walked.clear();
         self.visit(pred);
         r
     }
@@ -904,14 +886,38 @@ impl<'a> Creator<'a> {
                     self.walk_let_def(&defs, j, base);
                 }
             }
+            Lambda(_, body) if body.span == ir.span && body.module == ir.module => {
+                // An operator symbol as argument (`F(UNCHANGED)`).
+                // The operator's application and its parameters.
+                self.synthetic.insert(key(body));
+                for a in ir_children(body) {
+                    self.synthetic.insert(key(&a));
+                }
+            }
             Lambda(n, body) => {
                 self.push_n(*n);
                 self.visit(body);
                 self.pop_n(*n);
             }
             Closed(e, _) => self.visit(e),
-            SubstRef(_, e) => self.walk_subst(e),
-            SubstPrime(_, e) => self.visit(e),
+            SubstRef(n, e) => self.walk_subst(n, e),
+            SubstPrime(_, e, None) => self.visit(e),
+            SubstPrime(_, e, Some(sr)) => {
+                // `v'`: the prime's argument is the reference `v` (the
+                // substituted expression is walked at the substitution).
+                if self.is_std(e.module) {
+                    self.visit(sr);
+                } else {
+                    let id = self.new_node(key(e), Loc::of(e), Kind::Appl);
+                    let parent = self.top();
+                    let lvl = self.nodes[parent as usize].level + 1;
+                    self.nodes[id as usize].level = lvl;
+                    self.add_child(parent, id);
+                    self.stack.push(id);
+                    self.visit(sr);
+                    self.stack.pop();
+                }
+            }
             Prime(a) | Not(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) => {
                 self.visit(a)
             }
@@ -1074,27 +1080,15 @@ impl<'a> Creator<'a> {
     /// The expression a module instantiation substitutes for a parameter: one
     /// wrapper per action root (`ActionWrapper.putSubst`), walked at the
     /// SubstInNode, i.e. before the action's predicate.
-    fn walk_subst(&mut self, e: &IrRef) {
-        let k = subst_key(e);
+    fn walk_subst(&mut self, name: &str, e: &IrRef) {
+        let k = subst_key(name, e);
         let root = self.root;
-        if let Some(&ex) = self.nodes[root as usize].map.get(&k) {
-            // Another copy of the substituted expression: its nodes are
-            // aliases of the first copy's wrappers.
-            if ex == NONE {
-                return;
-            }
-            let scratch = self.new_node(0, Loc::default(), Kind::Appl);
-            let saved_stack = std::mem::replace(&mut self.stack, vec![scratch]);
-            let saved_scope = std::mem::take(&mut self.scope);
-            self.visit(e);
-            self.scope = saved_scope;
-            self.stack = saved_stack;
-            if let Some(&nw) = self.nodes[scratch as usize].children.first() {
-                self.alias(ex, nw);
-            }
+        let (parent, pos) = self.subst_at;
+        // Walked once per SubstInNode (the application of the instantiated
+        // definition); the root keeps the last one (`ActionWrapper.putSubst`).
+        if !self.substs_walked.insert((parent, k)) {
             return;
         }
-        let (parent, pos) = self.subst_at;
         let saved_stack = std::mem::replace(&mut self.stack, vec![parent]);
         let before = self.nodes[parent as usize].children.len();
         let saved_scope = std::mem::take(&mut self.scope);
@@ -1111,21 +1105,6 @@ impl<'a> Creator<'a> {
         }
         self.subst_at.1 = pos + added.len();
         self.nodes[root as usize].map.insert(k, first);
-    }
-
-    /// Make the nodes of the subtree `nw` resolve to those of `ex`.
-    fn alias(&mut self, ex: u32, nw: u32) {
-        let nk = self.nodes[nw as usize].key;
-        self.nodes[ex as usize].map.entry(nk).or_insert(ex);
-        let (ec, nc) = (
-            self.nodes[ex as usize].children.clone(),
-            self.nodes[nw as usize].children.clone(),
-        );
-        for (a, b) in ec.iter().zip(nc.iter()) {
-            let bk = self.nodes[*b as usize].key;
-            self.nodes[ex as usize].map.entry(bk).or_insert(*a);
-            self.alias(*a, *b);
-        }
     }
 
     /// A synthetic `$Pair` node keyed on `ir`.
@@ -1269,6 +1248,26 @@ impl<'a> Creator<'a> {
     }
 }
 
+/// The direct operands of a synthetic operator application.
+fn ir_children(ir: &IrRef) -> Vec<IrRef> {
+    use IrKind::*;
+    match &ir.kind {
+        Prime(a) | Not(a) | Unchanged(a) | Enabled(a) | Always(a) | Eventually(a) => {
+            vec![a.clone()]
+        }
+        And(v) | Or(v) | Builtin(_, v) => v.clone(),
+        Implies(a, b)
+        | Equiv(a, b)
+        | Eq(a, b)
+        | Neq(a, b)
+        | In(a, b)
+        | NotIn(a, b)
+        | LeadsTo(a, b)
+        | Cdot(a, b) => vec![a.clone(), b.clone()],
+        _ => vec![],
+    }
+}
+
 fn action_name(spec: &Spec, id: OpId) -> String {
     match &spec.ops[id].inst_action {
         Some((n, _, _)) => n.clone(),
@@ -1278,51 +1277,95 @@ fn action_name(spec: &Spec, id: OpId) -> String {
 
 /// `Spec.getPrimedLocs`: locations of `x' = e` / `x' \in e`, of the
 /// variables of `UNCHANGED` tuples, and of the subscript of `[A]_v`.
-fn collect_primed(spec: &Spec, ir: &IrRef, out: &mut HashSet<Loc>, path: &mut Vec<OpId>) {
+/// The scope of [`collect_primed`]: an operator's arguments resolve to the
+/// argument expressions (`getOpContext`), in the caller's scope.
+#[derive(Clone)]
+enum PSc {
+    Opaque,
+    Arg(IrRef, std::rc::Rc<Vec<PSc>>),
+}
+
+fn psc_at(scope: &[PSc], k: usize) -> PSc {
+    if k < scope.len() {
+        scope[scope.len() - 1 - k].clone()
+    } else {
+        PSc::Opaque
+    }
+}
+
+/// `Spec.collectPrimedLocs`.
+fn collect_primed(
+    spec: &Spec,
+    ir: &IrRef,
+    out: &mut HashSet<Loc>,
+    path: &mut Vec<OpId>,
+    scope: &mut Vec<PSc>,
+) {
     use IrKind::*;
     match &ir.kind {
-        FunApp(f, _) => collect_primed(spec, f, out, path),
+        FunApp(f, _) => collect_primed(spec, f, out, path, scope),
         If(_, a, b) => {
-            collect_primed(spec, a, out, path);
-            collect_primed(spec, b, out, path);
+            collect_primed(spec, a, out, path, scope);
+            collect_primed(spec, b, out, path, scope);
         }
         Case(arms, other) => {
             for (_, e) in arms {
-                collect_primed(spec, e, out, path);
+                collect_primed(spec, e, out, path, scope);
             }
             if let Some(o) = other {
-                collect_primed(spec, o, out, path);
+                collect_primed(spec, o, out, path, scope);
             }
         }
         Eq(l, _) | In(l, _) => {
-            if is_primed_var(spec, l) {
+            if is_primed_var(spec, l, scope) {
                 out.insert(Loc::of(ir));
             }
         }
         And(v) | Or(v) => {
             for i in v {
-                collect_primed(spec, i, out, path);
+                collect_primed(spec, i, out, path, scope);
             }
         }
         Implies(a, b) => {
-            collect_primed(spec, a, out, path);
-            collect_primed(spec, b, out, path);
+            collect_primed(spec, a, out, path, scope);
+            collect_primed(spec, b, out, path, scope);
         }
-        Exists(_, b) | Forall(_, b) => collect_primed(spec, b, out, path),
+        Exists(bs, b) | Forall(bs, b) => {
+            let n: usize = bs.iter().map(|x| x.slots()).sum();
+            let l = scope.len();
+            scope.extend(std::iter::repeat_n(PSc::Opaque, n));
+            collect_primed(spec, b, out, path, scope);
+            scope.truncate(l);
+        }
         Unchanged(e) => collect_unchanged(spec, e, out),
-        AngleAction(a, _) => collect_primed(spec, a, out, path),
+        AngleAction(a, _) => collect_primed(spec, a, out, path, scope),
         BoxAction(a, v) => {
-            collect_primed(spec, a, out, path);
+            collect_primed(spec, a, out, path, scope);
             out.insert(Loc::of(v));
         }
-        Let(_, b) | Closed(b, _) => collect_primed(spec, b, out, path),
-        Call(id, _) => {
+        Let(defs, b) => {
+            let l = scope.len();
+            scope.extend(std::iter::repeat_n(PSc::Opaque, defs.len()));
+            collect_primed(spec, b, out, path, scope);
+            scope.truncate(l);
+        }
+        Closed(b, _) => collect_primed(spec, b, out, path, &mut vec![]),
+        Local(k) => {
+            if let PSc::Arg(a, sc) = psc_at(scope, *k) {
+                collect_primed(spec, &a, out, path, &mut (*sc).clone());
+            }
+        }
+        Call(id, args) => {
             if path.contains(id) {
                 return;
             }
-            if let Some(b) = &spec.ops[*id].body {
+            let o = &spec.ops[*id];
+            if let Some(b) = &o.body {
+                let caller = std::rc::Rc::new(scope.clone());
+                let mut sc = vec![PSc::Opaque; o.nargs.saturating_sub(args.len())];
+                sc.extend(args.iter().map(|a| PSc::Arg(a.clone(), caller.clone())));
                 path.push(*id);
-                collect_primed(spec, b, out, path);
+                collect_primed(spec, b, out, path, &mut sc);
                 path.pop();
             }
         }
@@ -1330,24 +1373,28 @@ fn collect_primed(spec: &Spec, ir: &IrRef, out: &mut HashSet<Loc>, path: &mut Ve
     }
 }
 
-fn is_primed_var(spec: &Spec, l: &IrRef) -> bool {
+fn is_primed_var(spec: &Spec, l: &IrRef, scope: &[PSc]) -> bool {
     match &l.kind {
         IrKind::PrimedVar(_) => true,
         IrKind::SubstPrime(..) => true,
-        IrKind::Prime(e) => unprimed_is_var(spec, e, 0),
+        IrKind::Prime(e) => unprimed_is_var(spec, e, scope, 0),
         _ => false,
     }
 }
 
-fn unprimed_is_var(spec: &Spec, e: &IrRef, depth: usize) -> bool {
+fn unprimed_is_var(spec: &Spec, e: &IrRef, scope: &[PSc], depth: usize) -> bool {
     if depth > 32 {
         return false;
     }
     match &e.kind {
         IrKind::Var(_) => true,
-        IrKind::SubstRef(_, i) => unprimed_is_var(spec, i, depth + 1),
+        IrKind::SubstRef(_, i) => unprimed_is_var(spec, i, &[], depth + 1),
+        IrKind::Local(k) => match psc_at(scope, *k) {
+            PSc::Arg(a, sc) => unprimed_is_var(spec, &a, &sc, depth + 1),
+            PSc::Opaque => false,
+        },
         IrKind::Call(id, a) if a.is_empty() => match &spec.ops[*id].body {
-            Some(b) => unprimed_is_var(spec, b, depth + 1),
+            Some(b) => unprimed_is_var(spec, b, &[], depth + 1),
             None => false,
         },
         _ => false,
@@ -1357,6 +1404,10 @@ fn unprimed_is_var(spec: &Spec, e: &IrRef, depth: usize) -> bool {
 fn collect_unchanged(spec: &Spec, e: &IrRef, out: &mut HashSet<Loc>) {
     match &e.kind {
         IrKind::Var(_) => {
+            out.insert(Loc::of(e));
+        }
+        // `opName.getVarLoc() >= 0`: the name of a state variable.
+        IrKind::SubstRef(n, _) if spec.var_index(n).is_some() => {
             out.insert(Loc::of(e));
         }
         IrKind::SubstRef(_, i) => collect_unchanged(spec, i, out),
@@ -1410,13 +1461,14 @@ pub fn create(a: Actions) {
     // getPrimedLocs over the next-state relation (its sub-actions).
     let mut primed_locs = HashSet::new();
     for (n, _) in &a.actions {
-        collect_primed(spec, n, &mut primed_locs, &mut vec![]);
+        collect_primed(spec, n, &mut primed_locs, &mut vec![], &mut vec![]);
     }
     let mut c = Creator {
         spec,
         nodes: vec![],
         root_of: vec![],
         appl_lits: HashSet::new(),
+        synthetic: HashSet::new(),
         sources: &a.sources,
         pred_locs: &a.pred_locs,
         std_modules,
@@ -1432,6 +1484,7 @@ pub fn create(a: Actions) {
         preds: HashMap::new(),
         subst_at: (0, 0),
         let_ins: HashMap::new(),
+        substs_walked: HashSet::new(),
     };
     let mut inits = vec![];
     for i in &a.inits {
@@ -1478,6 +1531,7 @@ pub fn create(a: Actions) {
         root_of: c.root_of,
         module_names: a.display_names.clone(),
         appl_lits: c.appl_lits,
+        synthetic: c.synthetic,
         inits,
         actions,
         invariants,

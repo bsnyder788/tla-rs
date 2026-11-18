@@ -135,12 +135,39 @@ Last updated 2026-11-17.
       CASE/records and function definitions), the counting of `Tool.eval*`,
       `getInitStates`/`getNextStates`, `Worker`/`SimulationWorker`, constraints and
       properties, variable statistics (`SyncedHyperLogLog`), the report, and the
-      `coverage` fields of `TLCGet("spec")`. Output identical to Java for all
-      `test-model/coverage` specs. Like Java's test harness, the ported tests run with
-      `-coverage 1` unless the test overrides `doCoverage()`. Gaps: secondary costs
-      are only tracked for values created by set constructors (no per-value cost
-      model in `Value`); periodic (interval) reports are not printed; invariants are
-      not counted in simulation mode; see `COVERAGE_GAPS` in the generator
+      `coverage` fields of `TLCGet("spec")`. Secondary counts (costs) of values
+      (`Value.cm`, `crates/tlc/src/covcost.rs`): a thread-local side table, filled
+      only with coverage on, maps a value's allocation to the cost model of the
+      expression that created it and to the state of TLC's per-value caches
+      (`SetOfFcnsValue.fcnSet`, `UnionValue.realSet`, `SetEnumValue.isNorm`,
+      `FcnLambdaValue.fcnRcd`); TLC's enumerators (`SetEnumValue`,
+      `SetOfFcnsValue` DomIV/Enumerator, `UnionValue`, `ContextEnumerator`'s
+      prefetch), conversions (`toSetEnum`, `convertAndCache`, `toFcnRcd`,
+      `toTuple`), the binary insertion sort of `SetEnumValue.normalize` and
+      `equals`/`compareTo` are replayed on the Rust values to count only. Also
+      ported for coverage: the `CallStackTool` replay after an error counts,
+      substitutions of an INSTANCE are LazyValues cached per SubstInNode
+      evaluation, `EvalControl.KeepLazy` (function constructors over Reducible
+      domains are converted at once otherwise), TLC's `x' = e`/`x' \in S` of an
+      assigned variable, and properties inside INSTANCEs with substitutions are
+      `SubstInNode` actions. Output identical to Java for all
+      `test-model/coverage` specs and the coverage-asserting tests. Like Java's
+      test harness, the ported tests run with `-coverage 1` unless the test
+      overrides `doCoverage()`. Gaps: costs of the other lazy values
+      (`SubsetValue`, `SetOfTuplesValue`, `SetOfRcdsValue`, `SetCupValue`, ...)
+      and of values stored in states (Java keeps `Value.cm` until a state is
+      serialized; here it is dropped per action) are not counted; periodic
+      (interval) reports are not printed; invariants are not counted in
+      simulation mode
+- [x] Fixes found with the coverage gaps: an error trace whose last state is
+      initial is printed from that state, not recreated (`TLCTrace.printTrace`
+      with `s1.isInitial()`: the initial predicate is not re-evaluated, so its
+      `Print`s are not repeated); a CONSTRAINT / ACTION-CONSTRAINT defined as a
+      constant is dropped if TRUE and otherwise rejected
+      (`TLC_CONFIG_ID_HAS_VALUE`, `processModelConstraints`); an implicit
+      INSTANCE substitution (`x <- x`) is located at the INSTANCE; a
+      subexpression name in a property (`Thm!:`) is processed as the selected
+      expression, not as a constant definition (OPCODE_nop)
 - [x] `TLCGet("revision")` (as a development build: tag "development", count 0),
       `TLCGet("stats")` in model checking
 - [x] Multiple workers (`-workers N`, `-workers auto`) for BFS model checking, see
@@ -166,7 +193,7 @@ Last updated 2026-11-17.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1080 pass, 0 fail, 141 ignored**, every single-worker test running under
+**1088 pass, 0 fail, 133 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 10 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 46 tests: distributed TLC, see "Distributed TLC";
@@ -197,10 +224,10 @@ call stack is printed and ModelChecker replays the step instead
 (`eval_exception_test`). Constraints named in the configuration are evaluated
 as their definition's body (`SpecProcessor` stores `def.getBody()`).
 
-Ignored because of coverage gaps (`COVERAGE_GAPS` in the generator; they
-passed before only because the coverage asserts were no-ops): `github648_test`,
-`github648w_n_test`, suite `e_test6`, `test17`, `test52`, `test56`, `test63`,
-`test216`.
+No test is ignored because of coverage gaps any more (`COVERAGE_GAPS` in the
+generator is empty): `github648_test`, `github648w_n_test` and suite `e_test6`,
+`test17`, `test52`, `test56`, `test63`, `test216` assert TLC's full coverage
+report.
 
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are

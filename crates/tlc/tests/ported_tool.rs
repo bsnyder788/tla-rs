@@ -3919,7 +3919,6 @@ fn github597_test() {
 
 /// Java: `tlc2.tool.Github648Test#testSpec`
 #[test]
-#[ignore = "port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported"]
 fn github648_test() {
     let t = Setup::new("Github648").dump_dot(false).run();
     t.check(
@@ -3942,7 +3941,6 @@ fn github648_test() {
 
 /// Java: `tlc2.tool.Github648wNTest#testSpec`
 #[test]
-#[ignore = "port: coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported"]
 fn github648w_n_test() {
     let t = Setup::new("Github648").workers(10).dump_dot(false).run();
     t.check(

@@ -6,6 +6,7 @@ pub mod checker;
 pub mod checkpoint;
 pub mod compile;
 pub mod config;
+pub mod covcost;
 pub mod coverage;
 pub mod debug;
 pub mod dfid;

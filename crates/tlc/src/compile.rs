@@ -1175,6 +1175,7 @@ impl<'a> Compiler<'a> {
                 };
                 let a = self.expr(ctx, scope, a)?;
                 // Look through the name wrapper to keep `x'` a PrimedVar where possible.
+                let sref = a.clone();
                 let a = match &a.kind {
                     IrKind::SubstRef(_, inner) if subst_name.is_some() => inner.clone(),
                     _ => a,
@@ -1186,7 +1187,8 @@ impl<'a> Compiler<'a> {
                 match subst_name {
                     Some(n) => {
                         let inner = self.mk(ctx, k, sp);
-                        IrKind::SubstPrime(n, inner)
+                        let sref = matches!(sref.kind, IrKind::SubstRef(..)).then_some(sref);
+                        IrKind::SubstPrime(n, inner, sref)
                     }
                     None => k,
                 }
@@ -1726,7 +1728,8 @@ impl<'a> Compiler<'a> {
                 }
             }
             None => {
-                // Implicit substitution: same name in the instantiating context.
+                // Implicit substitution: same name in the instantiating context
+                // (SANY locates the substituted expression at the INSTANCE).
                 if args.is_empty() {
                     let fake = Rc::new(ast::ExprNode {
                         kind: ExprKind::OpApp {
@@ -1734,7 +1737,7 @@ impl<'a> Compiler<'a> {
                             name: name.to_string(),
                             args: vec![],
                         },
-                        span: sp,
+                        span: info.def_span,
                     });
                     self.expr(parent, &mut sscope, &fake)?
                 } else {
@@ -1983,7 +1986,7 @@ pub fn for_children(ir: &IrRef, f: &mut dyn FnMut(&IrRef)) {
         | TemporalExists(_, a)
         | TemporalForall(_, a)
         | Closed(a, _)
-        | SubstPrime(_, a)
+        | SubstPrime(_, a, _)
         | SubstRef(_, a) => f(a),
         Implies(a, b)
         | Equiv(a, b)
@@ -2114,7 +2117,7 @@ fn visit_children(ir: &IrRef, ops: &[bool]) -> bool {
         | TemporalExists(_, a)
         | TemporalForall(_, a)
         | Closed(a, _)
-        | SubstPrime(_, a)
+        | SubstPrime(_, a, _)
         | SubstRef(_, a) => v(a),
         Implies(a, b)
         | Equiv(a, b)

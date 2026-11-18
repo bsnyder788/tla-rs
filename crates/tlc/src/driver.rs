@@ -706,6 +706,8 @@ pub struct Built {
     /// (`getInitStateSpec().firstElement().pred`, `getNextStateSpec().pred`).
     pub debug_init: Option<IrRef>,
     pub debug_next: Option<IrRef>,
+    /// See `Processed::prop_preds` (coverage).
+    pub prop_preds: std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
 }
 
 /// Parsed and compiled spec with the configuration names resolved.
@@ -1322,7 +1324,7 @@ fn debug_constants(
 }
 
 /// Process the configuration (SpecProcessor.processConfig) and build the model.
-pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
+pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
     // SpecProcessor.processModuleOverrides (after "Starting...").
     if let Some(u) = &c.user {
         u.print()?;
@@ -1357,6 +1359,38 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
                 vec![l.clone(), r.clone(), addendum],
             ));
         }
+    }
+    // SpecProcessor.processModelConstraints / processActionConstraints: a
+    // configuration constraint whose definition processConstantDefns turned
+    // into a value is dropped if TRUE and rejected otherwise.
+    for (kind, list, names) in [
+        ("constraint", &mut c.constraints, c.cfg.get_constraints()),
+        (
+            "action constraint",
+            &mut c.action_constraints,
+            c.cfg.get_action_constraints(),
+        ),
+    ] {
+        let mut keep = Vec::with_capacity(list.len());
+        for (i, ir) in list.drain(..).enumerate() {
+            if let (Some(name), IrKind::Call(id, a)) = (names.get(i), &ir.kind) {
+                if a.is_empty() && spec.ops[*id].constant {
+                    let ctx = Ctx::new(&spec, StateView::None, StateView::None);
+                    match crate::eval::eval(&ctx, &ir, &Env::empty()) {
+                        Ok(Value::Bool(true)) => continue,
+                        Ok(v) => {
+                            return Err((
+                                ec::TLC_CONFIG_ID_HAS_VALUE,
+                                vec![kind.into(), name.clone(), crate::value::ppr(&v)],
+                            ))
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            keep.push(ir);
+        }
+        *list = keep;
     }
     // TLCStateInfo.toInfo of an initial state (TLCStateMutExt): the last
     // initial predicate's name and location.
@@ -1475,6 +1509,7 @@ pub fn process_phase(c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<Str
         init_label,
         debug_init,
         debug_next,
+        prop_preds: p.prop_preds,
     })
 }
 
@@ -1825,21 +1860,28 @@ fn create_cost_model(built: &Built, opts: &Options) {
         }
         crate::coverage::unwrap_pred(spec, ir)
     };
-    let firsts = |v: &[(String, IrRef, Env)]| v.iter().map(|x| named(&x.0, &x.1)).collect();
-    // An implied property from a module instantiated with substitutions is
-    // a SubstInNode, located at the INSTANCE.
+    let key = |ir: &IrRef| std::sync::Arc::as_ptr(ir) as *const u8 as usize;
+    // A configuration invariant is the definition's body; one from a
+    // property (`[]P`) is the predicate itself (`new Action(boxArg, c)`).
+    let firsts = |v: &[(String, IrRef, Env)]| {
+        v.iter()
+            .map(|x| match built.prop_preds.contains_key(&key(&x.1)) {
+                true => (x.1.clone(), None),
+                false => named(&x.0, &x.1),
+            })
+            .collect()
+    };
+    // A property inside an INSTANCE with substitutions is a SubstInNode,
+    // located at the INSTANCE.
     let mut pred_locs = std::collections::HashMap::new();
+    for x in &m.invariants {
+        if let Some(Some(l)) = built.prop_preds.get(&key(&x.1)) {
+            pred_locs.insert(key(&x.1), *l);
+        }
+    }
     for x in m.implied_inits.iter().chain(&m.implied_actions) {
-        let p = named(&x.0, &x.1).0;
-        let insts: std::collections::HashSet<(tla_front::ast::Span, u32)> = spec
-            .ops
-            .iter()
-            .filter(|o| o.module == p.module)
-            .filter_map(|o| o.inst_action.as_ref().map(|(_, s, md)| (*s, *md)))
-            .collect();
-        if insts.len() == 1 && p.module != 0 {
-            let (s, md) = insts.into_iter().next().unwrap();
-            pred_locs.insert(std::sync::Arc::as_ptr(&p) as *const u8 as usize, (s, md));
+        if let Some(Some(l)) = built.prop_preds.get(&key(&x.1)) {
+            pred_locs.insert(key(&named(&x.0, &x.1).0), *l);
         }
     }
     let unwrap = |v: &[IrRef]| {

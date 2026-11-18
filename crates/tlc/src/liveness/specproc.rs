@@ -46,6 +46,11 @@ pub struct Processed {
     pub implied_inits: Vec<TemporalPred>,
     pub implied_actions: Vec<TemporalPred>,
     pub implied_temporals: Vec<TemporalPred>,
+    /// The predicates that come from properties (by IR node), with the
+    /// location of the outermost SubstInNode (the INSTANCE) if the property
+    /// is inside the body of an operator of an INSTANCE with substitutions
+    /// (`Specs.addSubsts`).
+    pub prop_preds: std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
 }
 
 pub type PErr = (i32, Vec<String>);
@@ -89,6 +94,8 @@ struct Proc<'a> {
     /// processConfigProps' `subs` is non-empty: the property is inside the
     /// body of an operator defined in an INSTANCE with substitutions.
     in_subs: bool,
+    /// The INSTANCE of the outermost SubstInNode entered (see `in_subs`).
+    subst_loc: Option<(tla_front::ast::Span, u32)>,
     /// Depth of instance operators (with substitutions) entered while the
     /// behavior spec is processed.
     spec_subs: usize,
@@ -384,17 +391,28 @@ impl<'a> Proc<'a> {
     /// in an INSTANCE with substitutions (its body is a SubstInNode).
     fn props_in(
         &mut self,
-        inst: bool,
+        inst: Option<(tla_front::ast::Span, u32)>,
         name: &str,
         cname: &str,
         ir: &IrRef,
         env: &Env,
     ) -> Result<(), PErr> {
-        let saved = self.in_subs;
-        self.in_subs |= inst;
+        let saved = (self.in_subs, self.subst_loc);
+        if inst.is_some() && !self.in_subs {
+            self.subst_loc = inst;
+        }
+        self.in_subs |= inst.is_some();
         let r = self.props(name, cname, ir, env);
-        self.in_subs = saved;
+        (self.in_subs, self.subst_loc) = saved;
         r
+    }
+
+    /// Remember a property's predicate and its SubstInNode (`prop_preds`).
+    fn note_subst(&mut self, ir: &IrRef) {
+        let l = if self.in_subs { self.subst_loc } else { None };
+        self.out
+            .prop_preds
+            .insert(Arc::as_ptr(ir) as *const u8 as usize, l);
     }
 
     fn props(&mut self, name: &str, cname: &str, ir: &IrRef, env: &Env) -> Result<(), PErr> {
@@ -416,10 +434,17 @@ impl<'a> Proc<'a> {
             }
             Call(id, args) => {
                 let op = &self.spec.ops[*id];
-                let opname = op.name.clone();
+                // A subexpression name (`Thm!:`, ...) is no definition: TLC
+                // processes the selected expression (OPCODE_nop).
+                let synth = op.name.contains(tla_front::selectors::SYNTH_PREFIX);
+                let opname = if synth {
+                    name.to_string()
+                } else {
+                    op.name.clone()
+                };
                 if args.is_empty() {
                     if let Some(body) = op.body.clone() {
-                        if self.lv.op_level(*id, vec![]) == 0 {
+                        if self.lv.op_level(*id, vec![]) == 0 && !synth {
                             let ctx = self.ctx0();
                             match eval(&ctx, ir, &Env::empty()) {
                                 Ok(Value::Bool(true)) => return Ok(()),
@@ -435,13 +460,13 @@ impl<'a> Proc<'a> {
                                 Err(_) => {}
                             }
                         }
-                        let inst = op.inst_action.is_some();
+                        let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
                         return self.props_in(inst, &opname, cname, &body, &Env::empty());
                     }
                 } else if let (Some(body), false) = (op.body.clone(), self.in_subs) {
                     // Parameterized operators are inlined only outside a
                     // SubstInNode (`subs.isEmpty()`).
-                    let inst = op.inst_action.is_some();
+                    let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
                     let e2 = bind_lazy(args, env);
                     return self.props_in(inst, &opname, cname, &body, &e2);
                 }
@@ -470,6 +495,7 @@ impl<'a> Proc<'a> {
                 return Ok(());
             }
             Always(arg) => {
+                self.note_subst(arg);
                 if let BoxAction(..) = &arg.kind {
                     self.out.implied_actions.push(TemporalPred {
                         name: name.into(),
@@ -499,6 +525,7 @@ impl<'a> Proc<'a> {
         }
         let level = self.level(ir, env);
         if level <= 1 {
+            self.note_subst(ir);
             self.out.implied_inits.push(TemporalPred {
                 name: name.into(),
                 ir: ir.clone(),
@@ -618,6 +645,7 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
         props,
         out: Processed::default(),
         in_subs: false,
+        subst_loc: None,
         spec_subs: 0,
     };
     p.invariants(&names.invariants)?;

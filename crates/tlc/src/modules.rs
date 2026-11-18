@@ -973,16 +973,42 @@ pub fn fallback_override(
 /// fully normalized (errors for incomparable elements), unlike `convert`.
 pub fn tlc_eval_const(v: Value) -> VResult<Value> {
     let r = (|| -> VResult<Value> {
-        Ok(match &v {
+        let r = match &v {
             Value::Lazy(_) if v.is_enumerable() => Value::Set(v.to_set_vec()?),
             Value::FcnLambda(_) => v.to_explicit_fcn()?,
             _ => v.clone(),
-        })
+        };
+        if crate::coverage::on() {
+            crate::covcost::tlc_eval(&v, &r);
+        }
+        Ok(r)
     })();
     r.map_err(|e| match java_sig(Bi::TLCEval, false) {
         Some(sig) => wrap_override(&sig, e),
         None => e,
     })
+}
+
+/// `UnionValue.union`.
+fn eval_builtin_union(v: &Value) -> VResult<Value> {
+    if is_reducible(v) && !matches!(v, Value::Interval(..)) {
+        let outer = raw_elems(v)?;
+        if outer.iter().all(|e| {
+            matches!(e, Value::Set(_))
+                || matches!(e, Value::Lazy(l) if matches!(&**l, LazySet::Unnorm(_)))
+        }) {
+            let mut out: Vec<Value> = vec![];
+            for e in outer.iter() {
+                for x in raw_elems(e)? {
+                    if !linear_member(&out, &x)? {
+                        out.push(x);
+                    }
+                }
+            }
+            return Value::set_from(out);
+        }
+    }
+    Ok(Value::Lazy(Arc::new(LazySet::Union(v.clone()))))
 }
 
 fn is_reducible(v: &Value) -> bool {
@@ -1017,6 +1043,9 @@ fn linear_member(elems: &[Value], e: &Value) -> VResult<bool> {
 
 /// `SetEnumValue.cup` / `IntervalValue.cup` (receiver `r` is reducible).
 fn reducible_cup(r: &Value, other: &Value) -> VResult<Value> {
+    if crate::coverage::on() {
+        crate::covcost::cup(r, other);
+    }
     let elems = raw_elems(r)?;
     if elems.is_empty() {
         return Ok(other.clone());
@@ -1030,10 +1059,12 @@ fn reducible_cup(r: &Value, other: &Value) -> VResult<Value> {
         }
         return Value::set_from(out);
     }
-    Ok(Value::Lazy(Arc::new(LazySet::Cup(
-        r.clone(),
-        other.clone(),
-    ))))
+    let v = Value::Lazy(Arc::new(LazySet::Cup(r.clone(), other.clone())));
+    if crate::coverage::on() {
+        // new SetCupValue(this, set, cm)
+        crate::covcost::register(&v, crate::covcost::cm_of(r));
+    }
+    Ok(v)
 }
 
 /// `Reducible.cap` / `Reducible.diff`.
@@ -1083,26 +1114,12 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         // Tool: new SubsetValue(arg) (no check; errors surface on use).
         Subset => Value::Lazy(Arc::new(LazySet::Subset(a[0].clone()))),
         // UnionValue.union
-        Union => {
-            if is_reducible(&a[0]) && !matches!(a[0], Value::Interval(..)) {
-                let outer = raw_elems(&a[0])?;
-                if outer.iter().all(|e| {
-                    matches!(e, Value::Set(_))
-                        || matches!(e, Value::Lazy(l) if matches!(&**l, LazySet::Unnorm(_)))
-                }) {
-                    let mut out: Vec<Value> = vec![];
-                    for e in outer.iter() {
-                        for x in raw_elems(e)? {
-                            if !linear_member(&out, &x)? {
-                                out.push(x);
-                            }
-                        }
-                    }
-                    return Value::set_from(out);
-                }
-            }
-            Value::Lazy(Arc::new(LazySet::Union(a[0].clone())))
+        Union if crate::coverage::on() => {
+            let v = eval_builtin_union(&a[0])?;
+            crate::covcost::union(&a[0], &v);
+            v
         }
+        Union => eval_builtin_union(&a[0])?,
         Domain => a[0].domain()?,
         Cup => {
             if is_reducible(&a[0]) {
@@ -1110,7 +1127,12 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             } else if is_reducible(&a[1]) {
                 reducible_cup(&a[1], &a[0])?
             } else {
-                Value::Lazy(Arc::new(LazySet::Cup(a[0].clone(), a[1].clone())))
+                let v = Value::Lazy(Arc::new(LazySet::Cup(a[0].clone(), a[1].clone())));
+                if crate::coverage::on() {
+                    // new SetCupValue(arg1, arg2, cm)
+                    crate::covcost::register(&v, crate::coverage::cur());
+                }
+                v
             }
         }
         Cap => {
@@ -1443,6 +1465,9 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                     vec![ppr(&a[0])],
                 ));
             }
+            if crate::coverage::on() {
+                crate::covcost::size(&a[0]);
+            }
             Value::Int(a[0].set_size()? as i32)
         }
         // ----------------------------------------------------------------- TLC
@@ -1574,16 +1599,22 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             Value::str(&a[0].to_string())
         }
         // TLCEval.convert: toSetEnum, else toFcnRcd, else the value.
-        TLCEval | TLCEvalCtx => match &a[0] {
-            // toSetEnum() does not force normalization: keep values whose elements
-            // are not comparable (e.g. {1, "a"}) as they are.
-            v @ Value::Lazy(_) if v.is_enumerable() => match v.to_set_vec() {
-                Ok(e) => Value::Set(e),
-                Err(_) => v.clone(),
-            },
-            v @ Value::FcnLambda(_) => v.to_explicit_fcn()?,
-            v => v.clone(),
-        },
+        TLCEval | TLCEvalCtx => {
+            let r = match &a[0] {
+                // toSetEnum() does not force normalization: keep values whose elements
+                // are not comparable (e.g. {1, "a"}) as they are.
+                v @ Value::Lazy(_) if v.is_enumerable() => match v.to_set_vec() {
+                    Ok(e) => Value::Set(e),
+                    Err(_) => v.clone(),
+                },
+                v @ Value::FcnLambda(_) => v.to_explicit_fcn()?,
+                v => v.clone(),
+            };
+            if crate::coverage::on() {
+                crate::covcost::tlc_eval(&a[0], &r);
+            }
+            r
+        }
         // ---------------------------------------------------------------- TLCExt
         AssertEq => {
             // Not a Java override; kept for callers that still map it.

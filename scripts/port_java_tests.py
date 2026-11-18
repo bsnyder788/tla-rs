@@ -2150,16 +2150,7 @@ JAVA_BUILD_EXCLUDED = {
 
 # Tests whose coverage assertions depend on parts of TLC's cost model that are
 # not ported yet (reported counts/costs differ from Java TLC).
-COVERAGE_GAPS = {
-    "Github648Test": "coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported",
-    "Github648wNTest": "coverage: costs of enumerating UNION / [S -> T] values (UnionValue, SetOfFcnsValue) not ported",
-    "ETest6": "coverage: TLC also counts the evaluations of the CallStackTool replay after an error",
-    "Test17": "coverage: counts of LET / CASE / function constructs differ from TLC",
-    "Test216": "coverage: actions/properties of INSTANCEs with substitutions in invariants differ from TLC",
-    "Test52": "coverage: costs of lazy set values normalized in states (SetCupValue) not ported",
-    "Test56": "coverage: ENABLED of an INSTANCE'd operator in an implied action is not counted",
-    "Test63": "coverage: counts of INSTANCE'd operators with parameters differ from TLC",
-}
+COVERAGE_GAPS = {}
 
 # Test classes the converter cannot translate (file handling, a custom
 # resolver) whose ports are hand-written; their generated versions stay

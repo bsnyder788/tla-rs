@@ -3653,6 +3653,9 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                     ppr(whole)
                 )));
             }
+            if crate::coverage::on() {
+                crate::covcost::subset_member(s, elem);
+            }
             for x in elem.elements()?.iter() {
                 if !s.member(x)? {
                     return Ok(false);
