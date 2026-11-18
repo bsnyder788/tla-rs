@@ -528,8 +528,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tla-formatter"
+version = "0.1.0"
+dependencies = [
+ "pcal",
+ "tla-front",
+]
+
+[[package]]
 name = "tla-front"
 version = "0.1.0"
+dependencies = [
+ "pcal",
+ "regex",
+]
 
 [[package]]
 name = "tlc"
@@ -538,6 +550,7 @@ dependencies = [
  "criterion",
  "mimalloc",
  "pcal",
+ "tla-formatter",
  "tla-front",
 ]
 

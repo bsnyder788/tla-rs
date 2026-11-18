@@ -610,6 +610,19 @@ fn mc_vars(state: &McState, names: &[String], order: &[usize]) -> Vec<McVar> {
         .collect()
 }
 
+/// `MCState.asSimpleRecord()` of a state with the given variables (name,
+/// value as a string) in this order.
+pub fn mc_state_as_simple_record(variables: &[(&str, &str)]) -> String {
+    let vars: Vec<McVar> = variables
+        .iter()
+        .map(|(n, v)| McVar {
+            name: n.to_string(),
+            value: v.to_string(),
+        })
+        .collect();
+    as_simple_record(&vars)
+}
+
 /// `MCState.asSimpleRecord`.
 fn as_simple_record(vars: &[McVar]) -> String {
     let mut b = String::from("[");

@@ -4542,6 +4542,25 @@ pub(crate) fn print_trace_path_partial(
         );
         last = Some(shown);
     }
+    print_partial_state(&spec, n + 1, info, st);
+    Ok(())
+}
+
+/// The incompletely specified state `st` (variables without a value print
+/// as `null`) as state `num` of an error trace (`TLCStateInfo` of a
+/// `TLCStateMut` with null values).
+pub(crate) fn print_partial_state(spec: &Spec, num: usize, info: &str, st: &[Option<Value>]) {
+    let out = partial_state_to_string(spec, st);
+    crate::spec_te::record_partial_state(num, st);
+    mp::print_state(
+        ec::TLC_STATE_PRINT2,
+        &[num.to_string(), info.to_string(), out],
+    );
+}
+
+/// `TLCStateMut.toString()` of a state some of whose variables have no
+/// value (`null`).
+pub(crate) fn partial_state_to_string(spec: &Spec, st: &[Option<Value>]) -> String {
     let val = |v: &Option<Value>| {
         v.as_ref()
             .map(crate::pretty::ppr)
@@ -4555,12 +4574,7 @@ pub(crate) fn print_trace_path_partial(
             out.push_str(&format!("/\\ {} = {}\n", v.as_str(), val(&st[i])));
         }
     }
-    crate::spec_te::record_partial_state(n + 1, st);
-    mp::print_state(
-        ec::TLC_STATE_PRINT2,
-        &[(n + 1).to_string(), info.to_string(), out],
-    );
-    Ok(())
+    out
 }
 
 /// `TLCTrace.printTrace(s1, s2)`: the path `fps` to s1 (initial state

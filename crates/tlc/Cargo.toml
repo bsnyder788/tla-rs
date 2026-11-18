@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 tla-front = { path = "../tla-front" }
+tla-formatter = { path = "../formatter" }
 mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]

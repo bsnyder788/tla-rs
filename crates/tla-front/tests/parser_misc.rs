@@ -281,3 +281,72 @@ fn incremental_conjunction_list() {
     let e = parse_expression_fragment("  /\\ TRUE\n  /\\ FALSE\n  /\\ TRUE").unwrap();
     assert!(matches!(&e.kind, ExprKind::And(v) if v.len() == 3));
 }
+
+// ------------------------------------------- end of input (checked with the jar)
+
+/// The position of `<EOF>` (that of the last character read, as JavaCC's
+/// `SimpleCharStream` gives it) and the lexical errors at the end of the
+/// input, as `java tla2sany.SANY` reports them.
+#[test]
+fn end_of_input_errors() {
+    let cases = [
+        (
+            "op == x",
+            "Encountered \"<EOF>\" at line 2, column 7 and token \"x\"",
+        ),
+        (
+            "op == x\n",
+            "Encountered \"<EOF>\" at line 2, column 8 and token \"x\"",
+        ),
+        (
+            "op == x\r\n",
+            "Encountered \"<EOF>\" at line 2, column 9 and token \"x\"",
+        ),
+        (
+            "op == x\t",
+            "Encountered \"<EOF>\" at line 2, column 8 and token \"x\"",
+        ),
+        (
+            "op == x \\* c",
+            "Lexical error at line 2, column 13.  Encountered: <EOF> after : \"\"",
+        ),
+        (
+            "op == x (* c",
+            "Lexical error at line 2, column 13.  Encountered: <EOF> after : \"\"",
+        ),
+        (
+            "op == x (* c\n",
+            "Lexical error at line 3, column 0.  Encountered: <EOF> after : \"\"",
+        ),
+        (
+            "op == x (* c (* d *)",
+            "Encountered \"<EOF>\" at line 2, column 20 and token \"x\"",
+        ),
+        (
+            "op == x (* a\nb (* c *) d\ne",
+            "Lexical {error: EOF reached, possibly open comment starting around line 3",
+        ),
+        (
+            "op == \"abc",
+            "Lexical error at line 2, column 11.  Encountered: <EOF> after : \"\\\"abc\"",
+        ),
+        (
+            "op == \"abc\n====\n",
+            "Lexical error at line 2, column 11.  Encountered: \"\\n\" (10), after : \"\\\"abc\"",
+        ),
+        (
+            "op == \"a\\qb\"\n====\n",
+            "Lexical error at line 2, column 10.  Encountered: \"q\" (113), after : \"\\\"a\\\\\"",
+        ),
+    ];
+    for (body, expected) in cases {
+        let src = format!("---- MODULE Test ----\n{}", body);
+        let mut out = tla_front::sany::SimpleSanyOutput::new(
+            Vec::<u8>::new(),
+            tla_front::sany::LogLevel::Info,
+        );
+        assert!(tla_front::sany::parse_module_text(&mut out, &src, "Test.tla").is_none());
+        let out = String::from_utf8(out.into_inner()).unwrap();
+        assert!(out.contains(expected), "{:?}:\n{}", body, out);
+    }
+}

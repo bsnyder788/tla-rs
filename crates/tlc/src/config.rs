@@ -391,6 +391,16 @@ pub fn parse_file(path: &str) -> Result<ModelConfig, ConfigError> {
     }
 }
 
+/// `MonolithSpecExtractor.getConfig`: the configuration file of the
+/// configuration (file) name `config_file`: a monolith spec (`.tla`) is its
+/// own configuration file, otherwise `.cfg` is appended.
+pub fn get_config(config_file: &str) -> String {
+    if config_file.ends_with(".tla") {
+        return config_file.to_string();
+    }
+    format!("{}.cfg", config_file)
+}
+
 /// `MonolithSpecExtractor.config`: returns the lines between
 /// `-----* CONFIG <config_name> -----*` and the next `====...` line, trimmed.
 pub fn monolith_config(src: &str, config_name: &str) -> String {

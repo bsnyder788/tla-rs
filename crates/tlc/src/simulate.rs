@@ -34,6 +34,8 @@ pub struct SimConfig {
     pub check_deadlock: bool,
     /// `-generate` (Tool.isProbabilistic).
     pub generate: bool,
+    /// `-continue` (`TLCGlobals.continuation`).
+    pub cont: bool,
 }
 
 // ------------------------------------------------------------ TLCGet hook
@@ -575,16 +577,15 @@ impl<'m> Sim<'m> {
 
 /// `SimulationWorker.getTrace`: drop finite stuttering steps and renumber.
 fn compress(path: &[Node]) -> Vec<Node> {
-    let mut out: Vec<Node> = vec![];
-    for (i, n) in path.iter().enumerate() {
-        if i > 0 && states_equal(&path[i - 1].state, &n.state) {
-            continue;
-        }
-        let mut c = n.clone();
-        c.level = out.len() as i32 + 1;
-        out.push(c);
-    }
-    out
+    get_trace(path, |a, b| states_equal(&a.state, &b.state))
+        .into_iter()
+        .enumerate()
+        .map(|(k, i)| {
+            let mut c = path[i].clone();
+            c.level = k as i32 + 1;
+            c
+        })
+        .collect()
 }
 
 fn states_equal(a: &[Value], b: &[Value]) -> bool {
@@ -604,6 +605,10 @@ enum ErrKind {
 struct SimErr {
     kind: ErrKind,
     trace: Vec<Node>,
+    /// `TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT`: the incompletely specified
+    /// successor (and the index of its action), the last state of Java's
+    /// `getTrace(t)`.
+    partial: Option<(Vec<Option<Value>>, usize)>,
 }
 
 impl SimErr {
@@ -738,7 +743,8 @@ impl<'a, 'm> Worker<'a, 'm> {
                 };
                 return Err(SimErr {
                     kind: ErrKind::Normal(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, params),
-                    trace: path.to_vec(),
+                    trace: compress(path),
+                    partial: Some((st.to_vec(), ai)),
                 });
             }
         };
@@ -789,6 +795,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                             vec![name.clone()],
                         ),
                         trace: trace_with(tnode),
+                        partial: None,
                     });
                 }
                 Err(e) => {
@@ -799,6 +806,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                             vec![name.clone(), error_text(&e)],
                         ),
                         trace: trace_with(tnode),
+                        partial: None,
                     });
                 }
             }
@@ -816,6 +824,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                             vec![name.clone()],
                         ),
                         trace: trace_with(tnode),
+                        partial: None,
                     });
                 }
                 Err(e) => {
@@ -825,6 +834,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                             vec![name.clone(), error_text(&e)],
                         ),
                         trace: trace_with(tnode),
+                        partial: None,
                     });
                 }
             }
@@ -832,6 +842,7 @@ impl<'a, 'm> Worker<'a, 'm> {
         let rt = |e: EvalError| SimErr {
             kind: ErrKind::Runtime(e),
             trace: compress(path),
+            partial: None,
         };
         runtime().level.store(tlevel as i64, Relaxed);
         sim.set_action(&tnode);
@@ -964,6 +975,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                 return TraceOutcome::Error(SimErr {
                     kind: ErrKind::Runtime(e),
                     trace: vec![],
+                    partial: None,
                 });
             }
             if let Some(st) = SET_ELEMENT.with(|e| e.borrow_mut().take()) {
@@ -1047,6 +1059,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                         err = Some(SimErr {
                             kind: ErrKind::Runtime(e),
                             trace: compress(&path),
+                            partial: None,
                         });
                         break;
                     }
@@ -1086,6 +1099,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                     return TraceOutcome::Error(SimErr {
                         kind: ErrKind::Normal(ec::TLC_DEADLOCK_REACHED, vec![]),
                         trace: compress(&path),
+                        partial: None,
                     });
                 }
                 break;
@@ -1218,6 +1232,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                     return TraceOutcome::Error(SimErr {
                         kind: ErrKind::Runtime(e),
                         trace: compress(&path),
+                        partial: None,
                     });
                 }
                 if !next.is_empty() {
@@ -1230,6 +1245,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                     return TraceOutcome::Error(SimErr {
                         kind: ErrKind::Normal(ec::TLC_DEADLOCK_REACHED, vec![]),
                         trace: compress(&path),
+                        partial: None,
                     });
                 }
                 break;
@@ -1272,6 +1288,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                         return TraceOutcome::Error(SimErr {
                             kind: ErrKind::Runtime(e),
                             trace,
+                            partial: None,
                         })
                     }
                 }
@@ -1283,12 +1300,14 @@ impl<'a, 'm> Worker<'a, 'm> {
                     return TraceOutcome::Error(SimErr {
                         kind: ErrKind::Live(ce),
                         trace,
+                        partial: None,
                     })
                 }
                 Err(e) => {
                     return TraceOutcome::Error(SimErr {
                         kind: ErrKind::Runtime(e),
                         trace,
+                        partial: None,
                     })
                 }
             }
@@ -1329,6 +1348,57 @@ impl<'a, 'm> Worker<'a, 'm> {
         }
         out.push_str("=================================================\n");
         let _ = std::fs::write(&name, out);
+    }
+
+    /// `SimulationWorker.run` (`simulateAndReport` until it returns false):
+    /// `report` receives what Java's worker puts on its result queue (`None`
+    /// is `SimulationWorkerResult.OK`) and returns false to interrupt the
+    /// worker (`setStopped`). An exception (evaluation error, liveness
+    /// violation) ends the worker without an OK result.
+    fn run_reporting(
+        &mut self,
+        inits: &mut Vec<Arc<Vec<Value>>>,
+        report: &mut dyn FnMut(Option<SimErr>) -> bool,
+    ) {
+        loop {
+            let tc = self.trace_cnt;
+            with_shared(|s| {
+                s.gen_traces += 1;
+                s.in_worker = true;
+                s.worker_id = self.id as i32;
+                s.trace_cnt = tc + 1;
+            });
+            runtime().diameter.store(tc + 1, Relaxed);
+            let r = if crate::debug::configured() {
+                self.explore_random_trace(inits)
+            } else {
+                self.simulate_random_trace(inits)
+            };
+            self.trace_cnt += 1;
+            match r {
+                TraceOutcome::Error(e) => {
+                    let exception = !matches!(e.kind, ErrKind::Normal(..));
+                    let go_on = report(Some(e));
+                    if exception {
+                        return;
+                    }
+                    if !go_on {
+                        // checkForInterrupt: InterruptedException.
+                        report(None);
+                        return;
+                    }
+                }
+                TraceOutcome::Stopped => {
+                    report(None);
+                    return;
+                }
+                TraceOutcome::Done => {}
+            }
+            if self.trace_cnt >= self.cfg.num {
+                report(None);
+                return;
+            }
+        }
     }
 
     /// `SimulationWorker.run`: returns the first error (if any).
@@ -1381,6 +1451,14 @@ impl<'a, 'm> Worker<'a, 'm> {
             }
         }
     }
+}
+
+/// `Simulator.isNonContinuableError`: errors that end the simulation even
+/// with `-continue` (they likely indicate a bug in the spec).
+fn is_non_continuable_error(code: i32) -> bool {
+    code == ec::TLC_INVARIANT_EVALUATION_FAILED
+        || code == ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED
+        || code == ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT
 }
 
 /// Startup banner (`TLC_MODE_SIMU`).
@@ -1447,20 +1525,9 @@ fn print_eval_error(e: &EvalError) -> i32 {
     }
 }
 
-/// `Simulator.simulate` (after the constructor). `rng` is the main generator
-/// (already seeded with seed/aril). Returns the EC error code (0 = success).
-pub fn simulate(
-    m: &Model,
-    live: Option<&LiveCheck>,
-    cfg: &SimConfig,
-    mut rng: RandomGenerator,
-) -> i32 {
-    let sim = Sim::new(m);
-
-    let spec = sim.spec.clone();
-    let workers = cfg.workers.max(1);
-    let seeds: Vec<i64> = (0..workers).map(|_| rng.next_long()).collect();
-    let max_depth = if cfg.depth < 0 { i32::MAX } else { cfg.depth };
+/// The state the simulator's workers share (statistics, `TLCGet`'s view).
+fn install_shared(sim: &Sim, cfg: &SimConfig, workers: usize, max_depth: i32) {
+    let spec = &sim.spec;
     *SHARED.lock().unwrap() = Some(Shared {
         depth: if max_depth == i32::MAX { -1 } else { max_depth },
         traces_cfg: (workers as i64).wrapping_mul(cfg.num) as i32,
@@ -1482,6 +1549,23 @@ pub fn simulate(
         action_recs: sim.action_recs.clone(),
         vars: spec.vars.clone(),
     });
+}
+
+/// `Simulator.simulate` (after the constructor). `rng` is the main generator
+/// (already seeded with seed/aril). Returns the EC error code (0 = success).
+pub fn simulate(
+    m: &Model,
+    live: Option<&LiveCheck>,
+    cfg: &SimConfig,
+    mut rng: RandomGenerator,
+) -> i32 {
+    let sim = Sim::new(m);
+
+    let spec = sim.spec.clone();
+    let workers = cfg.workers.max(1);
+    let seeds: Vec<i64> = (0..workers).map(|_| rng.next_long()).collect();
+    let max_depth = if cfg.depth < 0 { i32::MAX } else { cfg.depth };
+    install_shared(&sim, cfg, workers, max_depth);
     *crate::modules::TLCGET_HOOK.write().unwrap() = Some(sim_tlcget);
     let _guard = HookGuard;
     runtime().diameter.store(0, Relaxed);
@@ -1683,7 +1767,30 @@ pub fn simulate(
         };
         // SimulationWorker is an IdThread: its own TLCSet registers.
         crate::modules::set_worker_id(Some(id));
-        let r = w.run(&mut inits);
+        let r = if cfg.cont {
+            // Simulator.simulate(initStates) with TLCGlobals.continuation:
+            // print each safety violation and keep going; stop at an
+            // exception or a non-continuable error (printed below).
+            let mut stop: Option<SimErr> = None;
+            w.run_reporting(&mut inits, &mut |res| match res {
+                None => true,
+                Some(e) => match &e.kind {
+                    ErrKind::Normal(code, params) if !is_non_continuable_error(*code) => {
+                        mp::print_error(*code, params);
+                        print_behavior(&sim, &e.trace, e.partial.as_ref(), max_depth);
+                        summary(aril);
+                        true
+                    }
+                    _ => {
+                        stop = Some(e);
+                        false
+                    }
+                },
+            });
+            stop
+        } else {
+            w.run(&mut inits)
+        };
         crate::modules::set_worker_id(None);
         if let Some(e) = r {
             result = Some(e);
@@ -1710,16 +1817,16 @@ pub fn simulate(
                         Some(&error_text(e)),
                     )],
                 );
-                print_behavior(&sim, &err.trace, max_depth);
+                print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth);
                 summary(aril);
             }
             ErrKind::Runtime(e) => {
                 print_eval_error(e);
-                print_behavior(&sim, &err.trace, max_depth);
+                print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth);
             }
             ErrKind::Normal(code, params) => {
                 mp::print_error(*code, params);
-                print_behavior(&sim, &err.trace, max_depth);
+                print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth);
                 summary(aril);
             }
         }
@@ -1746,27 +1853,34 @@ pub fn simulate(
     error_code
 }
 
-/// `Simulator.printBehavior(StateVec)`.
-fn print_behavior(sim: &Sim, trace: &[Node], max_depth: i32) {
-    if trace.is_empty() {
+/// `Simulator.printBehavior(StateVec)`; `partial` is the incompletely
+/// specified last state of the behavior (if any).
+fn print_behavior(
+    sim: &Sim,
+    trace: &[Node],
+    partial: Option<&(Vec<Option<Value>>, usize)>,
+    max_depth: i32,
+) {
+    if trace.is_empty() && partial.is_none() {
         return;
     }
     if max_depth == i32::MAX {
         mp::print_message(ec::TLC_ERROR_STATE, &[]);
-        let last = trace.last().unwrap();
-        mp::print_state(
-            ec::TLC_STATE_PRINT1,
-            &[
-                String::new(),
-                crate::checker::state_to_string(&sim.spec, &last.state),
-            ],
-        );
+        let text = match partial {
+            Some((st, _)) => crate::checker::partial_state_to_string(&sim.spec, st),
+            None => crate::checker::state_to_string(&sim.spec, &trace.last().unwrap().state),
+        };
+        mp::print_state(ec::TLC_STATE_PRINT1, &[String::new(), text]);
         return;
     }
     mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
     let nodes: Vec<&Node> = trace.iter().collect();
     let n = nodes.len();
     sim.print_nodes(&nodes, &|i| Some((i + 1).min(n - 1)));
+    if let Some((st, ai)) = partial {
+        let info = sim.m.actions[*ai].location(&sim.spec);
+        crate::checker::print_partial_state(&sim.spec, n + 1, &info, st);
+    }
 }
 
 /// Entry point from the driver (TLC.process, RunMode.SIMULATE): seeds the
@@ -1792,6 +1906,176 @@ pub fn run(
         workers: opts.workers,
         check_deadlock: built.model.check_deadlock,
         generate: opts.sim.generate,
+        cont: opts.cont,
     };
     simulate(&built.model, live, &cfg, rng)
+}
+
+// ------------------------------------------------- SimulationWorker (API)
+
+/// A state of a `SimulationWorkerError`'s `stateTrace`: the values of the
+/// variables (`None`: the variable has no value) and the state's level.
+#[derive(Clone, Debug)]
+pub struct WorkerTraceState {
+    pub vals: Vec<Option<Value>>,
+    pub level: i32,
+}
+
+/// `SimulationWorkerError`.
+#[derive(Debug)]
+pub struct SimulationWorkerError {
+    /// `errorCode` (0 for an exception).
+    pub error_code: i32,
+    pub parameters: Vec<String>,
+    pub state_trace: Vec<WorkerTraceState>,
+    /// The message of the exception (evaluation error, liveness violation)
+    /// that ended the worker.
+    pub exception: Option<String>,
+}
+
+/// `SimulationWorkerResult`: `None` is `SimulationWorkerResult.OK`.
+pub type SimulationWorkerResult = Option<SimulationWorkerError>;
+
+/// The statistics a worker updates (`numOfGenStates`, `numOfGenTraces`,
+/// `m2AndMean`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorkerStatistics {
+    pub num_of_gen_states: i64,
+    pub num_of_gen_traces: i64,
+    pub m2_and_mean: i64,
+}
+
+impl SimErr {
+    fn to_worker_error(&self) -> SimulationWorkerError {
+        let mut state_trace: Vec<WorkerTraceState> = self
+            .trace
+            .iter()
+            .map(|n| WorkerTraceState {
+                vals: n.state.iter().cloned().map(Some).collect(),
+                level: n.level,
+            })
+            .collect();
+        if let Some((st, _)) = &self.partial {
+            let level = self.trace.last().map_or(1, |n| n.level + 1);
+            state_trace.push(WorkerTraceState {
+                vals: st.clone(),
+                level,
+            });
+        }
+        let (error_code, parameters, exception) = match &self.kind {
+            ErrKind::Normal(c, p) => (*c, p.clone(), None),
+            ErrKind::Live(_) => (0, vec![], Some("LiveException".to_string())),
+            ErrKind::Runtime(e) => (0, vec![], Some(error_text(e))),
+        };
+        SimulationWorkerError {
+            error_code,
+            parameters,
+            state_trace,
+            exception,
+        }
+    }
+}
+
+/// `new SimulationWorker(0, tool, resultQueue, seed, maxTraceDepth,
+/// maxTraceNum, checkDeadlock, null, liveCheck)`, `start(initStates)` and
+/// `join()`: generates behaviors from `init_states` on the current thread.
+/// `result_queue` receives the worker's results in order; it returns false
+/// to interrupt the worker (`worker.interrupt()`). Returns the statistics.
+#[allow(clippy::too_many_arguments)]
+pub fn run_simulation_worker(
+    m: &Model,
+    live: Option<&LiveCheck>,
+    init_states: &[Vec<Value>],
+    seed: i64,
+    max_trace_depth: i32,
+    max_trace_num: i64,
+    check_deadlock: bool,
+    result_queue: &mut dyn FnMut(SimulationWorkerResult) -> bool,
+) -> WorkerStatistics {
+    let sim = Sim::new(m);
+    let cfg = SimConfig {
+        depth: max_trace_depth,
+        num: max_trace_num,
+        file: None,
+        seed,
+        aril: 0,
+        workers: 1,
+        check_deadlock,
+        generate: false,
+        cont: false,
+    };
+    install_shared(&sim, &cfg, 1, max_trace_depth);
+    *crate::modules::TLCGET_HOOK.write().unwrap() = Some(sim_tlcget);
+    let _guard = HookGuard;
+    let mut inits: Vec<Arc<Vec<Value>>> = init_states.iter().cloned().map(Arc::new).collect();
+    let mut progress = Progress {
+        last: std::time::Instant::now(),
+    };
+    let mut w = Worker {
+        sim: &sim,
+        id: 0,
+        rng: RandomGenerator::new(seed),
+        cfg: &cfg,
+        max_depth: max_trace_depth,
+        live,
+        trace_cnt: 0,
+        progress: &mut progress,
+        drain_deadline: None,
+    };
+    crate::modules::set_worker_id(Some(0));
+    w.run_reporting(&mut inits, &mut |r| {
+        result_queue(r.map(|e| e.to_worker_error()))
+    });
+    crate::modules::set_worker_id(None);
+    with_shared(|s| WorkerStatistics {
+        num_of_gen_states: s.gen_states,
+        num_of_gen_traces: s.gen_traces,
+        m2_and_mean: s.welford,
+    })
+    .unwrap_or_default()
+}
+
+/// `SimulationWorker.getTrace(t)` for the behavior `states` (the initial
+/// state first, `t` last, each state the predecessor of the next): the
+/// indices of the states of the returned trace, from which the finite
+/// stuttering steps (a state equal to its predecessor) are dropped. The
+/// i-th state of the trace gets level i + 1 and the (i-1)-th as its
+/// predecessor.
+pub fn get_trace<S>(states: &[S], equals: impl Fn(&S, &S) -> bool) -> Vec<usize> {
+    let mut out = Vec::with_capacity(states.len());
+    for (i, t) in states.iter().enumerate() {
+        if i > 0 && equals(t, &states[i - 1]) {
+            continue;
+        }
+        out.push(i);
+    }
+    out
+}
+
+/// `Simulator.printBehavior(TLCRuntimeException, StateVec)` of a simulator
+/// for `m` that runs with `-depth trace_depth` (-1: unbounded): prints the
+/// exception and the behavior `trace` (the initial state first).
+pub fn print_behavior_with_exception(
+    m: &Model,
+    trace_depth: i32,
+    exception: &EvalError,
+    trace: &[Vec<Value>],
+) {
+    let sim = Sim::new(m);
+    let max_depth = if trace_depth < 0 {
+        i32::MAX
+    } else {
+        trace_depth
+    };
+    let nodes: Vec<Node> = trace
+        .iter()
+        .enumerate()
+        .map(|(i, s)| Node {
+            state: Arc::new(s.clone()),
+            level: i as i32 + 1,
+            action: None,
+        })
+        .collect();
+    print_eval_error(exception);
+    print_behavior(&sim, &nodes, None, max_depth);
 }

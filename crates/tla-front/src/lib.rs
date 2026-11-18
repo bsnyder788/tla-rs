@@ -6,10 +6,13 @@
 pub mod ast;
 mod gen_expr;
 mod generator;
+pub mod incremental;
 pub mod intern;
 mod level;
 pub mod lexer;
+pub mod location;
 pub mod parser;
+pub mod sany;
 pub mod selectors;
 pub mod semantic;
 pub mod varorder;
@@ -53,6 +56,56 @@ pub const STANDARD_MODULES: &[(&str, &str)] = &[
         include_str!("../std/_TLAPlusCounterExample.tla"),
     ),
 ];
+
+/// What module loading did, in order (`SpecObj.loadSpec`): the files it
+/// parsed (`ParseUnit.parseFile`, "Parsing file ...") and the EXTENDS
+/// relations it resolved (each one validates the extended module's PlusCal
+/// translation, `SpecObj.validateParseUnit`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadEvent {
+    /// A module file is about to be parsed: the module's name and where it
+    /// was found.
+    Parse {
+        module: String,
+        source: ModuleSource,
+    },
+    /// A module named in an EXTENDS was resolved.
+    Extends { module: String },
+}
+
+/// Where a module's source was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModuleSource {
+    /// A file in a directory of the search path (the path as looked up).
+    File(PathBuf),
+    /// One of the bundled standard modules ([`STANDARD_MODULES`]).
+    Bundled,
+    /// A module defined after the root module in the root file
+    /// (`MonolithSpecExtractor`).
+    Monolith(PathBuf),
+}
+
+thread_local! {
+    static LOAD_LOG: std::cell::RefCell<Option<Vec<LoadEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (which loads a spec on this thread) and returns the
+/// [`LoadEvent`]s of the module loading it did.
+pub fn with_load_log<R>(f: impl FnOnce() -> R) -> (R, Vec<LoadEvent>) {
+    let saved = LOAD_LOG.with(|l| l.borrow_mut().replace(vec![]));
+    let r = f();
+    let events = LOAD_LOG.with(|l| std::mem::replace(&mut *l.borrow_mut(), saved));
+    (r, events.unwrap_or_default())
+}
+
+fn log_load_event(e: LoadEvent) {
+    LOAD_LOG.with(|l| {
+        if let Some(v) = l.borrow_mut().as_mut() {
+            v.push(e);
+        }
+    });
+}
 
 /// `tla2sany.drivers.SANY.version`.
 pub const SANY_VERSION: &str = "Version 2.2 created 08 July 2020";
@@ -652,6 +705,11 @@ fn load_with(
             );
             register(&mut set, md);
         }
+        if is_ext {
+            log_load_event(LoadEvent::Extends {
+                module: dep.clone(),
+            });
+        }
         let from_pu = file_module_of(&set, &from);
         if is_ext {
             pu_ext.entry(from_pu).or_default().push(dep.clone());
@@ -748,6 +806,18 @@ fn circular_path(
 }
 
 /// Extendees, instancees and inner modules of a module (`ModulePointer`).
+/// `TLAplusParser.dependencies()`: the modules a module EXTENDS and
+/// INSTANCEs (without its nested modules), in that order.
+pub fn module_dependencies(m: &Module) -> Vec<String> {
+    let (mut ext, inst, _) = relatives(m);
+    for i in inst {
+        if !ext.contains(&i) {
+            ext.push(i);
+        }
+    }
+    ext
+}
+
 fn relatives(m: &Module) -> (Vec<String>, Vec<String>, Vec<Rc<Module>>) {
     let mut inst = vec![];
     let mut inner = vec![];
@@ -872,17 +942,29 @@ fn find_module(
     for dir in search_path {
         let p = dir.join(format!("{}.tla", name));
         if p.exists() {
+            log_load_event(LoadEvent::Parse {
+                module: name.to_string(),
+                source: ModuleSource::File(p.clone()),
+            });
             let m = parse_file(&p)?;
             check_file_name(&m, &p)?;
             return Ok(m);
         }
     }
     if let Some((_, src)) = STANDARD_MODULES.iter().find(|(n, _)| *n == name) {
+        log_load_event(LoadEvent::Parse {
+            module: name.to_string(),
+            source: ModuleSource::Bundled,
+        });
         return parse_source(src, &format!("{}.tla", name));
     }
     if let Some(rf) = root_file {
         if let Ok(text) = std::fs::read_to_string(rf) {
             if let Some(src) = extract_monolith_module(&text, name) {
+                log_load_event(LoadEvent::Parse {
+                    module: name.to_string(),
+                    source: ModuleSource::Monolith(rf.to_path_buf()),
+                });
                 return parse_source(&src, &rf.display().to_string());
             }
         }

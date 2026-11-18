@@ -6,3 +6,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+pcal = { path = "../pcal" }
+regex = "1"

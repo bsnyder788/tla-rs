@@ -33,6 +33,45 @@ fn check_corpus(file: &str) {
     );
 }
 
+/// `SemanticErrorCorpusTests.parse` for the warnings of the parsing phase
+/// (the PlusCal translation checks 4803-4805, `SpecObj.validateParseUnit`):
+/// `SANY.frontEndParse` with the PlusCal validation, whose messages are the
+/// result when there are any.
+fn check_corpus_parse_phase(file: &str) {
+    use tla_front::sany::{self, LogLevel, RecordedSanyOutput, SanySettings, SpecObj};
+    let name = file.trim_end_matches(".tla");
+    let expected: u32 = name[1..5].parse().unwrap();
+    let path = dir("tests/semantic/error_corpus").join(file);
+    let mut spec = SpecObj::new(
+        &path.display().to_string(),
+        Some(vec![path.parent().unwrap().to_path_buf()]),
+    );
+    let mut out = RecordedSanyOutput::new(LogLevel::Info);
+    let settings = SanySettings::new(
+        false,
+        true,
+        true,
+        true,
+        Default::default(),
+        Default::default(),
+    );
+    sany::parse(&mut spec, &mut out, &settings);
+    let log = &spec.parse_errors;
+    assert!(log.num_messages() > 0, "{}", out);
+    assert_eq!(
+        log.is_failure(),
+        severity(expected) == ErrorLevel::Error,
+        "{}",
+        log
+    );
+    assert!(
+        log.messages().iter().any(|m| m.code == expected),
+        "expected {} in:\n{}",
+        expected,
+        log
+    );
+}
+
 #[test]
 fn corpus_e4200_instance_test() {
     check_corpus("E4200_Instance_Test.tla");
@@ -624,21 +663,18 @@ fn corpus_w4802_pre_test() {
 }
 
 #[test]
-#[ignore = "needs the PlusCal translator: the checksum is computed over the PlusCal AST (pcal.Validator)"]
 fn corpus_w4803_test() {
-    check_corpus("W4803_Test.tla");
+    check_corpus_parse_phase("W4803_Test.tla");
 }
 
 #[test]
-#[ignore = "needs the PlusCal translator: the checksum is computed over the PlusCal AST (pcal.Validator)"]
 fn corpus_w4804_test() {
-    check_corpus("W4804_Test.tla");
+    check_corpus_parse_phase("W4804_Test.tla");
 }
 
 #[test]
-#[ignore = "needs the PlusCal translator: the checksum is computed over the PlusCal AST (pcal.Validator)"]
 fn corpus_w4805_test() {
-    check_corpus("W4805_Test.tla");
+    check_corpus_parse_phase("W4805_Test.tla");
 }
 
 /// SemanticCorpusTests: every corpus module must analyze without errors or

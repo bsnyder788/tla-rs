@@ -416,9 +416,38 @@ pub struct Lexer<'a> {
     pos: usize,
     line: u32,
     col: u32,
+    /// The position JavaCC's `SimpleCharStream` gives the last character
+    /// read (that of the `<EOF>` token): a tab's is the last column it
+    /// spans, a line terminator's the column after the line's last char.
+    last: Option<(u32, u32)>,
     /// When set, the comments (JavaCC special tokens) seen since the last
     /// token, and the comments preceding each token produced so far.
     comments: Option<(Vec<String>, Vec<Vec<String>>)>,
+}
+
+/// JavaCC's `TokenMgrError.addEscapes`.
+fn add_escapes(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '"' => out.push_str("\\\""),
+            '\'' => out.push_str("\\'"),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+                let mut b = [0u16; 2];
+                for u in c.encode_utf16(&mut b) {
+                    out.push_str(&format!("\\u{:04x}", u));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn is_letter(c: u8) -> bool {
@@ -435,6 +464,7 @@ impl<'a> Lexer<'a> {
             pos: 0,
             line: 1,
             col: 1,
+            last: None,
             comments: None,
         }
     }
@@ -458,24 +488,53 @@ impl<'a> Lexer<'a> {
         let c = self.peek(0);
         self.pos += 1;
         if c == b'\n' {
+            self.last = Some((self.line, self.col));
             self.line += 1;
             self.col = 1;
         } else if c == b'\r' {
+            self.last = Some((self.line, self.col));
             // JavaCC treats "\r" (and "\r\n") as a line terminator.
             if self.peek(0) != b'\n' {
                 self.line += 1;
                 self.col = 1;
+            } else {
+                // The "\n" of "\r\n" is in the next column.
+                self.col += 1;
             }
         } else if c == b'\t' {
             // SANY (JavaCC SimpleCharStream) uses a tab size of 8.
             let c0 = self.col - 1;
             self.col = c0 + (8 - (c0 % 8)) + 1;
+            self.last = Some((self.line, self.col - 1));
         } else if (c & 0xC0) == 0x80 {
             // UTF-8 continuation byte: does not advance the column.
         } else {
+            self.last = Some((self.line, self.col));
             self.col += 1;
         }
         c
+    }
+
+    /// JavaCC's `TokenMgrError.LexicalError` for an unexpected end of
+    /// input: positioned after the last character read (the start of the
+    /// next line, column 0, after a line terminator).
+    fn eof_lex_err(&self) -> LexError {
+        let (l, c) = self.eof_pos();
+        let nl = matches!(self.src.last(), Some(b'\n' | b'\r'));
+        let (line, col) = if nl { (l + 1, 0) } else { (l, c + 1) };
+        LexError {
+            msg: format!(
+                "Lexical error at line {}, column {}.  Encountered: <EOF> after : \"\"",
+                line, col
+            ),
+            line,
+            col,
+        }
+    }
+
+    /// The position of the `<EOF>` token at the end of the input.
+    fn eof_pos(&self) -> (u32, u32) {
+        self.last.unwrap_or((self.line, self.col))
     }
 
     fn bump_n(&mut self, n: usize) {
@@ -500,7 +559,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_err(&self, ch: Option<char>) -> LexError {
         let enc = match ch {
-            Some(c) => format!("\"{}\" ({})", c.escape_default(), c as u32),
+            Some(c) => format!("\"{}\" ({}),", add_escapes(&c.to_string()), c as u32),
             None => "<EOF>".to_string(),
         };
         LexError {
@@ -553,6 +612,10 @@ impl<'a> Lexer<'a> {
                 while !self.at_end() && self.peek(0) != b'\n' && self.peek(0) != b'\r' {
                     self.bump();
                 }
+                if self.at_end() {
+                    // An end-of-line comment needs its line terminator.
+                    return Err(self.eof_lex_err());
+                }
                 if self.comments.is_some() && !self.at_end() {
                     // The special token includes the line terminator.
                     let n = if self.peek(0) == b'\r' && self.peek(1) == b'\n' {
@@ -563,17 +626,28 @@ impl<'a> Lexer<'a> {
                     self.special(start, self.pos + n);
                 }
             } else if c == b'(' && self.peek(1) == b'*' {
-                let l = self.line;
                 // SANY's IN_COMMENT/EMBEDDED states: every nested `(*` and
                 // every `*)` ends a special token.
                 let mut seg = self.pos;
+                let mut seg_line = self.line;
                 self.bump_n(2);
                 let mut depth = 1;
                 while depth > 0 {
                     if self.at_end() {
+                        if self.pos == seg {
+                            // The input ends between two special tokens:
+                            // the token manager returns <EOF>.
+                            return Ok(());
+                        }
+                        // TLAplusParser.parse: a lexical error at EOF is
+                        // reported as an open comment if the unfinished
+                        // token spans lines.
+                        if self.eof_pos().0 == seg_line {
+                            return Err(self.eof_lex_err());
+                        }
                         return Err(LexError {
-                            msg: format!("Lexical {{error: EOF reached, possibly open comment starting around line {}", l),
-                            line: l,
+                            msg: format!("Lexical {{error: EOF reached, possibly open comment starting around line {}", seg_line),
+                            line: seg_line,
                             col: 0,
                         });
                     }
@@ -582,15 +656,17 @@ impl<'a> Lexer<'a> {
                         depth += 1;
                         if self.comments.is_some() {
                             self.special(seg, self.pos);
-                            seg = self.pos;
                         }
+                        seg = self.pos;
+                        seg_line = self.line;
                     } else if self.peek(0) == b'*' && self.peek(1) == b')' {
                         self.bump_n(2);
                         depth -= 1;
                         if self.comments.is_some() {
                             self.special(seg, self.pos);
-                            seg = self.pos;
                         }
+                        seg = self.pos;
+                        seg_line = self.line;
                     } else {
                         self.bump();
                     }
@@ -609,6 +685,7 @@ impl<'a> Lexer<'a> {
             self.skip_ws_and_comments()?;
             let (line, col) = (self.line, self.col);
             if self.at_end() {
+                let (line, col) = self.eof_pos();
                 out.push(Token {
                     tok: Tok::Eof,
                     line,
@@ -653,6 +730,7 @@ impl<'a> Lexer<'a> {
             self.skip_ws_and_comments()?;
             let (line, col) = (self.line, self.col);
             if self.at_end() {
+                let (line, col) = self.eof_pos();
                 out.push(Token {
                     tok: Tok::Eof,
                     line,
@@ -927,20 +1005,22 @@ impl<'a> Lexer<'a> {
 
     fn string(&mut self) -> Result<Tok, LexError> {
         let (sl, sc) = (self.line, self.col);
+        let start = self.pos;
         self.bump();
         let mut s = String::new();
         loop {
             if self.at_end() || self.peek(0) == b'\n' || self.peek(0) == b'\r' {
                 return Err(LexError {
                     msg: format!(
-                        "Lexical error at line {}, column {}.  Encountered: {} after : \"\"",
+                        "Lexical error at line {}, column {}.  Encountered: {} after : \"{}\"",
                         self.line,
                         self.col,
                         if self.at_end() {
                             "<EOF>".to_string()
                         } else {
-                            "\"\\n\" (10)".to_string()
-                        }
+                            "\"\\n\" (10),".to_string()
+                        },
+                        add_escapes(&String::from_utf8_lossy(&self.src[start..self.pos]))
                     ),
                     line: sl,
                     col: sc,
@@ -963,7 +1043,14 @@ impl<'a> Lexer<'a> {
                         b'f' => '\x0c',
                         _ => {
                             self.bump();
-                            return Err(self.lex_err(self.cur_char()));
+                            let mut e = self.lex_err(self.cur_char());
+                            let after = String::from_utf8_lossy(&self.src[start..self.pos]);
+                            e.msg = e.msg.replacen(
+                                "after : \"\"",
+                                &format!("after : \"{}\"", add_escapes(&after)),
+                                1,
+                            );
+                            return Err(e);
                         }
                     };
                     self.bump_n(2);

@@ -7,7 +7,8 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
   (one Rust `#[test]` per Java `@Test`, incl. inherited ones). Tests the converter cannot translate
   are emitted with `#[ignore = "port: <reason>"]` and `// TODO port` comments.
 * Unit tests of pure functions (values, FP64) are ported by hand into `crates/tlc/tests/unit_*.rs`.
-* SANY parser/semantic tests are ported (mostly data-driven) in `crates/tla-front/tests/`.
+* SANY parser/semantic tests are ported (mostly data-driven) in `crates/tla-front/tests/`, the PlusCal
+  translator's unit tests in `crates/pcal/tests/` (those that also run SANY in `crates/tla-front/tests/`).
 * Everything else is listed as *not yet ported* with a note.
 
 ## Totals
@@ -15,10 +16,10 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
 | ModelCheckerTestCase (generated) | 706 | 708 | 708 | 94 |
-| Unit tests ported by hand | 30 | 304 | 304 | 13 |
-| Ported in `crates/tla-front/tests` (data-driven) | 29 | 75 | see below | see below |
-| Not yet ported | 125 | 796 | 0 | - |
-| **All** | 890 | 1883 | 1012 | 107 |
+| Unit tests ported by hand | 45 | 430 | 439 | 17 |
+| Ported elsewhere (`crates/tla-front/tests`, `crates/pcal/tests`, `crates/formatter/tests`, ...) | 75 | 310 | see below | see below |
+| Not yet ported | 64 | 435 | 0 | - |
+| **All** | 890 | 1883 | 1147 | 111 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -767,52 +768,52 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 
 | Java class | Tests | Rust location | Status |
 |---|---:|---|---|
-| `formatter.AstVerificationTest` | 8 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.BlockCommentFormattingTest` | 2 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.CommentsTest` | 21 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.FormatConfigTest` | 12 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.FormatterE2ETest` | 19 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.InfixConjAlignmentTest` | 9 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.InputFolderTest` | 9 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.MainTest` | 4 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.SubmodulesTest` | 1 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.TlaDocBuilderTest` | 6 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.TlaPlusExamplesSemanticPreservationTest` | 1 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.AssumptionConstructTest` | 8 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.BoundedQuantConstructTest` | 3 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.ExceptSpecConstructTest` | 4 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.ExtendsConstructTest` | 8 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.FairnessExprConstructTest` | 3 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.FcnConstConstructTest` | 3 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.IfThenElseConstructTest` | 2 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.InfixExprConstructTest` | 2 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.MaybeBoundConstructTest` | 2 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.ModuleConstructTest` | 2 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.OperatorConstructTest` | 10 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.PickStepConstructTest` | 2 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.PrefixExprConstructTest` | 5 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.ProofConstructTest` | 15 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.StringConstructTest` | 3 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.SubsetOfConstructTest` | 4 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
-| `formatter.constructs.impl.TimesConstructTest` | 4 | - | not yet ported: TLA+ source formatter (tlaplus formatter): no Rust counterpart yet |
+| `formatter.AstVerificationTest` | 8 | `crates/formatter/tests/ast_verification.rs` | hand-ported (8 tests) |
+| `formatter.BlockCommentFormattingTest` | 2 | `crates/formatter/tests/block_comment_formatting.rs` | hand-ported (2 tests) |
+| `formatter.CommentsTest` | 21 | `crates/formatter/tests/comments.rs` | hand-ported (21 tests) |
+| `formatter.FormatConfigTest` | 12 | `crates/formatter/tests/format_config.rs` | hand-ported (12 tests) |
+| `formatter.FormatterE2ETest` | 19 | `crates/formatter/tests/formatter_e2e.rs` | hand-ported (19 tests) |
+| `formatter.InfixConjAlignmentTest` | 9 | `crates/formatter/tests/infix_conj_alignment.rs` | hand-ported (9 tests) |
+| `formatter.InputFolderTest` | 9 | `crates/formatter/tests/input_folder.rs` | hand-ported (9 tests, resources in tests/resources) |
+| `formatter.MainTest` | 4 | `crates/formatter/tests/main_cli.rs` | hand-ported (4 tests) |
+| `formatter.SubmodulesTest` | 1 | `crates/formatter/tests/input_folder.rs` | hand-ported (1 test) |
+| `formatter.TlaDocBuilderTest` | 6 | `crates/formatter/tests/tla_doc_builder.rs` | hand-ported (6 tests) |
+| `formatter.TlaPlusExamplesSemanticPreservationTest` | 1 | `crates/formatter/tests/examples_semantic_preservation.rs` | hand-ported (excluded from Java's build; runs when TLAPLUS_EXAMPLES_PATH is set) |
+| `formatter.constructs.impl.AssumptionConstructTest` | 8 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.BoundedQuantConstructTest` | 3 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.ExceptSpecConstructTest` | 4 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.ExtendsConstructTest` | 8 | `crates/formatter/tests/constructs.rs` | hand-ported (8 tests, 4 ignored: they need the tlapm library on TLA_LIBRARY, Java skips them too) |
+| `formatter.constructs.impl.FairnessExprConstructTest` | 3 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.FcnConstConstructTest` | 3 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.IfThenElseConstructTest` | 2 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.InfixExprConstructTest` | 2 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.MaybeBoundConstructTest` | 2 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.ModuleConstructTest` | 2 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.OperatorConstructTest` | 10 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.PickStepConstructTest` | 2 | `crates/formatter/tests/constructs_tlaps.rs` | hand-ported (2 tests; TLAPS.tla from test-model/VoteProof on TLA_LIBRARY) |
+| `formatter.constructs.impl.PrefixExprConstructTest` | 5 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.ProofConstructTest` | 15 | `crates/formatter/tests/constructs_tlaps.rs` | hand-ported (15 tests; TLAPS.tla from test-model/VoteProof on TLA_LIBRARY) |
+| `formatter.constructs.impl.StringConstructTest` | 3 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.SubsetOfConstructTest` | 4 | `crates/formatter/tests/constructs.rs` | hand-ported |
+| `formatter.constructs.impl.TimesConstructTest` | 4 | `crates/formatter/tests/constructs.rs` | hand-ported |
 | `org.apache.commons.math3.primes.TLCPrimesTest` | 4 | - | not yet ported: vendored third-party library test: out of scope |
-| `pcal.AssignmentToUndeclaredVariableTest` | 7 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.CallGotoUnlabeledTest` | 1 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.DivergenceTest` | 10 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.Github358` | 1 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.MissingBodyInWhileTest` | 1 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.MissingBodyInWithTest` | 1 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.OptionalSemicolonTest` | 4 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.PcalParamsTest` | 3 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.UnhandledInvalidSyntaxTest` | 2 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
-| `pcal.parser.PlusCalSyntaxCorpusTests` | 2 | - | not yet ported: PlusCal translator unit tests: the translator is ported (crates/pcal, verified byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not |
+| `pcal.AssignmentToUndeclaredVariableTest` | 7 | `crates/pcal/tests/trans.rs` | hand-ported (7 tests) |
+| `pcal.CallGotoUnlabeledTest` | 1 | `crates/pcal/tests/trans.rs` | hand-ported |
+| `pcal.DivergenceTest` | 10 | `crates/tla-front/tests/pcal_sany.rs` | hand-ported (10 tests; SANY's pcal.Validator checks) |
+| `pcal.Github358` | 1 | `crates/pcal/tests/trans.rs` | hand-ported |
+| `pcal.MissingBodyInWhileTest` | 1 | `crates/pcal/tests/trans.rs` | hand-ported |
+| `pcal.MissingBodyInWithTest` | 1 | `crates/pcal/tests/trans.rs` | hand-ported |
+| `pcal.OptionalSemicolonTest` | 4 | `crates/tla-front/tests/pcal_sany.rs` | hand-ported (4 tests) |
+| `pcal.PcalParamsTest` | 3 | `crates/pcal/tests/trans.rs` | hand-ported (3 tests) |
+| `pcal.UnhandledInvalidSyntaxTest` | 2 | `crates/pcal/tests/trans.rs` | hand-ported (2 tests) |
+| `pcal.parser.PlusCalSyntaxCorpusTests` | 2 | `crates/pcal/tests/syntax_corpus.rs` | hand-ported (2 tests, 1 ignored as in Java) |
 | `tla2sany.Github723Test` | 1 | `crates/tla-front/tests/semantic.rs` | ported |
 | `tla2sany.RecursiveDefDeclMismatchTest` | 1 | `crates/tla-front/tests/semantic.rs` | ported |
-| `tla2sany.drivers.Bug156TEStackOverflowTest` | 1 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
+| `tla2sany.drivers.Bug156TEStackOverflowTest` | 1 | `crates/tla-front/tests/sany_driver.rs` | hand-ported (the Java test body is commented out) |
 | `tla2sany.drivers.Github429Test` | 1 | `crates/tla-front/tests/semantic.rs` | ported |
 | `tla2sany.drivers.IllegalOperatorTest` | 1 | `crates/tla-front/tests/semantic.rs` | ported |
-| `tla2sany.drivers.WarningControlTest` | 12 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
-| `tla2sany.output.TestSanyOutputFormatting` | 3 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
+| `tla2sany.drivers.WarningControlTest` | 12 | `crates/tla-front/tests/sany_driver.rs` | hand-ported (12 tests; tla_front::sany::{parse, sany_main0}) |
+| `tla2sany.output.TestSanyOutputFormatting` | 3 | `crates/tla-front/tests/sany_driver.rs` | hand-ported (3 tests) |
 | `tla2sany.parser.BelchDefTests` | 1 | `crates/tla-front/tests/parser_misc.rs` | ported |
 | `tla2sany.parser.CanonicalOperatorTests` | 1 | `crates/tla-front/tests/precedence.rs` | ported |
 | `tla2sany.parser.IncrementalSyntaxParseTests` | 3 | `crates/tla-front/tests/parser_misc.rs` | ported |
@@ -822,45 +823,45 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tla2sany.parser.ProofTests` | 1 | `crates/tla-front/tests/parser_misc.rs` | ported |
 | `tla2sany.parser.TlaPlusSyntaxCorpusTests` | 2 | `crates/tla-front/tests/corpus.rs` | ported: all 355 corpus cases |
 | `tla2sany.parser.TokenizerTests` | 1 | `crates/tla-front/tests/parser_misc.rs` | ported |
-| `tla2sany.semantic.IncrementalSemanticParseTests` | 5 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
+| `tla2sany.semantic.IncrementalSemanticParseTests` | 5 | `crates/tla-front/tests/semantic_units.rs` | hand-ported (5 tests; tla_front::incremental) |
 | `tla2sany.semantic.NestedModuleInstanceTest` | 2 | `crates/tla-front/tests/semantic.rs` | ignored: inspects InstanceNode objects through the Java API |
 | `tla2sany.semantic.SemanticCorpusTests` | 1 | `crates/tla-front/tests/semantic.rs` | ported |
-| `tla2sany.semantic.SemanticErrorCorpusTests` | 1 | `crates/tla-front/tests/semantic.rs` | ported: one test per corpus file; the PlusCal-checksum warnings 4803-4805 are ignored |
-| `tla2sany.semantic.TestBuiltInOperatorInitialization` | 1 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
-| `tla2sany.semantic.TestContext` | 1 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
-| `tla2sany.semantic.TestErrorMessageFormatting` | 5 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
+| `tla2sany.semantic.SemanticErrorCorpusTests` | 1 | `crates/tla-front/tests/semantic.rs` | ported: one test per corpus file |
+| `tla2sany.semantic.TestBuiltInOperatorInitialization` | 1 | `crates/tla-front/tests/semantic_units.rs` | hand-ported (tla_front::semantic::global_context) |
+| `tla2sany.semantic.TestContext` | 1 | `crates/tla-front/tests/semantic_units.rs` | hand-ported (the conflicting contexts come from two EXTENDed modules) |
+| `tla2sany.semantic.TestErrorMessageFormatting` | 5 | `crates/tla-front/tests/semantic_units.rs` | hand-ported (5 tests) |
 | `tla2sany.semantic.TestErrors` | 4 | `crates/tla-front/tests/semantic.rs` | ported |
 | `tla2sany.semantic.TestInstanceNode` | 1 | `crates/tla-front/tests/semantic.rs` | ignored: inspects InstanceNode objects through the Java API |
 | `tla2sany.semantic.TestLevelChecking` | 1 | `crates/tla-front/tests/semantic.rs` | ported (51 cases) |
 | `tla2sany.semantic.TestSubexpressionSelectors` | 3 | `crates/tla-front/tests/semantic.rs` | ignored: inspects resolved semantic nodes through the Java API |
-| `tla2sany.st.LocationTest` | 3 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
-| `tla2sany.utilities.VectorTest` | 4 | - | not yet ported: SANY parser / semantic analysis unit tests: to be ported against tla-front |
+| `tla2sany.st.LocationTest` | 3 | `crates/tla-front/tests/location.rs` | hand-ported (3 tests; tla_front::location) |
+| `tla2sany.utilities.VectorTest` | 4 | - | not yet ported: no Rust counterpart: tests SANY's own collection class tla2sany.utilities.Vector (identity-based contains, snapshot enumerations); the Rust front end uses Vec |
 | `tla2sany.xml.TestDecimalXMLExport` | 1 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (test_decimal_xml_export) |
 | `tla2sany.xml.TestXMLExporterErrors` | 7 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (7 tests) |
 | `tla2sany.xml.TestXMLExporterHelpText` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
 | `tla2sany.xml.TestXMLExporterModule` | 20 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (20 tests; DOM queries and schema validation with tla_front::xml/xsd) |
 | `tla2sany.xml.TestXMLExporterStringEscapes` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
-| `tlc2.REPLTest` | 1 | - | not yet ported: TLC front-end / option parsing: not ported |
-| `tlc2.TLCTest` | 10 | - | not yet ported: TLC front-end / option parsing: not ported |
+| `tlc2.REPLTest` | 1 | - | not yet ported: the TLA+ REPL (tlc2.REPL) is not ported |
+| `tlc2.TLCTest` | 10 | `unit_tlc.rs` | ported by hand (10 tests, 0 ignored) |
 | `tlc2.debug.DebugTLCVariableTest` | 4 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
 | `tlc2.debug.GetScopedIdentifiersTests` | 1 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
 | `tlc2.debug.TLCDebuggerTest` | 17 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
-| `tlc2.model.AssignmentTest` | 1 | - | not yet ported: trace-explorer model utilities: not ported |
-| `tlc2.model.FormulaTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |
-| `tlc2.model.MCErrorTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |
-| `tlc2.model.MCStateTest` | 2 | - | not yet ported: trace-explorer model utilities: not ported |
+| `tlc2.model.AssignmentTest` | 1 | - | not yet ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
+| `tlc2.model.FormulaTest` | 2 | - | not yet ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
+| `tlc2.model.MCErrorTest` | 2 | - | not yet ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
+| `tlc2.model.MCStateTest` | 2 | `unit_model.rs` | ported by hand (2 tests, 1 ignored) |
 | `tlc2.module.JsonNumberRangeTest` | 7 | `unit_json.rs` | ported by hand (7 tests, 0 ignored) |
-| `tlc2.module.RandomizationTest` | 16 | - | not yet ported: standard-module overrides unit tests: to be ported against builtins.rs |
-| `tlc2.module.SequencesTest` | 17 | - | not yet ported: standard-module overrides unit tests: to be ported against builtins.rs |
-| `tlc2.module.TLCTest` | 5 | - | not yet ported: standard-module overrides unit tests: to be ported against builtins.rs |
-| `tlc2.output.MPTest` | 4 | - | not yet ported: message printing / trace output unit tests: candidates for porting against mp.rs |
-| `tlc2.output.SpecTraceExpressionWriterTest` | 4 | - | not yet ported: message printing / trace output unit tests: candidates for porting against mp.rs |
-| `tlc2.output.WarningControlTest` | 18 | - | not yet ported: message printing / trace output unit tests: candidates for porting against mp.rs |
-| `tlc2.tool.AbsoluteSpecPathTest` | 1 | - | not yet ported: Tool / TLC internals unit tests: not ported |
+| `tlc2.module.RandomizationTest` | 16 | `unit_modules.rs` | ported by hand (16 tests, 0 ignored) |
+| `tlc2.module.SequencesTest` | 17 | `unit_modules.rs` | ported by hand (17 tests, 3 ignored) |
+| `tlc2.module.TLCTest` | 5 | `unit_modules.rs` | ported by hand (5 tests, 0 ignored) |
+| `tlc2.output.MPTest` | 4 | `unit_mp.rs` | ported by hand (4 tests, 0 ignored) |
+| `tlc2.output.SpecTraceExpressionWriterTest` | 4 | - | not yet ported: tests the Toolbox API of SpecTraceExpressionWriter (addInitNextDefinitions, addInitNextToBuffers, createAndAddVariablesAndDefinitions with tlc2.model MCState/Formula) that TLC never calls; spec_te.rs ports TLC's SpecTE generation (tests/te_spec.rs, the *_TTraceTest ports) |
+| `tlc2.output.WarningControlTest` | 18 | `unit_mp.rs` | ported by hand (18 tests, 0 ignored) |
+| `tlc2.tool.AbsoluteSpecPathTest` | 1 | `unit_tlc.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.tool.DumpLoadTraceTest` | 35 | `dump_load_trace.rs` | ported by hand (35 tests, 3 ignored) |
-| `tlc2.tool.EvalControlTest` | 2 | - | not yet ported: Tool / TLC internals unit tests: not ported |
-| `tlc2.tool.SimulationWorkerTest` | 7 | - | not yet ported: Tool / TLC internals unit tests: not ported |
-| `tlc2.tool.SimulatorTest` | 1 | - | not yet ported: Tool / TLC internals unit tests: not ported |
+| `tlc2.tool.EvalControlTest` | 2 | - | not yet ported: tests the bit operations of Java's int flags EvalControl; the Rust evaluator keeps these modes in separate fields (Ctx.primed, the keep-lazy flag, ENABLED evaluation), there is no bitmask |
+| `tlc2.tool.SimulationWorkerTest` | 7 | `unit_simulation.rs` | ported by hand (7 tests, 0 ignored) |
+| `tlc2.tool.SimulatorTest` | 1 | `unit_simulation.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.tool.checkpoint.CheckpointRecoverySettingsTest` | 2 | `crates/tlc/tests/checkpoint.rs` | hand-ported (TLC runs through tlc::driver) |
 | `tlc2.tool.checkpoint.CheckpointSettingsTest` | 7 | `crates/tlc/tests/checkpoint.rs` | hand-ported against tlc::checkpoint::CheckpointSettings |
 | `tlc2.tool.coverage.OpApplNodeWrapperTest` | 4 | - | not yet ported: coverage internals: not implemented |
@@ -895,7 +896,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.fp.iterator.TLCIterator1Test` | 3 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
 | `tlc2.tool.fp.iterator.TLCIterator2Test` | 3 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
 | `tlc2.tool.fp.iterator.TLCIteratorTest` | 3 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.impl.Github1455ModelConfigTest` | 17 | - | not yet ported: Tool internals: not ported |
+| `tlc2.tool.impl.Github1455ModelConfigTest` | 17 | `unit_config.rs` | ported by hand (17 tests, 0 ignored) |
 | `tlc2.tool.liveness.DiskGraphTest` | 7 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
 | `tlc2.tool.liveness.GraphNodeTest` | 6 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
 | `tlc2.tool.liveness.LiveExprNodeTest` | 2 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
@@ -907,9 +908,9 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.queue.DiskStateQueueCheckpointTest` | 2 | `crates/tlc/tests/checkpoint.rs` | hand-ported against the queue checkpoint files (tlc::checkpoint::queue_*) |
 | `tlc2.tool.queue.ModelValueSerializationTest` | 3 | - | not yet ported: disk state queue implementations: no Rust counterpart |
 | `tlc2.tool.queue.StateQueueTest` | 9 | - | not yet ported: disk state queue implementations: no Rust counterpart |
-| `tlc2.tool.simulation.SimulationWorkerTest` | 12 | - | not yet ported: simulation internals: not ported |
-| `tlc2.tool.simulation.SimulatorMultiThreadTest` | 1 | - | not yet ported: simulation internals: not ported |
-| `tlc2.tool.simulation.SimulatorTest` | 10 | - | not yet ported: simulation internals: not ported |
+| `tlc2.tool.simulation.SimulationWorkerTest` | 12 | `unit_simulation.rs` | ported by hand (12 tests, 0 ignored) |
+| `tlc2.tool.simulation.SimulatorMultiThreadTest` | 1 | `unit_simulation.rs` | ported by hand (10 tests, 0 ignored) |
+| `tlc2.tool.simulation.SimulatorTest` | 10 | `unit_simulation.rs` | ported by hand (10 tests, 0 ignored) |
 | `tlc2.util.BitVectorTest` | 3 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
 | `tlc2.util.BufferedRandomAccessFileFuzzTest` | 2 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
 | `tlc2.util.BufferedRandomAccessFileTest` | 19 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
@@ -944,10 +945,10 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.value.impl.SubsetValueTest` | 37 | `unit_value_sets.rs` | ported by hand (37 tests, 0 ignored) |
 | `tlc2.value.impl.TupleValueTest` | 1 | `unit_value.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.value.impl.ValueTest` | 1 | `unit_value.rs` | ported by hand (1 tests, 0 ignored) |
-| `util.BufferedDataInputStreamTest` | 7 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
-| `util.ExecutionStatisticsCollectorTest` | 14 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
+| `util.BufferedDataInputStreamTest` | 7 | - | not yet ported: Java's buffered input stream class (8192-byte buffer refill, readString, an InputStream returning 0): Rust reads such files into memory (checkpoint::DataIn, vos.rs) |
+| `util.ExecutionStatisticsCollectorTest` | 14 | - | not yet ported: Java-only: the execution statistics (usage reporting) collector is not ported |
 | `util.FileUtilTest` | 3 | `crates/tlc/tests/checkpoint.rs` | hand-ported against tlc::checkpoint::MetaDir (FileUtil.makeMetaDir) |
-| `util.MonolithSpecExtractorTest` | 5 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
-| `util.SimpleFilenameToStreamTest` | 8 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
-| `util.TLCRuntimeTest` | 1 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
-| `util.UnicodeStringSerializationTest` | 8 | - | not yet ported: util (FilenameToStream, ToolIO, ...): not ported |
+| `util.MonolithSpecExtractorTest` | 5 | `unit_config.rs` | ported by hand (5 tests, 0 ignored) |
+| `util.SimpleFilenameToStreamTest` | 8 | - | not yet ported: module lookup is tla_front::load (spec directory, -lib paths, TLA_LIBRARY, bundled standard modules) without a File-returning resolve/isStandardModule API; the standard modules are bundled in the binary, not extracted files, and ToolIO.userDir, user.dir and -DTLA-Library have no counterpart |
+| `util.TLCRuntimeTest` | 1 | - | not yet ported: Java-only: asserts that the JVM runs with a throughput-optimized garbage collector |
+| `util.UnicodeStringSerializationTest` | 8 | - | not yet ported: ignored in Java (whole class, issue #1076); tests Java's BufferedDataOutputStream.writeString, UniqueString.read and InternTable streams, which have no Rust counterpart |

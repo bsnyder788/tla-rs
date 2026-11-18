@@ -1,0 +1,13 @@
+[package]
+name = "tla-formatter"
+description = "TLA+ formatter (Rust port of the tlaplus formatter, formatter.Main)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "formatter"
+
+[dependencies]
+tla-front = { path = "../tla-front" }
+pcal = { path = "../pcal" }

@@ -21,6 +21,10 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tla-front/src/generator.rs`, `gen_expr.rs`, `level.rs` | `tla2sany/semantic/Generator.java`, `levelCheck` methods of the semantic nodes |
 | `crates/tla-front/src/xml.rs`, `xsd.rs`, `xml/sany.xsd` | `tla2sany/xml/*` (`XMLExporter`, `SymbolContext`, `XMLExporterExitCode`, `XMLExportingException`, `sany.xsd`), the `export`/`exportDefinition`/`getLevelElement`/`getSymbolElement` methods of `tla2sany/semantic/*`, the JDK `Transformer` output and the schema validation |
 | `crates/pcal/` (binary `pcal`) | `pcal/*` (`pcal.trans`: PlusCal translator) |
+| `crates/pcal/src/validator.rs` | `pcal/Validator.java` (`validate`: the PlusCal-translation check SANY runs while loading modules; used by `tlc SANY`, TLC and the formatter) |
+| `crates/formatter/src/st.rs`, `kinds.rs` | `tla2sany/parser/SyntaxTreeNode.java` and the tree-building actions of `javacc/tla+.jj` (with `OperatorStack`, `JunctionListContext`, `belchDEF`), `tla2sany/st/SyntaxTreeConstants.java`, `TLAplusParserConstants` |
+| `crates/formatter/src/doc.rs` | `com.opencastsoftware.prettier4j.Doc` 0.3.2 (the subset the formatter uses: combinators, `flatten`, `toString`, renderer) |
+| `crates/formatter/src/builder.rs`, `config.rs`, `compare.rs`, `format.rs`, `cli.rs`, `log.rs` | `formatter/*` (`TlaDocBuilder`, `constructs/*`, `FormatConfig`, `AstComparator`, `TLAPlusFormatter`, `SANYWrapper`, `Main`, java.util.logging output) |
 | `crates/tlc/src/ec.rs`, `mp.rs` | `tlc2/output/EC.java`, `MP.java` |
 | `crates/tlc/src/config.rs` | `tlc2/tool/impl/ModelConfig.java`, `tla2sany/configuration/*` |
 | `crates/tlc/src/value.rs` | `tlc2/value/impl/*` |
@@ -71,7 +75,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 
 ## Status / roadmap
 
-Last updated 2026-11-17.
+Last updated 2026-11-18.
 
 - [x] Lexer/parser: port of SANY's grammar incl. Unicode, proofs, subexpression
       selectors; 668/672 test-model files parse (the 4 rejects are rejected by SANY too)
@@ -184,6 +188,10 @@ Last updated 2026-11-17.
       byte-identical to `java tla2sany.xml.XMLExporter` for all 615 test-model
       specs Java exports (also with `-t`, `-r`, `-u`), see "SANY XML exporter"
       below
+- [x] TLA+ formatter (`tlc formatter.Main`, crate `crates/formatter`): output
+      byte-identical to `java formatter.Main` on all test-model specs (also
+      with other widths/indents and `--skip-ast-verification`), including the
+      AST-verification failures and the CLI's messages, see "Formatter" below
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 - [x] User operator overrides (Java: override classes on the classpath,
       `tlc2.overrides`): a Rust API for programs embedding the `tlc` crate, with
@@ -193,11 +201,12 @@ Last updated 2026-11-17.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1117 pass, 0 fail, 107 ignored**, every single-worker test running under
+**1253 pass, 0 fail, 111 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 13 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 46 tests: distributed TLC, see "Distributed TLC";
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
+`crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
 `crates/tlc/tests/workers.rs`, 7 tests of
 our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
 user-override API; `checkpoint.rs`, 25 tests: hand ports of
@@ -208,9 +217,12 @@ round trips and Java-interoperability tests; `counterexample.rs`, 18 tests compa
 `tests/expected/ce`; `dump_states.rs`, the `-dump` tests; `dump_load_trace.rs`, the
 port of `DumpLoadTraceTest`). Every ignore has a reason; see
 `docs/TEST_PORTING.md` (generated) for the per-class inventory. `crates/tla-front`
-tests: all pass (`semantic.rs`: 129 pass, 6 ignored; `xml_exporter.rs`: 37 tests,
+tests: all pass (`semantic.rs`: 132 pass, 3 ignored; `xml_exporter.rs`: 37 tests,
 the hand-ported `tla2sany.xml` tests and a comparison with Java's output for the
-specs of `tests/xml/manifest.txt`).
+specs of `tests/xml/manifest.txt`). `crates/formatter` tests (`cargo test -p tla-formatter`):
+174 pass, 4 ignored (all 172 Java formatter tests hand-ported, plus 6 unit
+tests; the 4 ignored `ExtendsConstructTest` cases need the tlapm library on
+`TLA_LIBRARY` and are skipped by Java without it too).
 
 Remaining failures: none. (`evaluating_value_test` and
 `user_module_override_annotation_test`, which need Java override classes, pass
@@ -263,6 +275,34 @@ does not), which failed when ASSUMEs had drawn random numbers first; a
 POSTCONDITION after an error read a stale `TLCGet("generated")`; the
 TLC_SYMMETRY_SET_TOO_SMALL warning named a CONSTANT by its location instead of its
 name; `TLCSet` registers survived into the next run in the same process.
+
+Hand-ported TLC unit tests (`crates/tlc/tests/unit_*.rs`): `unit_modules.rs`
+(`SequencesTest`, `RandomizationTest`, `tlc2.module.TLCTest`, against
+`tlc::modules::eval_builtin`), `unit_mp.rs` (`MPTest`, `WarningControlTest`),
+`unit_tlc.rs` (`tlc2.TLCTest`: `TLC.handleParameters` is `driver::parse_args`;
+`AbsoluteSpecPathTest`), `unit_config.rs` (`Github1455ModelConfigTest`,
+`MonolithSpecExtractorTest`), `unit_simulation.rs` (`tlc2.tool.SimulationWorkerTest`
+via `simulate::get_trace`, `tlc2.tool.SimulatorTest` via
+`simulate::print_behavior_with_exception`, `simulation.SimulationWorkerTest` via
+`simulate::run_simulation_worker` (a worker reporting its results like Java's
+result queue; the random behaviors are Java's), `simulation.SimulatorTest` and
+`SimulatorMultiThreadTest` as in-process `-simulate` runs) and `unit_model.rs`
+(`MCStateTest#testSimpleRecordPrinter`). Classes left unported carry their reason
+in `docs/TEST_PORTING.md` (REPL, `EvalControl` bitmask, the Toolbox APIs of
+`tlc2.model`/`SpecTraceExpressionWriter`, `SimpleFilenameToStream`, Java I/O and
+JVM classes). Differences they revealed (fixed): in simulation an incompletely
+specified successor (`TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT`) was missing from
+the printed behavior (Java prints it with `null` values; with it, the TE spec is
+now written as in Java); `-simulate -continue` stopped at the first violation
+(now each violation is printed and simulation goes on, ending on
+`Simulator.isNonContinuableError` codes and exceptions, exit 0 otherwise);
+`-fpmem`, `-fpbits`, `-maxSetSize`, `-fp`, `-userFile` and `-config` were not
+validated like `handleParameters` (Java's messages; `-fpmem` above 1 prints the
+deprecation note; `-maxSetSize` sets `value::set_bound`); `-config X` reads
+`X.cfg` unless `X` ends with `.cfg`/`.tla` (`MonolithSpecExtractor.getConfig`:
+`-config MC.txt` is `MC.txt.cfg`); `convertRuntimeToHumanReadable` used `>=`
+thresholds and zero-padded days (Java: `1d 23h`, exactly 60s is `00s`); with
+`-tool` the `TLC_FINISHED` runtime is in milliseconds (`278ms`).
 
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are
@@ -902,6 +942,76 @@ corpus differs only in SANY's error messages (also listed there).
 `python3 scripts/compare_xml.py --write-fixtures` regenerates the Java
 outputs of `crates/tla-front/tests/xml/expected`.
 
+## Formatter
+
+`crates/formatter` ports the TLA+ formatter of tla2tools (`formatter.*`,
+upstream tlaplus-formatter). The command is `tlc formatter.Main [OPTIONS]
+<FILE> [OUTFILE]` (also `tlc Formatter`), with Java's options (`-i/--indent`,
+`-w/--width`, `-v/--verbosity ERROR|WARN|INFO|DEBUG`,
+`--skip-ast-verification`, `-h/--help`), help text, exit codes and messages:
+log records in java.util.logging's console format on stderr (`Nov 18, 2026
+4:24:01 AM formatter.Main mainWrapper` / `SEVERE: ...`, local time), the
+original spec on stdout plus the diagnostic on stderr when the AST check
+fails, and, for exceptions Java does not catch (SANY errors,
+`IllegalArgumentException` of `FormatConfig`), the JVM's `Exception in
+thread "main" ...` report with Java's stack frames. Like Java, the default
+indentation is 2 (the help text says 4), the formatted spec is printed with
+an extra newline, and an output file is written as is.
+
+How it is put together:
+
+* **Syntax tree** (`st.rs`): the formatter works on SANY's concrete tree
+  (`SyntaxTreeNode`: node kinds, `zero`/`one` heir arrays that may be `null`,
+  token images, pre-comments, locations), which tla-front's parser does not
+  build. `st::parse` is a second, independent port of the tree-building
+  actions of `tla+.jj` (heir lists, `OperatorStack` reductions into
+  `N_InfixExpr`/`N_PrefixExpr`/`N_PostfixExpr`/`N_FcnAppl`/`N_Times`,
+  junction lists, `belchDEF`, proof-step images, `isFieldNameToken`,
+  `T_IN`/`T_EQUAL`), reusing tla-front's lexer
+  (`lexer::tokenize_with_comments`) and operator table. It only runs on
+  modules tla-front has accepted, mirrors the lookahead decisions of
+  tla-front's parser, and leaves the parser that TLC uses untouched (no
+  parsing-speed impact). `Tree::dump` and the `dump_st` example print the
+  tree in the format of `scripts/DumpST.java`; `scripts/compare_format.py
+  --tree` compares the two: the trees of all 654 test-model/tla-front specs
+  SANY accepts are identical to Java's.
+* **Pretty printer** (`doc.rs`): a port of prettier4j 0.3.2 from its
+  bytecode (no sources ship with tla2tools). Its renderer differs from
+  textbook Wadler/Leijen in ways that decide the output: a group fits if its
+  own flattened content fits the rest of the line (what follows is not
+  considered), the column is not advanced past a laid-out group, a hard
+  `line()` stays a line in a flattened group, widths are UTF-16 lengths, and
+  `Text` docs merge on `append`. `toString()` is ported too
+  (`OtherArmConstruct` indents by the length of `"Text [text=OTHER]"`).
+* **Constructs** (`builder.rs`): one method per `constructs/impl` class,
+  dispatched by node kind like `ConstructRegistry`; Java's exceptions inside a
+  handler (index out of bounds, `null` heirs; evaluated eagerly where Java is,
+  e.g. `Optional.orElse`) fall back to the generic handling with the same
+  WARNING log record; asserts are not checked (no `-ea`).
+* **SANY** (`format.rs`, `SANYWrapper`): tla-front loads and analyzes the spec
+  (spec directory and `TLA_LIBRARY` as library paths); parse failures,
+  semantic errors and SANY's failures become the Java exceptions with SANY's
+  `Errors.toString()` messages. Like `SpecObj.loadSpec`, the PlusCal
+  translation of the root module and of the modules it extends is validated
+  (`pcal::validator`): the translator's messages (`Labels added.`,
+  `Unrecoverable error: ...`) appear on stdout, its problems become SANY's
+  warnings 4803-4805 or error 4003. The AST verification re-parses the output
+  in a temporary directory next to copies of the spec's sibling modules and
+  compares the trees with `AstComparator`.
+
+`scripts/compare_format.py` runs Java's and the Rust formatter on every
+test-model spec (`--args=...` for options, `--java-cache` to reuse Java's
+results) and compares exit codes, stdout and stderr (log timestamps and
+temporary directory names normalized): 675 of 677 identical with the default
+options and with `-w 40`, `-w 120 -i 4`, `-w 20 -i 0`, `-w 1 -i 7` and
+`--skip-ast-verification -w 60 -i 3` (Java formats 600-616 of them, the
+others fail SANY or the AST check, identically). The two others are the SANY
+divergences of `docs/SANY_STATUS.md` (`IllegalOperatorTest`,
+`sany/NestedModuleLetInstance`). On `crates/tla-front/tests` all formatted
+outputs and exit codes are identical; 29 error-corpus specs differ only in
+SANY's semantic error messages (the known jar differences). The formatter's
+own test resources are all identical.
+
 ## Known divergences (not yet ported)
 
 * A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
@@ -913,6 +1023,15 @@ outputs of `crates/tla-front/tests/xml/expected`.
   (e.g. `TLCModelValue`), or a second TLC run in the same process, can still
   get tokens that differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
+* `-maxSetSize` (`TLCGlobals.setBound`) is validated and recorded but sets are
+  not bounded; `-fpmem`/`-fpbits` are only validated (the fingerprint set has
+  no configured memory).
+* `-simulate -continue`: the state counts in the summary after each violation
+  are those at the time it is printed (Java's worker threads race ahead of the
+  printing main thread).
+* Simulation: the `_TLCTrace` `.bin` file of the TE spec is not written (Java's
+  `_TLCTraceSilent` postcondition fails on a behavior ending in an incompletely
+  specified state).
 * Checkpoints: see "Checkpoints and recovery" for what differs from Java
   (when files are written, intern tokens, DFID).
 * `.vos`: Rust de-duplicates by `Arc` pointer/interned string (Java by object
@@ -938,6 +1057,12 @@ outputs of `crates/tla-front/tests/xml/expected`.
 * Debugger: see "Debugger" for the stepping differences.
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
   is ignored).
+* Formatter: an exception inside a construct handler is logged with Java's
+  message for index errors (e.g. `∈` in a quantifier bound makes
+  `QuantBoundConstruct` fail and fall back, as in Java); for `null` heir
+  arrays (not seen in practice) the text approximates the JVM's helpful
+  NullPointerException message. Temporary file names differ (they are random
+  in Java too).
 * XML exporter: the Java exporter's internal failures (exit codes 3-6) print a
   Java stack trace that the port does not reproduce; a schema-validation
   failure (never seen: the output is Java's) reports the port's own message.

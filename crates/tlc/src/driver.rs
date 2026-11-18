@@ -245,6 +245,23 @@ fn usage() -> i32 {
     ec::exit_status::ERROR
 }
 
+/// `Double.parseDouble`: Java's floating-point literal syntax (optional
+/// `d`/`f` suffix, `NaN`, `Infinity`), surrounding whitespace ignored.
+fn java_parse_double(s: &str) -> Option<f64> {
+    let t = s.trim_matches(|c: char| c <= ' ');
+    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+    if unsigned == "NaN" || unsigned == "Infinity" {
+        return t.replace("Infinity", "inf").parse().ok();
+    }
+    let t = t.strip_suffix(['d', 'D', 'f', 'F']).unwrap_or(t);
+    if t.chars()
+        .any(|c| !(c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')))
+    {
+        return None;
+    }
+    t.parse().ok()
+}
+
 pub fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut opts = Options::new("");
     let mut spec = None;
@@ -259,7 +276,13 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 .ok_or_else(|| format!("Error: expect an argument for {}", a))
         };
         match a.as_str() {
-            "-config" => opts.config = Some(PathBuf::from(next(&mut i)?)),
+            "-config" => {
+                let c = args
+                    .get(i + 1)
+                    .ok_or_else(|| "Error: expect a file name for -config option.".to_string())?;
+                i += 1;
+                opts.config = Some(PathBuf::from(c));
+            }
             "-deadlock" => opts.check_deadlock = false,
             "-workers" => {
                 let v = next(&mut i)?;
@@ -279,7 +302,22 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 opts.workers = n as usize;
             }
-            "-fp" => opts.fp_index = next(&mut i)?.parse().map_err(|_| "bad -fp".to_string())?,
+            "-fp" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| "Error: expect an integer for -fp option.".to_string())?;
+                i += 1;
+                let n: i32 = v.parse().map_err(|_| {
+                    format!("Error: A number for -fp is required. But encountered {}", v)
+                })?;
+                if n < 0 || n as usize >= crate::fp64::POLYS.len() {
+                    return Err(format!(
+                        "Error: The number for -fp must be between 0 and {} (inclusive).",
+                        crate::fp64::POLYS.len() - 1
+                    ));
+                }
+                opts.fp_index = n as usize;
+            }
             "-tool" => opts.tool = true,
             "-lncheck" => {
                 opts.lncheck = args.get(i + 1).map(|s| s.to_lowercase()).ok_or_else(|| {
@@ -556,8 +594,72 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 opts.coverage = n as i64;
             }
-            "-fpmem" | "-fpbits" | "-maxSetSize" | "-userFile" => {
-                next(&mut i)?;
+            // FPSetConfiguration: Rust's fingerprint set has no memory
+            // sizing; the arguments are validated like Java's.
+            "-fpmem" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| "Error: fpset memory size required.".to_string())?;
+                i += 1;
+                let bad = || {
+                    format!(
+                        "Error: An positive integer or a fraction for fpset memory size/percentage required. But encountered {}",
+                        v
+                    )
+                };
+                let m = java_parse_double(v).ok_or_else(bad)?;
+                if m < 0.0 || m.is_nan() {
+                    // NaN: FPSetConfiguration.setRatio's Assert.check fails.
+                    return Err(bad());
+                }
+                if m > 1.0 {
+                    mp::println("Using -fpmem with an abolute memory value has been deprecated. Please allocate memory for the TLC process via the JVM mechanisms and use -fpmem to set the fraction to be used for fingerprint storage.");
+                }
+            }
+            "-fpbits" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| "Error: fpbits required.".to_string())?;
+                i += 1;
+                let n: i32 = v.parse().map_err(|_| {
+                    format!(
+                        "Error: An integer for fpbits required. But encountered {}",
+                        v
+                    )
+                })?;
+                // FPSet.isValid: 0..MultiFPSet.MAX_FPBITS
+                if !(0..=30).contains(&n) {
+                    return Err(format!(
+                        "Error: Value in interval [0, 30] for fpbits required. But encountered {}",
+                        v
+                    ));
+                }
+            }
+            "-maxSetSize" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| "Error: maxSetSize required.".to_string())?;
+                i += 1;
+                let n: i32 = v.parse().map_err(|_| {
+                    format!(
+                        "Error: An integer for maxSetSize required. But encountered {}",
+                        v
+                    )
+                })?;
+                // TLCGlobals.isValidSetSize
+                if n < 1 {
+                    return Err(format!(
+                        "Error: Value in interval [0, {}] for maxSetSize required. But encountered {}",
+                        i32::MAX,
+                        v
+                    ));
+                }
+                crate::value::set_set_bound(n);
+            }
+            "-userFile" => {
+                args.get(i + 1)
+                    .ok_or_else(|| "Error: need to specify the full qualified file.".to_string())?;
+                i += 1;
             }
             "-suppressMessages" | "-messagesAsErrors" => {
                 let suppress = a == "-suppressMessages";
@@ -683,6 +785,20 @@ pub fn main_with_args(args: &[String]) -> i32 {
         Some("XMLExporter" | "tla2sany.xml.XMLExporter")
     ) {
         return tla_front::xml::main_with_args(&args[1..]);
+    }
+    // The TLA+ formatter: `tlc formatter.Main ...` (`java formatter.Main`).
+    if matches!(
+        args.first().map(String::as_str),
+        Some("formatter.Main" | "Formatter")
+    ) {
+        return formatter::cli::main_with_args(&args[1..]);
+    }
+    // SANY: `tlc SANY ...` (`java tla2sany.SANY`).
+    if matches!(
+        args.first().map(String::as_str),
+        Some("SANY" | "tla2sany.SANY" | "tla2sany.drivers.SANY")
+    ) {
+        return tla_front::sany::main_with_args(&args[1..]);
     }
     // Distributed TLC: `tlc TLCServer ...`, `tlc TLCWorker host`, ...
     if let Some(code) = crate::distributed::dispatch(args) {
@@ -861,12 +977,11 @@ fn cfg_path(opts: &Options) -> std::path::PathBuf {
     match &opts.config {
         None => spec_path.with_extension("cfg"),
         Some(c) => {
-            // Like TLC, a relative config file is looked up next to the spec,
-            // and ".cfg" is appended if missing.
-            let mut c = c.clone();
-            if c.extension().is_none() {
-                c.set_extension("cfg");
-            }
+            // Like TLC, a relative config file is looked up next to the spec;
+            // handleParameters strips ".cfg" and MonolithSpecExtractor.getConfig
+            // appends it again unless the file is a (monolith) ".tla" file.
+            let s = c.to_string_lossy();
+            let mut c = PathBuf::from(config::get_config(s.strip_suffix(".cfg").unwrap_or(&s)));
             if c.is_relative() && !c.exists() {
                 let alt = spec_dir(spec_path).join(&c);
                 if alt.exists() {
@@ -2635,21 +2750,42 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
             finish(start);
             ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED)
         };
-        match load_spec(opts) {
-            Err(e) => {
-                let spec = opts.spec.display().to_string();
-                let root = spec.strip_suffix(".tla").unwrap_or(&spec).to_string();
+        let spec = opts.spec.display().to_string();
+        let root = spec.strip_suffix(".tla").unwrap_or(&spec).to_string();
+        match tla_front::with_load_log(|| load_spec(opts)) {
+            (Err(e), _) => {
                 if let Some(out) = tla_front::sany_parse_failure_output(&root, &e) {
                     mp::println(&out);
                     return Err(sany_failed(start));
                 }
             }
-            Ok(ms) => {
-                let rep = tla_front::semantic::sany_report_with(&ms, &opts.sany_controls);
+            (Ok(ms), events) => {
+                // SpecObj.validateParseUnit: the PlusCal translations of the
+                // root module and the modules it extends (4803-4805); the
+                // translator prints to ToolIO.out meanwhile.
+                let (logged, elevated, _) = tla_front::sany::translation_warnings(
+                    &ms,
+                    &events,
+                    &root,
+                    &opts.sany_controls,
+                    &mut |l| mp::println(l),
+                );
+                if !logged.is_empty() {
+                    let w = tla_front::semantic::render(&logged);
+                    mp::println(w.strip_suffix('\n').unwrap_or(&w));
+                }
+                let rep = tla_front::semantic::sany_report_opts(
+                    &ms,
+                    &opts.sany_controls,
+                    tla_front::semantic::ReportOptions {
+                        failed_before: elevated,
+                        ..Default::default()
+                    },
+                );
                 if !rep.output.is_empty() {
                     mp::println(rep.output.strip_suffix('\n').unwrap_or(&rep.output));
                 }
-                if rep.failed {
+                if rep.failed || elevated {
                     return Err(sany_failed(start));
                 }
             }
@@ -2726,24 +2862,60 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
 
 pub(crate) fn finish(start: std::time::Instant) {
     let ms = start.elapsed().as_millis() as i64;
-    mp::print_message(ec::TLC_FINISHED, &[format_duration(ms)]);
+    // In tool mode (or with -Dtlc2.TLC.asMilliSeconds=true) the runtime in
+    // milliseconds.
+    let runtime = if mp::is_tool()
+        || crate::checkpoint::system_property("tlc2.TLC.asMilliSeconds")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        format!("{}ms", ms)
+    } else {
+        format_duration(ms)
+    };
+    mp::print_message(ec::TLC_FINISHED, &[runtime]);
 }
 
-/// `TLC.convertRuntimeToHumanReadable`.
+/// `TLC.convertRuntimeToHumanReadable`: a `SimpleDateFormat` (UTC) of the
+/// runtime taken as epoch milliseconds; beyond a day `"D'd' HH'h'"` of the
+/// runtime minus one day (`D` is the day in the year).
 pub fn format_duration(ms: i64) -> String {
-    let secs = ms / 1000;
-    if secs < 60 {
-        return format!("{:02}s", secs);
+    const DAY: i64 = 86_400_000;
+    let (pattern, t) = if ms > DAY {
+        (3, ms - DAY)
+    } else if ms > 60 * 60 * 1000 {
+        (2, ms)
+    } else if ms > 60 * 1000 {
+        (1, ms)
+    } else {
+        (0, ms)
+    };
+    let secs = t.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (h, m, s) = (sod / 3600, sod % 3600 / 60, sod % 60);
+    match pattern {
+        3 => format!("{}d {:02}h", day_of_year(days), h),
+        2 => format!("{:02}h {:02}min", h, m),
+        1 => format!("{:02}min {:02}s", m, s),
+        _ => format!("{:02}s", s),
     }
-    let mins = secs / 60;
-    if mins < 60 {
-        return format!("{:02}min {:02}s", mins, secs % 60);
+}
+
+/// The day in the (Gregorian) year of the date `days` days after 1970-01-01
+/// (1-based, `SimpleDateFormat`'s `D`).
+fn day_of_year(days: i64) -> i64 {
+    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let len = |y: i64| if leap(y) { 366 } else { 365 };
+    let (mut y, mut d) = (1970i64, days);
+    while d < 0 {
+        y -= 1;
+        d += len(y);
     }
-    let hours = mins / 60;
-    if hours < 24 {
-        return format!("{:02}h {:02}min", hours, mins % 60);
+    while d >= len(y) {
+        d -= len(y);
+        y += 1;
     }
-    format!("{:02}d {:02}h", hours / 24, hours % 24)
+    d + 1
 }
 
 pub fn spec_dir(p: &Path) -> PathBuf {

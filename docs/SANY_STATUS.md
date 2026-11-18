@@ -35,12 +35,22 @@ Two cooperating passes, combined by `semantic::sany_report` (which `analyze`/`an
 - `@`-steps of proofs (`<1>4. @ = e`: `$Nop` of the previous step's right side) are generated as in SANY.
 - The loader reports circular dependencies among files like `SpecObj.nonCircularityTest` (`Circular dependency among .tla files; dependency cycle is: ...`, a fatal parse error).
 
+### SANY driver (`sany.rs`; `tlc SANY`)
+Port of `tla2sany.drivers.SANY` (`SANY.parse`, `SANYmain0`; command line `tlc SANY [-s] [-l] [-g] [-error-codes] [-suppressMessages codes] [-messagesAsErrors codes] FILE...`, also as `tlc tla2sany.SANY`) with `SanySettings`, `SanyExitCode`, `SANYExitException` and the `tla2sany.output` loggers (`SanyOutput` with Java's no-argument-means-verbatim rule, `SimpleSanyOutput`, `OutErrSanyOutput` incl. `tla2sany.drivers.SANY.errors2stderr`, `RecordedSanyOutput`, `SilentSanyOutput`): usage text, option errors ("unknown message code", "cannot be suppressed", overlapping codes), "Parsing file" (real path, `(file:...)` when looked up elsewhere), "Semantic processing of module", "Linting of module", per-code suppression/elevation of warnings ("Warning treated as error"), exit codes (255 for parse failures and option errors, 2/4 with `-error-codes`). The output is identical to the jar's for all test-model specs except the two known semantic differences below and the "Parsing file" lines of bundled standard modules (Java names the temporary file it extracts from its jar) and of modules after the root module in its file (`MonolithSpecExtractor`'s temporary file).
+- PlusCal translation checks (`SpecObj.validateParseUnit`, `pcal.Validator`, warnings 4803-4805, "Warnings (n) during syntax parsing of ..."): the root module and every module it EXTENDS, with the translator's own output ("Labels added.", "Unrecoverable error: ...") as in Java; also done by TLC (subject to `-suppressMessages`/`-messagesAsErrors`; an elevated one fails with "Parsing or semantic analysis failed.").
+- Linting skips exactly the modules named like `StandardModules.STANDARD_MODULES` (FiniteSets, Sequences, Bags, Naturals, Integers, Reals, RealTime, Randomization, TLC), wherever they come from (TLCExt, Json, Toolbox, `_TLCTrace`, ... are linted, as in Java).
+- `tla_front::incremental` (generation of a lone definition/expression, `Generator.processOperator`/`generateExpression`), `tla_front::location` (`tla2sany.st.Location`), `semantic::global_context` (the built-in `OpDefNode`s, now including `.` and `\neg`, whose levels are undefined) and `Errors::add_message` serve the ported Java API tests.
+
 ### Tests (`crates/tla-front/tests/`)
 - `corpus.rs`: all 355 tree-sitter corpus tests (`test/tla2sany/corpus`) — accept/reject parity incl. SANY's known deviations.
 - `precedence.rs`: OperatorPrecedenceTests (~10k combinations incl. tree shape), OperatorAssociativityTests, CanonicalOperatorTests.
 - `parser_misc.rs`: ParseErrorTests, ProofTests, BelchDefTests, TokenizerTests, IncrementalSyntaxParseTests, lexical errors.
 - `test_model.rs`: every `.tla` in `crates/tlc/tests/test-model` and the semantic corpora parses, except the files SANY rejects.
-- `semantic.rs`: SemanticErrorCorpusTests (one test per file; only the PlusCal checksum warnings 4803-4805 are `#[ignore]`d), SemanticCorpusTests (no errors), TestLevelChecking, TestErrors, Github723Test, RecursiveDefDeclMismatchTest, IllegalOperatorTest, ETest5 message.
+- `semantic.rs`: SemanticErrorCorpusTests (one test per file; the PlusCal checksum warnings 4803-4805 through `sany::parse`), SemanticCorpusTests (no errors), TestLevelChecking, TestErrors, Github723Test, RecursiveDefDeclMismatchTest, IllegalOperatorTest, ETest5 message.
+- `sany_driver.rs`: WarningControlTest (API and command line), Bug156TEStackOverflowTest (its Java body is commented out), TestSanyOutputFormatting.
+- `semantic_units.rs`: IncrementalSemanticParseTests, TestBuiltInOperatorInitialization, TestContext (the two conflicting contexts come from two EXTENDed modules), TestErrorMessageFormatting.
+- `location.rs`: LocationTest. `pcal_sany.rs`: the PlusCal tests that run SANY (DivergenceTest, OptionalSemicolonTest).
+- `parser_misc.rs` also checks the end-of-input errors against the jar. `tla2sany.utilities.VectorTest` is not ported (it tests SANY's own `Vector` class).
 
 ### test-model files SANY rejects at parse time
 `pcal/bug-05-12-10.tla` (module name not an identifier), `suite/test30-true.tla` (`=` for `==`), `suite/test49b.tla`, `suite/test49c.tla` (`\mod` is not an operator).
@@ -56,10 +66,13 @@ Port of `tla2sany.xml.XMLExporter` (options `-o -t -r -u -I -help`, usage text, 
 
 Fixes made for it that also affect SANY's analysis: the scope of an ASSUME/PROVE step's NEW declarations (visible in its own proof, or for SUFFICES in the rest of the proof; before, a following step could see an earlier step's declarations), a `LOCAL` definition of a `RECURSIVE` operator stays non-local as in SANY (`endOpDefNode` keeps the declaration's localness), LET definitions are not in the module's `getOpDefs`, a nested module's own context includes the definitions of the modules it extends even when the enclosing module extends them too, `levelCheckSubnodes` skips module instances, and parentheses count in the extent of an enclosing construct (quantifier bodies, LET, IF, LAMBDA, labels, `[A]_(v)`).
 
+Differences found while porting the remaining SANY/PlusCal unit tests (fixed): an undefined compound name (`A!B!%(x, y)`, `A(x)!B(y)`) is reported once, as the names up to the first selector at the location of those names, without analyzing the arguments (`selectorToNode`'s `curNameLoc`); the `<EOF>` token is at the last character read and an end-of-line comment, an unfinished string or a block comment at the end of the input give JavaCC's lexical errors (`after : "..."` text, `(10),` form, the open-comment message only for a token spanning lines, and none if the input ends between two comment segments); `ErrorCode.INTERNAL_ERROR` is 4003.
+
 ## Missing
-- Full syntax-tree comparison of the corpus tests (needs SANY's concrete tree / the tree-sitter translator); only acceptance is compared.
-- PlusCal checksum warnings 4803-4805 (`pcal.Validator` hashes the PlusCal AST; needs the PlusCal translator).
+- Full syntax-tree comparison of the corpus tests (needs SANY's concrete tree / the tree-sitter translator); only acceptance is compared. (SANY's concrete tree is now built by `crates/formatter/src/st.rs`, identical to Java's on all test-model specs, but not used by these tests.)
 - Java-API tests: RefersTo/IsLevel assertions of SemanticCorpusTests, TestSubexpressionSelectors, TestInstanceNode, `Context`/`SymbolTable` tests.
+- The semantic graph explorer (`SANY -d`) is not ported (the option is accepted).
+- Parse-error details still differing from the jar: a dangling `!` (`op == A!B!` before `====`: Java reports the error in "Bang Extension" without a "Was expecting" line) and an unknown character such as `?` (Java's token manager reports it at the following character).
 - When an instantiated module has errors, SANY also reports "Substitution error, probably due to error in module being instantiated." for each of its definitions with a missing body; the port does not (the first errors and the exit code are the same).
 - Known differences from the reference jar (`tla2tools.jar`), checked with Java SANY over `crates/tlc/tests/test-model` (630 of 632 semantic outputs identical):
   `IllegalOperatorTest` (the jar reports the extra OpApplNode check "Argument number 1 to operator ... should be a 1-parameter operator" at the whole application; the upstream test this port follows expects the argument's location) and `sany/NestedModuleLetInstance` (the jar's monolith extraction reports the nested module as multiply defined).

@@ -109,6 +109,9 @@ pub(crate) struct OpDefData {
     pub let_in_level: i32,
     /// Module the definition was (originally) made in.
     pub module: Option<ModId>,
+    /// A built-in operator whose levels are not defined (`.`, `\neg`:
+    /// `BuiltInOperator.ArgMaxLevels == null`, tlaplus issue 1008).
+    pub levels_undefined: bool,
 }
 
 impl OpDefData {
@@ -134,6 +137,7 @@ impl OpDefData {
             source: None,
             let_in_level: 0,
             module: None,
+            levels_undefined: false,
         }
     }
 }
@@ -459,6 +463,10 @@ pub(crate) fn java_builtin_uids() -> (HashMap<&'static str, u32>, u32) {
     (m, uid)
 }
 
+/// The entries of `BuiltInOperators.Properties` without levels (`null`
+/// `ArgMaxLevels` / `ArgWeights`): name, arity.
+const UNLEVELED_BUILTINS: &[(&str, i32)] = &[(".", 2), ("\\neg", 1)];
+
 /// `BuiltInOperators.Properties`: name, arity, level, max levels, weights.
 const BUILTINS: &[(&str, i32, u8, &[u8], &[u8])] = &[
     ("STRING", 0, 0, &[], &[]),
@@ -572,8 +580,31 @@ impl Graph {
             g.nodes[id].uid = uids[name];
             g.builtins.insert(name, id);
         }
+        // The built-ins whose levels are not defined: never referenced (the
+        // parser has no `.` operator and spells `\neg` as `\lnot`), but part
+        // of the built-in context.
+        for (name, arity) in UNLEVELED_BUILTINS {
+            let mut d = OpDefData::new(DefKind::BuiltIn, vec![], None);
+            d.max_levels = vec![];
+            d.weights = vec![];
+            d.is_leibniz_arg = vec![];
+            d.levels_undefined = true;
+            let id = g.add(NK::OpDef(Box::new(d)), name, *arity, BUILTIN_LOC);
+            g.nodes[id].checked = 99;
+            g.nodes[id].uid = uids[name];
+            g.builtins.insert(name, id);
+        }
         g.next_uid = next;
         g
+    }
+
+    /// `Context.getGlobalContext()`: the built-in operators, in
+    /// `BuiltInOperators.Properties` order.
+    pub fn global_context(&self) -> Vec<Id> {
+        JAVA_BUILTINS
+            .iter()
+            .filter_map(|(n, _)| self.builtins.get(n).copied())
+            .collect()
     }
 
     /// Account for the nodes `new Generator(...)` creates (its static

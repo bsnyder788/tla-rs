@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tla-front", "crates/tlc", "crates/pcal"]
+members = ["crates/tla-front", "crates/tlc", "crates/pcal", "crates/formatter"]
 
 [workspace.package]
 version = "0.1.0"

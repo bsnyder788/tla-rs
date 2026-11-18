@@ -51,7 +51,7 @@ pub enum ErrorLevel {
 
 /// SANY error codes (`tla2sany.semantic.ErrorCode`, standard values).
 pub mod code {
-    pub const INTERNAL_ERROR: u32 = 4000;
+    pub const INTERNAL_ERROR: u32 = 4003;
     pub const SYMBOL_UNDEFINED: u32 = 4200;
     pub const SYMBOL_REDEFINED: u32 = 4201;
     pub const BUILT_IN_SYMBOL_REDEFINED: u32 = 4202;
@@ -128,6 +128,110 @@ pub const STANDARD_VALUES: &[u32] = &[
     4805,
 ];
 
+/// `ErrorCode.fromStandardValue(code).name()`: the names of SANY's message
+/// codes (`GENERAL` is TLC's `EC.GENERAL`).
+pub fn error_code_name(c: u32) -> Option<&'static str> {
+    const NAMES: &[(u32, &str)] = &[
+        (1000, "GENERAL"),
+        (4003, "INTERNAL_ERROR"),
+        (4004, "SUSPECTED_UNREACHABLE_CHECK"),
+        (4005, "UNSUPPORTED_LANGUAGE_FEATURE"),
+        (4200, "SYMBOL_UNDEFINED"),
+        (4201, "SYMBOL_REDEFINED"),
+        (4202, "BUILT_IN_SYMBOL_REDEFINED"),
+        (4203, "OPERATOR_NAME_INCOMPLETE"),
+        (4204, "OPERATOR_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS"),
+        (4205, "OPERATOR_LEVEL_CONSTRAINTS_EXCEEDED"),
+        (4206, "ASSUMPTION_IS_NOT_CONSTANT"),
+        (4220, "MODULE_FILE_CANNOT_BE_FOUND"),
+        (4221, "MODULE_NAME_DIFFERENT_FROM_FILE_NAME"),
+        (4222, "MODULE_DEPENDENCIES_ARE_CIRCULAR"),
+        (4223, "MODULE_REDEFINED"),
+        (4224, "EXTENDED_MODULES_SYMBOL_UNIFICATION_CONFLICT"),
+        (4240, "INSTANCE_SUBSTITUTION_MISSING_SYMBOL"),
+        (
+            4241,
+            "INSTANCE_SUBSTITUTION_SYMBOL_REDEFINED_MULTIPLE_TIMES",
+        ),
+        (4242, "INSTANCE_SUBSTITUTION_ILLEGAL_SYMBOL_REDEFINITION"),
+        (
+            4243,
+            "INSTANCE_SUBSTITUTION_OPERATOR_CONSTANT_INCORRECT_ARITY",
+        ),
+        (4244, "INSTANCE_SUBSTITUTION_NON_LEIBNIZ_OPERATOR"),
+        (4245, "INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINTS_EXCEEDED"),
+        (4246, "INSTANCE_SUBSTITUTION_LEVEL_CONSTRAINT_NOT_MET"),
+        (
+            4247,
+            "INSTANCE_SUBSTITUTION_COPARAMETER_LEVEL_CONSTRAINTS_EXCEEDED",
+        ),
+        (4260, "FUNCTION_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS"),
+        (4261, "FUNCTION_EXCEPT_AT_USED_WHERE_UNDEFINED"),
+        (4262, "RECORD_CONSTRUCTOR_FIELD_REDEFINITION"),
+        (4270, "HIGHER_ORDER_OPERATOR_REQUIRED_BUT_EXPRESSION_GIVEN"),
+        (4271, "HIGHER_ORDER_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY"),
+        (
+            4272,
+            "HIGHER_ORDER_OPERATOR_PARAMETER_LEVEL_CONSTRAINT_NOT_MET",
+        ),
+        (
+            4273,
+            "HIGHER_ORDER_OPERATOR_COPARAMETER_LEVEL_CONSTRAINTS_EXCEEDED",
+        ),
+        (4274, "LAMBDA_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY"),
+        (4275, "LAMBDA_GIVEN_WHERE_EXPRESSION_REQUIRED"),
+        (4290, "RECURSIVE_OPERATOR_PRIMES_PARAMETER"),
+        (4291, "RECURSIVE_OPERATOR_DECLARED_BUT_NOT_DEFINED"),
+        (
+            4292,
+            "RECURSIVE_OPERATOR_DECLARATION_DEFINITION_ARITY_MISMATCH",
+        ),
+        (4293, "RECURSIVE_OPERATOR_DEFINED_IN_WRONG_LET_IN_LEVEL"),
+        (4294, "RECURSIVE_SECTION_CONTAINS_ILLEGAL_DEFINITION"),
+        (4310, "ALWAYS_PROPERTY_SENSITIVE_TO_STUTTERING"),
+        (4311, "EVENTUALLY_PROPERTY_SENSITIVE_TO_STUTTERING"),
+        (4312, "BINARY_TEMPORAL_OPERATOR_WITH_ACTION_LEVEL_PARAMETER"),
+        (
+            4313,
+            "LOGICAL_OPERATOR_WITH_MIXED_ACTION_TEMPORAL_PARAMETERS",
+        ),
+        (4314, "QUANTIFIED_TEMPORAL_FORMULA_WITH_ACTION_LEVEL_BOUND"),
+        (4315, "QUANTIFICATION_WITH_TEMPORAL_LEVEL_BOUND"),
+        (4330, "LABEL_PARAMETER_REPETITION"),
+        (4331, "LABEL_PARAMETER_MISSING"),
+        (4332, "LABEL_PARAMETER_UNNECESSARY"),
+        (4333, "LABEL_NOT_IN_DEFINITION_OR_PROOF_STEP"),
+        (4334, "LABEL_NOT_ALLOWED_IN_NESTED_ASSUME_PROVE_WITH_NEW"),
+        (4335, "LABEL_NOT_ALLOWED_IN_FUNCTION_EXCEPT"),
+        (4336, "LABEL_REDEFINITION"),
+        (4337, "LABEL_GIVEN_INCORRECT_NUMBER_OF_ARGUMENTS"),
+        (4350, "PROOF_STEP_WITH_IMPLICIT_LEVEL_CANNOT_HAVE_NAME"),
+        (4351, "PROOF_STEP_NON_EXPRESSION_USED_AS_EXPRESSION"),
+        (
+            4352,
+            "TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE",
+        ),
+        (4353, "TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE"),
+        (
+            4354,
+            "QUANTIFIED_TEMPORAL_PICK_FORMULA_WITH_NON_CONSTANT_BOUND",
+        ),
+        (4355, "ASSUME_PROVE_USED_WHERE_EXPRESSION_REQUIRED"),
+        (4356, "ASSUME_PROVE_NEW_CONSTANT_HAS_TEMPORAL_LEVEL_BOUND"),
+        (4357, "USE_OR_HIDE_FACT_NOT_VALID"),
+        (4800, "EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY"),
+        (4801, "INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY"),
+        (4802, "RECORD_CONSTRUCTOR_FIELD_NAME_CLASH"),
+        (
+            4803,
+            "PLUSCAL_ALGORITHM_AND_TRANSLATION_CHANGED_SINCE_LAST_TRANSLATION",
+        ),
+        (4804, "PLUSCAL_ALGORITHM_CHANGED_SINCE_LAST_TRANSLATION"),
+        (4805, "PLUSCAL_TRANSLATION_CHANGED_SINCE_LAST_TRANSLATION"),
+    ];
+    NAMES.iter().find(|(v, _)| *v == c).map(|(_, n)| *n)
+}
+
 /// `ErrorCode.isStandardValue(code)`.
 pub fn is_standard_value(c: u32) -> bool {
     STANDARD_VALUES.contains(&c)
@@ -145,27 +249,58 @@ impl MessageControls {
     /// `SANY.reportMessages` of the visible (`filterVisibleMessages`)
     /// `messages`: the non-elevated ones first, then the elevated ones
     /// ("Warning treated as error"). Returns whether any was elevated.
-    fn report(&self, out: &mut String, messages: &[&ErrorDetails]) -> bool {
+    pub fn report(&self, out: &mut Vec<Logged>, messages: &[&ErrorDetails]) -> bool {
         let mut elevated = false;
         for m in messages {
             if !self.as_errors.contains(&m.code) {
-                out.push_str(&format!("{}\n\n\n\n", m));
+                out.push(Logged::warning(format!("{}\n\n\n", m)));
             }
         }
         for m in messages {
             if self.as_errors.contains(&m.code) {
-                out.push_str(&format!("Warning treated as error: {}\n\n\n\n", m));
+                out.push(Logged::error(format!(
+                    "Warning treated as error: {}\n\n\n",
+                    m
+                )));
                 elevated = true;
             }
         }
         elevated
     }
-    fn visible<'a>(&self, messages: Vec<&'a ErrorDetails>) -> Vec<&'a ErrorDetails> {
+    /// `SANY.filterVisibleMessages`
+    pub fn visible<'a>(&self, messages: Vec<&'a ErrorDetails>) -> Vec<&'a ErrorDetails> {
         messages
             .into_iter()
             .filter(|m| !self.suppressed.contains(&m.code))
             .collect()
     }
+}
+
+/// One message SANY logs (`SanyOutput.log`): at ERROR level or else at
+/// WARNING level, `text` without the line terminator `println` adds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Logged {
+    pub error: bool,
+    pub text: String,
+}
+
+impl Logged {
+    pub fn warning(text: String) -> Logged {
+        Logged { error: false, text }
+    }
+    pub fn error(text: String) -> Logged {
+        Logged { error: true, text }
+    }
+}
+
+/// The logged messages as printed (`println` each).
+pub fn render(logged: &[Logged]) -> String {
+    let mut s = String::new();
+    for l in logged {
+        s.push_str(&l.text);
+        s.push('\n');
+    }
+    s
 }
 
 pub fn severity(c: u32) -> ErrorLevel {
@@ -212,6 +347,24 @@ impl Errors {
         if !self.messages.contains(&d) {
             self.messages.push(d);
         }
+    }
+    /// `addMessage(code, location, format, parameters...)`: the message is
+    /// recorded verbatim when there are no parameters, otherwise the
+    /// parameters are interpolated into `format` (Java's `String.format`),
+    /// which does not scan them for format specifiers.
+    pub fn add_message(
+        &mut self,
+        code: u32,
+        location: Option<&str>,
+        format: &str,
+        parameters: &[&dyn std::fmt::Display],
+    ) {
+        let message = if parameters.is_empty() {
+            format.to_string()
+        } else {
+            crate::sany::java_format(format, parameters)
+        };
+        self.add(code, location, message);
     }
     pub fn messages(&self) -> &[ErrorDetails] {
         &self.messages
@@ -630,6 +783,63 @@ impl<'a> Analyzer<'a> {
             }
         }
         sc.loc(found.unwrap_or(val))
+    }
+
+    /// The location of the first `n` names of the compound name starting
+    /// the expression at `span` (`A(x)!B` of `A(x)!B!C(y)`: the names, the
+    /// `!`s and the arguments in between), SANY's `curNameLoc`.
+    fn names_loc(&mut self, sc: &Scope, span: Span, n: usize) -> String {
+        let file = sc.file.to_string();
+        let toks = self.tokens.entry(file.clone()).or_insert_with(|| {
+            let src = std::fs::read_to_string(&file).ok().or_else(|| {
+                crate::STANDARD_MODULES
+                    .iter()
+                    .find(|(n, _)| format!("{}.tla", n) == file)
+                    .map(|(_, s)| s.to_string())
+            });
+            src.and_then(|s| crate::lexer::tokenize(&s).ok())
+                .unwrap_or_default()
+        });
+        let Some(mut i) = toks
+            .iter()
+            .position(|t| (t.line, t.col) == (span.line, span.col))
+        else {
+            return sc.loc(span);
+        };
+        let mut end = None;
+        let mut count = 0;
+        while i < toks.len() {
+            end = Some((toks[i].end_line, toks[i].end_col));
+            count += 1;
+            i += 1;
+            if i < toks.len() && toks[i].image == "(" {
+                let mut depth = 0;
+                while i < toks.len() {
+                    match toks[i].image.as_str() {
+                        "(" => depth += 1,
+                        ")" => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            if count == n || i >= toks.len() || toks[i].image != "!" {
+                break;
+            }
+            i += 1;
+        }
+        match end {
+            Some((end_line, end_col)) if count == n => sc.loc(Span {
+                line: span.line,
+                col: span.col,
+                end_line,
+                end_col,
+            }),
+            _ => sc.loc(span),
+        }
     }
 
     /// The analyzed info of module `name` (loading it as a file module if
@@ -2350,6 +2560,30 @@ impl<'a> Analyzer<'a> {
         args: &[Expr],
         span: Span,
     ) -> u8 {
+        // selectorToNode: when the first name of a compound name is
+        // undefined, SANY reports the compound name (up to the first
+        // selector) at the location of its names and does not analyze the
+        // arguments.
+        if !path.is_empty() && !is_selector(&path[0].0) && sc.lookup(&path[0].0).is_none() {
+            let mut names: Vec<&str> = vec![];
+            for n in path
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .chain(std::iter::once(name))
+            {
+                if is_selector(n) {
+                    break;
+                }
+                names.push(n);
+            }
+            let loc = self.names_loc(sc, span, names.len());
+            self.err(
+                code::SYMBOL_UNDEFINED,
+                &loc,
+                format!("Unknown operator: `{}'.", names.join("!")),
+            );
+            return 0;
+        }
         // Arguments of path components.
         let mut lvl = 0;
         let selector = !path.is_empty();
@@ -2997,14 +3231,56 @@ pub struct SanyReport {
     /// "Parsing or semantic analysis failed.").
     pub failed: bool,
     pub errors: Errors,
+    /// Per module, in SANY's `semanticAnalysisVector` order: the module's
+    /// name and what SANY logs after its "Semantic processing of module"
+    /// line (`output` renders these and `lint_output`).
+    pub modules: Vec<(String, Vec<Logged>)>,
+    /// Whether linting ran (`SANY.frontEndLinting`), and for which modules
+    /// ("Linting of module ..."), in order.
+    pub linted: bool,
+    pub lint_modules: Vec<String>,
+    /// The linter's warnings as logged after the "Linting of module" lines.
+    pub lint_output: Vec<Logged>,
 }
 
-fn is_library_module(m: &Module) -> bool {
-    if crate::is_standard_module(&m.name) && !Path::new(&*m.file).exists() {
-        return true;
+/// The phases of `SanySettings` that affect the semantic report.
+#[derive(Clone, Copy, Debug)]
+pub struct ReportOptions {
+    /// `doLevelChecking`
+    pub level_checking: bool,
+    /// `doLinting`
+    pub linting: bool,
+    /// The spec already failed (`SpecObj.errorLevel` is not OK, e.g. a
+    /// syntax-parsing warning treated as an error): linting is skipped.
+    pub failed_before: bool,
+}
+
+impl Default for ReportOptions {
+    fn default() -> Self {
+        ReportOptions {
+            level_checking: true,
+            linting: true,
+            failed_before: false,
+        }
     }
-    let f = Path::new(&*m.file);
-    crate::library_paths().iter().any(|d| f.starts_with(d))
+}
+
+/// `ModuleNode.isStandardModule()` (`StandardModules.isDefinedInStandardModule`):
+/// SANY skips linting the modules named like one of these standard modules,
+/// wherever they were loaded from.
+fn is_standard_module_node(m: &Module) -> bool {
+    matches!(
+        m.name.as_str(),
+        "FiniteSets"
+            | "Sequences"
+            | "Bags"
+            | "Naturals"
+            | "Integers"
+            | "Reals"
+            | "RealTime"
+            | "Randomization"
+            | "TLC"
+    )
 }
 
 /// Run the semantic analysis and produce SANY's output (as printed inside
@@ -3016,6 +3292,11 @@ pub fn sany_report(ms: &ModuleSet) -> SanyReport {
 
 /// [`sany_report`] with SANY's per-code message controls.
 pub fn sany_report_with(ms: &ModuleSet, ctl: &MessageControls) -> SanyReport {
+    sany_report_opts(ms, ctl, ReportOptions::default())
+}
+
+/// [`sany_report_with`] for the given phases (`SanySettings`).
+pub fn sany_report_opts(ms: &ModuleSet, ctl: &MessageControls, opts: ReportOptions) -> SanyReport {
     let mut a = Analyzer::new(ms);
     if let Some(root) = ms.get_parsed(&ms.root) {
         let root = root.clone();
@@ -3090,12 +3371,21 @@ pub fn sany_report_with(ms: &ModuleSet, ctl: &MessageControls) -> SanyReport {
             order.push(m.clone());
         }
     }
+    // SANY's semanticAnalysisVector: every file module gets its "Semantic
+    // processing" line, also those without messages.
+    for m in crate::semantic_order(ms) {
+        if !order.contains(&m) {
+            order.push(m);
+        }
+    }
     let mut out = String::new();
     let mut error_output = String::new();
+    let mut modules: Vec<(String, Vec<Logged>)> = vec![];
     let mut shown = Errors::new();
     // A warning treated as an error (SEMANTIC_ANALYSIS_OR_LEVEL_CHECKING_FAILURE).
     let mut elevated = false;
     for m in &order {
+        let mut mod_out: Vec<Logged> = vec![];
         let mine: Vec<&ErrorDetails> = msgs
             .iter()
             .filter(|(_, mm)| mm == m)
@@ -3104,7 +3394,7 @@ pub fn sany_report_with(ms: &ModuleSet, ctl: &MessageControls) -> SanyReport {
         for d in mine.iter().filter(|d| !is_level_code(d.code)) {
             shown.add(d.code, Some(&d.location), d.message.clone());
         }
-        if shown.is_success() {
+        if shown.is_success() && opts.level_checking {
             for d in mine.iter().filter(|d| is_level_code(d.code)) {
                 shown.add(d.code, Some(&d.location), d.message.clone());
             }
@@ -3112,29 +3402,38 @@ pub fn sany_report_with(ms: &ModuleSet, ctl: &MessageControls) -> SanyReport {
         if shown.num_messages() > 0 {
             let ws = ctl.visible(shown.warning_details());
             if !ws.is_empty() {
-                out.push_str(&format!("*** Warnings: {}\n\n", ws.len()));
-                elevated |= ctl.report(&mut out, &ws);
+                mod_out.push(Logged::warning(format!("*** Warnings: {}\n", ws.len())));
+                elevated |= ctl.report(&mut mod_out, &ws);
             }
             let es = shown.error_details();
             if !es.is_empty() {
-                let mut block = format!("Semantic errors:\n\n*** Errors: {}\n\n", es.len());
+                let mut block = vec![Logged::error(format!(
+                    "Semantic errors:\n\n*** Errors: {}\n",
+                    es.len()
+                ))];
                 for e in es {
-                    block.push_str(&format!("{}\n\n\n", e));
+                    block.push(Logged::error(format!("{}\n\n", e)));
                 }
-                out.push_str(&block);
-                error_output.push_str(&block);
+                error_output.push_str(&render(&block));
+                mod_out.extend(block);
             }
         }
+        out.push_str(&render(&mod_out));
+        modules.push((m.clone(), mod_out));
     }
     let mut failed = shown.is_failure() || elevated;
-    if !failed {
+    let linted = !failed && !opts.failed_before && opts.level_checking && opts.linting;
+    let mut lint_modules = vec![];
+    let mut lint_output: Vec<Logged> = vec![];
+    if linted {
         let mut lint: Vec<ErrorDetails> = vec![];
         // Linter.lintRecords for every non-standard module.
-        for m in &a.file_order {
+        for m in &order {
             let Some(md) = ms.get_parsed(m) else { continue };
-            if is_library_module(md) {
+            if is_standard_module_node(md) || !a.file_order.contains(m) {
                 continue;
             }
+            lint_modules.push(m.clone());
             let Some(ml) = a.lint.get(m) else { continue };
             // Records of the module and of all modules it extends.
             let mut mods = vec![m.clone()];
@@ -3187,12 +3486,101 @@ pub fn sany_report_with(ms: &ModuleSet, ctl: &MessageControls) -> SanyReport {
         }
         // Print linting warnings, respecting suppressed/elevated codes.
         let lint = ctl.visible(lint.iter().collect());
-        failed |= ctl.report(&mut out, &lint);
+        failed |= ctl.report(&mut lint_output, &lint);
+        out.push_str(&render(&lint_output));
     }
     SanyReport {
         output: out,
         error_output,
         failed,
         errors: shown,
+        modules,
+        linted,
+        lint_modules,
+        lint_output,
     }
+}
+
+// ------------------------------------------------------ built-in context
+
+/// A built-in operator of SANY's global context (`Context.getGlobalContext()`,
+/// an `OpDefNode` made from a `BuiltInOperators.BuiltInOperator`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltInOpDef {
+    /// `getName()`
+    pub name: String,
+    /// `getKind() == ASTConstants.BuiltInKind`
+    pub is_builtin_kind: bool,
+    /// `isBuiltIn()`: the node is in the global context.
+    pub is_builtin: bool,
+    /// `isStandardModule()`
+    pub is_standard_module: bool,
+    /// `isParam()`
+    pub is_param: bool,
+    /// `isLocal()`
+    pub is_local: bool,
+    /// `getBody() != null`
+    pub has_body: bool,
+    /// `getArity()`
+    pub arity: i32,
+    /// `getParams().length` (the phony `FormalParamNode`s), `None` for
+    /// `getParams() == null` (arity -1).
+    pub params: Option<usize>,
+    /// `level`
+    pub level: u8,
+    /// `getArgMaxLevels()`, `None` if not defined.
+    pub arg_max_levels: Option<Vec<u8>>,
+    /// `getArgWeights()`, `None` if not defined.
+    pub arg_weights: Option<Vec<u8>>,
+}
+
+/// `Context.reInit()` followed by `Context.getGlobalContext().content()`:
+/// the built-in operators as SANY's semantic graph initializes them for a
+/// new spec (each call builds a fresh graph).
+pub fn global_context() -> Vec<BuiltInOpDef> {
+    use crate::level::{DefKind as LDK, Graph, NK};
+    let g = Graph::new();
+    g.global_context()
+        .into_iter()
+        .map(|id| {
+            let n = &g.nodes[id];
+            let d = match &n.kind {
+                NK::OpDef(d) => d,
+                _ => unreachable!("built-ins are OpDefNodes"),
+            };
+            let source = n
+                .loc
+                .rsplit(" of module ")
+                .next()
+                .filter(|_| n.loc.contains(" of module "))
+                .unwrap_or("");
+            BuiltInOpDef {
+                name: n.name.to_string(),
+                is_builtin_kind: d.kind == LDK::BuiltIn,
+                is_builtin: d.kind == LDK::BuiltIn,
+                is_standard_module: matches!(
+                    source,
+                    "FiniteSets"
+                        | "Sequences"
+                        | "Bags"
+                        | "Naturals"
+                        | "Integers"
+                        | "Reals"
+                        | "RealTime"
+                        | "Randomization"
+                        | "TLC"
+                ),
+                is_param: matches!(n.kind, NK::FormalParam),
+                is_local: d.local,
+                has_body: d.body.is_some(),
+                arity: n.arity,
+                // The phony FormalParamNodes are implicit in the Rust graph
+                // (the XML exporter refers to them as `BuiltinParam`s).
+                params: (n.arity >= 0).then_some(n.arity as usize),
+                level: n.ld.level,
+                arg_max_levels: (!d.levels_undefined).then(|| d.max_levels.clone()),
+                arg_weights: (!d.levels_undefined).then(|| d.weights.clone()),
+            }
+        })
+        .collect()
 }

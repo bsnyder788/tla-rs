@@ -3113,12 +3113,16 @@ def main():
 
 # Notes for Java test packages that are not ModelCheckerTestCase-based.
 PKG_NOTES = OrderedDict([
-    ("formatter", "TLA+ source formatter (tlaplus formatter): no Rust counterpart yet"),
+    ("formatter", "TLA+ source formatter: ported (crates/formatter, `tlc formatter.Main`), tests hand-ported in "
+                  "crates/formatter/tests; output verified byte-for-byte with scripts/compare_format.py"),
     ("org.apache.commons", "vendored third-party library test: out of scope"),
     ("pcal", "PlusCal translator unit tests: the translator is ported (crates/pcal, verified "
              "byte-for-byte on test-model/pcal with scripts/compare_pcal.py); these unit tests are not"),
     ("tla2sany.xml", "SANY XML exporter: ported (tla_front::xml, `tlc XMLExporter`), tests hand-ported in "
                      "crates/tla-front/tests/xml_exporter.rs; output verified byte-for-byte with scripts/compare_xml.py"),
+    ("tla2sany.utilities.VectorTest", "no Rust counterpart: tests SANY's own collection class "
+                                      "tla2sany.utilities.Vector (identity-based contains, snapshot "
+                                      "enumerations); the Rust front end uses Vec"),
     ("tla2sany", "SANY parser / semantic analysis unit tests: to be ported against tla-front"),
     ("tlc2.debug", "TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, "
                    "GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses)"),
@@ -3141,6 +3145,36 @@ PKG_NOTES = OrderedDict([
     ("util", "util (FilenameToStream, ToolIO, ...): not ported"),
 ])
 
+
+# TLC-side unit test classes that stay unported (checked first by pkg_note).
+TLC_UNPORTED_NOTES = OrderedDict([
+    ("tlc2.REPLTest", "the TLA+ REPL (tlc2.REPL) is not ported"),
+    ("tlc2.tool.EvalControlTest", "tests the bit operations of Java's int flags EvalControl; the Rust "
+     "evaluator keeps these modes in separate fields (Ctx.primed, the keep-lazy flag, ENABLED evaluation), "
+     "there is no bitmask"),
+    ("tlc2.output.SpecTraceExpressionWriterTest", "tests the Toolbox API of SpecTraceExpressionWriter "
+     "(addInitNextDefinitions, addInitNextToBuffers, createAndAddVariablesAndDefinitions with tlc2.model "
+     "MCState/Formula) that TLC never calls; spec_te.rs ports TLC's SpecTE generation (tests/te_spec.rs, "
+     "the *_TTraceTest ports)"),
+    ("tlc2.model", "Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, "
+     "MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code "
+     "path uses them; spec_te.rs builds its MCStates from values"),
+    ("util.SimpleFilenameToStreamTest", "module lookup is tla_front::load (spec directory, -lib paths, "
+     "TLA_LIBRARY, bundled standard modules) without a File-returning resolve/isStandardModule API; the "
+     "standard modules are bundled in the binary, not extracted files, and ToolIO.userDir, user.dir and "
+     "-DTLA-Library have no counterpart"),
+    ("util.UnicodeStringSerializationTest", "ignored in Java (whole class, issue #1076); tests Java's "
+     "BufferedDataOutputStream.writeString, UniqueString.read and InternTable streams, which have no "
+     "Rust counterpart"),
+    ("util.BufferedDataInputStreamTest", "Java's buffered input stream class (8192-byte buffer refill, "
+     "readString, an InputStream returning 0): Rust reads such files into memory (checkpoint::DataIn, vos.rs)"),
+    ("util.ExecutionStatisticsCollectorTest", "Java-only: the execution statistics (usage reporting) "
+     "collector is not ported"),
+    ("util.TLCRuntimeTest", "Java-only: asserts that the JVM runs with a throughput-optimized garbage "
+     "collector"),
+])
+PKG_NOTES = OrderedDict(list(TLC_UNPORTED_NOTES.items())
+                        + [kv for kv in PKG_NOTES.items() if kv[0] not in TLC_UNPORTED_NOTES])
 
 # Java test classes ported outside crates/tlc/tests (mostly data-driven, so the
 # number of Rust tests does not match the number of Java @Test methods):
@@ -3165,7 +3199,7 @@ PORTED_ELSEWHERE = OrderedDict([
     ("tla2sany.parser.TokenizerTests", (_FS + "parser_misc.rs", "ported")),
     ("tla2sany.parser.IncrementalSyntaxParseTests", (_FS + "parser_misc.rs", "ported")),
     ("tla2sany.semantic.SemanticErrorCorpusTests", (_FS + "semantic.rs",
-        "ported: one test per corpus file; the PlusCal-checksum warnings 4803-4805 are ignored")),
+        "ported: one test per corpus file")),
     ("tla2sany.semantic.SemanticCorpusTests", (_FS + "semantic.rs", "ported")),
     ("tla2sany.semantic.TestLevelChecking", (_FS + "semantic.rs", "ported (51 cases)")),
     ("tla2sany.semantic.TestErrors", (_FS + "semantic.rs", "ported")),
@@ -3173,6 +3207,30 @@ PORTED_ELSEWHERE = OrderedDict([
     ("tla2sany.RecursiveDefDeclMismatchTest", (_FS + "semantic.rs", "ported")),
     ("tla2sany.drivers.IllegalOperatorTest", (_FS + "semantic.rs", "ported")),
     ("tla2sany.drivers.Github429Test", (_FS + "semantic.rs", "ported")),
+    ("tla2sany.drivers.WarningControlTest", (_FS + "sany_driver.rs",
+        "hand-ported (12 tests; tla_front::sany::{parse, sany_main0})")),
+    ("tla2sany.drivers.Bug156TEStackOverflowTest", (_FS + "sany_driver.rs",
+        "hand-ported (the Java test body is commented out)")),
+    ("tla2sany.output.TestSanyOutputFormatting", (_FS + "sany_driver.rs", "hand-ported (3 tests)")),
+    ("tla2sany.semantic.IncrementalSemanticParseTests", (_FS + "semantic_units.rs",
+        "hand-ported (5 tests; tla_front::incremental)")),
+    ("tla2sany.semantic.TestBuiltInOperatorInitialization", (_FS + "semantic_units.rs",
+        "hand-ported (tla_front::semantic::global_context)")),
+    ("tla2sany.semantic.TestContext", (_FS + "semantic_units.rs",
+        "hand-ported (the conflicting contexts come from two EXTENDed modules)")),
+    ("tla2sany.semantic.TestErrorMessageFormatting", (_FS + "semantic_units.rs", "hand-ported (5 tests)")),
+    ("tla2sany.st.LocationTest", (_FS + "location.rs", "hand-ported (3 tests; tla_front::location)")),
+    ("pcal.AssignmentToUndeclaredVariableTest", ("crates/pcal/tests/trans.rs", "hand-ported (7 tests)")),
+    ("pcal.CallGotoUnlabeledTest", ("crates/pcal/tests/trans.rs", "hand-ported")),
+    ("pcal.Github358", ("crates/pcal/tests/trans.rs", "hand-ported")),
+    ("pcal.MissingBodyInWhileTest", ("crates/pcal/tests/trans.rs", "hand-ported")),
+    ("pcal.MissingBodyInWithTest", ("crates/pcal/tests/trans.rs", "hand-ported")),
+    ("pcal.PcalParamsTest", ("crates/pcal/tests/trans.rs", "hand-ported (3 tests)")),
+    ("pcal.UnhandledInvalidSyntaxTest", ("crates/pcal/tests/trans.rs", "hand-ported (2 tests)")),
+    ("pcal.DivergenceTest", (_FS + "pcal_sany.rs", "hand-ported (10 tests; SANY's pcal.Validator checks)")),
+    ("pcal.OptionalSemicolonTest", (_FS + "pcal_sany.rs", "hand-ported (4 tests)")),
+    ("pcal.parser.PlusCalSyntaxCorpusTests", ("crates/pcal/tests/syntax_corpus.rs",
+        "hand-ported (2 tests, 1 ignored as in Java)")),
     ("tla2sany.semantic.TestSubexpressionSelectors", (_FS + "semantic.rs",
         "ignored: inspects resolved semantic nodes through the Java API")),
     ("tla2sany.semantic.TestInstanceNode", (_FS + "semantic.rs",
@@ -3186,6 +3244,34 @@ PORTED_ELSEWHERE = OrderedDict([
     ("tla2sany.xml.TestXMLExporterStringEscapes", (_FS + "xml_exporter.rs", "hand-ported (2 tests)")),
     ("tla2sany.xml.TestDecimalXMLExport", (_FS + "xml_exporter.rs", "hand-ported (test_decimal_xml_export)")),
 ])
+
+
+# The formatter's tests are hand-ported in crates/formatter/tests.
+_FT = "crates/formatter/tests/"
+PORTED_ELSEWHERE.update([
+    ("formatter.AstVerificationTest", (_FT + "ast_verification.rs", "hand-ported (8 tests)")),
+    ("formatter.BlockCommentFormattingTest", (_FT + "block_comment_formatting.rs", "hand-ported (2 tests)")),
+    ("formatter.CommentsTest", (_FT + "comments.rs", "hand-ported (21 tests)")),
+    ("formatter.FormatConfigTest", (_FT + "format_config.rs", "hand-ported (12 tests)")),
+    ("formatter.FormatterE2ETest", (_FT + "formatter_e2e.rs", "hand-ported (19 tests)")),
+    ("formatter.InfixConjAlignmentTest", (_FT + "infix_conj_alignment.rs", "hand-ported (9 tests)")),
+    ("formatter.InputFolderTest", (_FT + "input_folder.rs", "hand-ported (9 tests, resources in tests/resources)")),
+    ("formatter.SubmodulesTest", (_FT + "input_folder.rs", "hand-ported (1 test)")),
+    ("formatter.MainTest", (_FT + "main_cli.rs", "hand-ported (4 tests)")),
+    ("formatter.TlaDocBuilderTest", (_FT + "tla_doc_builder.rs", "hand-ported (6 tests)")),
+    ("formatter.TlaPlusExamplesSemanticPreservationTest", (_FT + "examples_semantic_preservation.rs",
+        "hand-ported (excluded from Java's build; runs when TLAPLUS_EXAMPLES_PATH is set)")),
+    ("formatter.constructs.impl.ExtendsConstructTest", (_FT + "constructs.rs",
+        "hand-ported (8 tests, 4 ignored: they need the tlapm library on TLA_LIBRARY, Java skips them too)")),
+    ("formatter.constructs.impl.ProofConstructTest", (_FT + "constructs_tlaps.rs",
+        "hand-ported (15 tests; TLAPS.tla from test-model/VoteProof on TLA_LIBRARY)")),
+    ("formatter.constructs.impl.PickStepConstructTest", (_FT + "constructs_tlaps.rs",
+        "hand-ported (2 tests; TLAPS.tla from test-model/VoteProof on TLA_LIBRARY)")),
+] + [("formatter.constructs.impl." + c, (_FT + "constructs.rs", "hand-ported")) for c in (
+    "AssumptionConstructTest", "BoundedQuantConstructTest", "ExceptSpecConstructTest",
+    "FairnessExprConstructTest", "FcnConstConstructTest", "IfThenElseConstructTest",
+    "InfixExprConstructTest", "MaybeBoundConstructTest", "ModuleConstructTest", "OperatorConstructTest",
+    "PrefixExprConstructTest", "StringConstructTest", "SubsetOfConstructTest", "TimesConstructTest")])
 
 
 def pkg_note(fqcn):
@@ -3232,7 +3318,8 @@ def write_doc(path, inventory, tests, out_dir):
     L.append("  (one Rust `#[test]` per Java `@Test`, incl. inherited ones). Tests the converter cannot translate")
     L.append("  are emitted with `#[ignore = \"port: <reason>\"]` and `// TODO port` comments.")
     L.append("* Unit tests of pure functions (values, FP64) are ported by hand into `crates/tlc/tests/unit_*.rs`.")
-    L.append("* SANY parser/semantic tests are ported (mostly data-driven) in `crates/tla-front/tests/`.")
+    L.append("* SANY parser/semantic tests are ported (mostly data-driven) in `crates/tla-front/tests/`, the PlusCal")
+    L.append("  translator's unit tests in `crates/pcal/tests/` (those that also run SANY in `crates/tla-front/tests/`).")
     L.append("* Everything else is listed as *not yet ported* with a note.")
     L.append("")
     mc_total = len(tests)
@@ -3250,7 +3337,7 @@ def write_doc(path, inventory, tests, out_dir):
     L.append("| ModelCheckerTestCase (generated) | %d | %d | %d | %d |" % (len(mcc), mc_total, mc_total, mc_ign))
     hc = [c for c in non if c["class"] in hand]
     L.append("| Unit tests ported by hand | %d | %d | %d | %d |" % (len(hc), sum(c["tests"] for c in hc), hand_total, hand_ign))
-    L.append("| Ported in `crates/tla-front/tests` (data-driven) | %d | %d | see below | see below |"
+    L.append("| Ported elsewhere (`crates/tla-front/tests`, `crates/pcal/tests`, `crates/formatter/tests`, ...) | %d | %d | see below | see below |"
              % (len(elsewhere), sum(c["tests"] for c in elsewhere)))
     nc = [c for c in non if c["class"] not in hand and c["class"] not in PORTED_ELSEWHERE]
     L.append("| Not yet ported | %d | %d | 0 | - |" % (len(nc), sum(c["tests"] for c in nc)))

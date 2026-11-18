@@ -1659,8 +1659,20 @@ impl ThreadPrinting {
     }
 }
 
-/// `TLCGlobals.setBound` (default 1000000; `-maxSetSize`).
+/// The default of `TLCGlobals.setBound` (`-maxSetSize`).
 pub const SET_BOUND: i32 = 1_000_000;
+
+static SET_BOUND_VALUE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(SET_BOUND);
+
+/// `TLCGlobals.setBound`.
+pub fn set_bound() -> i32 {
+    SET_BOUND_VALUE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `TLCGlobals.setBound = bound` (TLC's `-maxSetSize`).
+pub fn set_set_bound(bound: i32) {
+    SET_BOUND_VALUE.store(bound, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// `TLCGlobals.expand` (`false` with TLC's `-terse`): whether `toString` of
 /// lazy values (SUBSET S, [S -> T], S \cup T, ...) enumerates them.

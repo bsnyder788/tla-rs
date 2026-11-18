@@ -20,6 +20,7 @@ pub mod tlagen;
 pub mod tokenize;
 pub mod trans;
 pub mod translate;
+pub mod validator;
 
 pub use trans::{STATUS_EXIT_WITHOUT_ERROR, STATUS_EXIT_WITH_ERRORS, STATUS_OK};
 

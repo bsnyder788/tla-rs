@@ -214,7 +214,7 @@ pub fn run_me(args: &[String]) -> i32 {
 }
 
 /// Java `String.indexOf` returning a char (code point) index.
-fn index_of(s: &str, pat: &str) -> Option<usize> {
+pub(crate) fn index_of(s: &str, pat: &str) -> Option<usize> {
     s.find(pat).map(|b| s[..b].chars().count())
 }
 
@@ -423,7 +423,7 @@ pub fn perform_translation(specification_text: &[String]) -> Option<Vec<String>>
 }
 
 /// `PCalTLAGenerator.removeNameConflicts`
-fn remove_name_conflicts(ast: &Node) -> Result<PcalSymTab, PcalError> {
+pub(crate) fn remove_name_conflicts(ast: &Node) -> Result<PcalSymTab, PcalError> {
     let mut st = PcalSymTab::new(ast).map_err(|e| e.msg_only())?;
     st.disambiguate();
     if !st.disambiguate_report.is_empty() {
@@ -437,7 +437,7 @@ fn remove_name_conflicts(ast: &Node) -> Result<PcalSymTab, PcalError> {
 }
 
 /// `PCalTLAGenerator.translate`
-fn translate(ast: &Node, st: &mut PcalSymTab) -> Result<Vec<String>, PcalError> {
+pub(crate) fn translate(ast: &Node, st: &mut PcalSymTab) -> Result<Vec<String>, PcalError> {
     let report: Vec<String> = st.disambiguate_report.clone();
     let xast = crate::translate::Translator::explode(ast, st)?;
     let gen = crate::tlagen::PcalTLAGen::new(st);
