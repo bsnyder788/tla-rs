@@ -2622,6 +2622,60 @@ impl Value {
         }
     }
 
+    /// Whether the value behaves alike wherever it is shared: it contains no
+    /// lazily represented set (except an unnormalized enumeration, which the
+    /// port never converts in place), no lazy function and no operator. (A
+    /// lazy set records its conversion, e.g. by a fingerprint, in the shared
+    /// allocation and then enumerates in normalized order, like the Java
+    /// object it stands for.)
+    pub fn is_stateless(&self) -> bool {
+        match self {
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Model(_)
+            | Value::Interval(..) => true,
+            Value::Set(v) | Value::Tuple(v) => v.iter().all(|x| x.is_stateless()),
+            Value::Record(r) => r.values.iter().all(|x| x.is_stateless()),
+            Value::Fcn(f) => {
+                (match &f.domain {
+                    FcnDomain::Interval(..) => true,
+                    FcnDomain::Values(d) => d.iter().all(|x| x.is_stateless()),
+                }) && f.values.iter().all(|x| x.is_stateless())
+            }
+            Value::Lazy(l) => match &**l {
+                LazySet::Unnorm(v) => v.iter().all(|x| x.is_stateless()),
+                _ => false,
+            },
+            Value::FcnLambda(_) | Value::Op(_) => false,
+        }
+    }
+
+    /// A stateless value ([`Value::is_stateless`]) with its unnormalized
+    /// enumerated sets normalized (records keep their field order). Java's
+    /// `SetEnumValue` normalizes itself in place at its first enumeration,
+    /// fingerprint, comparison or `toString`, so a normalized set behaves like
+    /// a fresh unnormalized one after its first use.
+    pub fn normalize_sets(&self) -> VResult<Value> {
+        fn all(v: &[Value]) -> VResult<Vec<Value>> {
+            v.iter().map(|x| x.normalize_sets()).collect()
+        }
+        Ok(match self {
+            Value::Set(v) => Value::Set(Arc::new(all(v)?)),
+            Value::Tuple(v) => Value::Tuple(Arc::new(all(v)?)),
+            Value::Record(r) => {
+                Value::Record(Arc::new(Record::new(r.names.clone(), all(&r.values)?)))
+            }
+            Value::Lazy(l) => match &**l {
+                LazySet::Unnorm(v) => Value::set_enum(all(v)?, false)
+                    .to_set_vec()
+                    .map(Value::Set)?,
+                _ => self.clone(),
+            },
+            _ => self.clone(),
+        })
+    }
+
     /// `convertAndCache()` of a lazy set (done by its `fingerPrint`, `write`
     /// and `permute`): its normalized enumeration, which it keeps and from
     /// then on enumerates (`elements()`). Other values: [`Value::to_set_vec`].

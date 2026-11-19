@@ -1,0 +1,25 @@
+Finished computing initial states: 1 states generated, with 1 of them distinct.
+Starting level 2: 1 states generated, 1 distinct states found.
+Starting level 3: 2 states generated, 2 distinct states found.
+Starting level 4: 4 states generated, 3 distinct states found.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+The error occurred when TLC was computing the set of next states.
+The exception was a java.lang.RuntimeException
+: Attempted to compute the value of an expression of form
+CHOOSE x \in S: P, but no element of S satisfied P.
+line 5, col 33 to line 5, col 54 of module NextChoose
+Error: The behavior up to this point is:
+State 1:
+x = 0
+State 2:
+x = 1
+State 3:
+x = 2
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 55 in NextChoose
+1. Line 5, column 9 to line 5, column 18 in NextChoose
+2. Line 5, column 24 to line 5, column 54 in NextChoose
+3. Line 5, column 33 to line 5, column 54 in NextChoose
+6 states generated, 3 distinct states found.

@@ -50,6 +50,32 @@ pub struct OpInfo {
     /// substitutions (and without parameters): the substitutions
     /// (`SubstInNode.getSubsts()`), compiled in the instantiating module.
     pub inst_subst: Option<Arc<Vec<(String, IrRef)>>>,
+    /// The definition a configuration substitution `c <- d` (or
+    /// `[M] c <- d`) refers to by `c`: an alias of `d` (see [`SubstAlias`]).
+    pub subst_of: Option<Arc<SubstAlias>>,
+}
+
+/// A reference `c` to a configuration substitution `c <- d` (zero-arity `d`)
+/// compiles to a call of an alias of `d`. TLC sets `c`'s tool object to `d`'s
+/// `OpDefNode`, so `Tool.evalAppl` evaluates `d`'s *body* at every reference
+/// to `c` (`SpecProcessor.processConstantDefns` caches the value of `d`
+/// itself only, unless `-Dtlc2.tool.impl.SpecProcessor.aggressiveConstantCaching`):
+/// side effects (`Print`, `TLCSet`, `RandomElement`, ...) recur, coverage
+/// counts `d`'s body under the reference and the debugger shows its frames.
+///
+/// The alias evaluates `d`'s body each time (it is not `constant`), except
+/// for a constant-level `d` whose body is pure ([`subst_pure`]) without
+/// coverage and debugger: then re-evaluating is invisible as long as each
+/// result is an equal, stateless value, so the alias caches its first
+/// result if that is [`Value::is_stateless`] (no lazily represented set,
+/// whose conversion would be shared) -- not deep-normalized (records keep
+/// their field order, like the fresh value Java computes), only its sets
+/// ([`Value::normalize_sets`]) -- and else (`no_cache`) evaluates the body
+/// every time.
+#[derive(Debug)]
+pub struct SubstAlias {
+    pub target: OpId,
+    pub no_cache: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +229,8 @@ pub struct Compiler<'a> {
     user_ops: Vec<crate::overrides::UserOp>,
     /// Value-level user overrides by `Resolved` (one entry each).
     user_shared: HashMap<*const crate::overrides::Resolved, Bi>,
+    /// Aliases of substituted definitions (`c <- d`), by `d` (see [`SubstAlias`]).
+    subst_aliases: HashMap<OpId, OpId>,
 }
 
 fn err<T>(msg: impl Into<String>, module: &str, span: Span) -> CResult<T> {
@@ -243,6 +271,7 @@ impl<'a> Compiler<'a> {
             fallback_overrides: HashMap::new(),
             user_ops: vec![],
             user_shared: HashMap::new(),
+            subst_aliases: HashMap::new(),
             injected: {
                 fn ext(ms: &ModuleSet, m: &str, out: &mut std::collections::HashSet<String>) {
                     if !out.insert(m.to_string()) {
@@ -518,6 +547,56 @@ impl<'a> Compiler<'a> {
         b
     }
 
+    /// A reference to the definition `d` of a configuration substitution
+    /// `c <- d`: a zero-argument call of `d` becomes a call of `d`'s alias
+    /// (see [`SubstAlias`]; its body is copied from `d` in `finish`).
+    fn subst_alias_ref(&mut self, r: IrRef) -> IrRef {
+        let IrKind::Call(id, a) = &r.kind else {
+            return r;
+        };
+        if !a.is_empty() || self.ops[*id].nargs != 0 {
+            return r;
+        }
+        let target = *id;
+        let alias = match self.subst_aliases.get(&target) {
+            Some(&a) => a,
+            None => {
+                let t = &self.ops[target];
+                let info = OpInfo {
+                    name: t.name.clone(),
+                    nargs: t.nargs,
+                    own_params: t.own_params,
+                    params: t.params.clone(),
+                    body: None,
+                    fcn: None,
+                    module: t.module,
+                    span: t.span,
+                    primed: true,
+                    constant: false,
+                    cached: std::sync::OnceLock::new(),
+                    inst_action: None,
+                    inst_subst: None,
+                    subst_of: Some(Arc::new(SubstAlias {
+                        target,
+                        no_cache: std::sync::atomic::AtomicBool::new(false),
+                    })),
+                };
+                self.ops.push(info);
+                let src = self.op_src[target].clone();
+                self.op_src.push(src);
+                let a = self.ops.len() - 1;
+                self.subst_aliases.insert(target, a);
+                a
+            }
+        };
+        let n = Ir::new(IrKind::Call(alias, vec![]), r.span, r.module);
+        n.primed
+            .store(r.is_primed(), std::sync::atomic::Ordering::Relaxed);
+        n.state
+            .store(r.uses_state(), std::sync::atomic::Ordering::Relaxed);
+        n
+    }
+
     fn new_op(&mut self, d: Rc<ast::OpDef>, ctx: usize, prefix: usize) -> OpId {
         let own = d.arity();
         let module = self.ctxs[ctx].mod_idx;
@@ -539,6 +618,7 @@ impl<'a> Compiler<'a> {
             cached: std::sync::OnceLock::new(),
             inst_action: None,
             inst_subst: None,
+            subst_of: None,
         });
         if let Some(info) = &self.ctxs[ctx].inst {
             if self.module_has_decls(&self.ctxs[ctx].module.name.clone()) {
@@ -786,6 +866,23 @@ impl<'a> Compiler<'a> {
                 _ => {}
             }
         }
+        // Aliases of substituted definitions (`c <- d`) share d's body.
+        for (&t, &a) in &self.subst_aliases {
+            let (body, fcn, ia, is) = {
+                let o = &self.ops[t];
+                (
+                    o.body.clone(),
+                    o.fcn.clone(),
+                    o.inst_action.clone(),
+                    o.inst_subst.clone(),
+                )
+            };
+            let o = &mut self.ops[a];
+            o.body = body;
+            o.fcn = fcn;
+            o.inst_action = ia;
+            o.inst_subst = is;
+        }
         let mut spec = Spec {
             module_names: self.module_names,
             root_module: root,
@@ -798,6 +895,21 @@ impl<'a> Compiler<'a> {
             user_ops: self.user_ops,
         };
         mark_primed_all(&mut spec);
+        // An alias caches (see SubstAlias) only for a pure constant-level
+        // body without coverage and debugger.
+        let caching = !crate::coverage::on() && !crate::debug::configured();
+        for i in 0..spec.ops.len() {
+            if spec.ops[i].subst_of.is_some() && spec.ops[i].constant {
+                let pure = caching
+                    && spec.ops[i]
+                        .body
+                        .as_ref()
+                        .is_some_and(|b| subst_pure(&spec, b, &mut vec![false; spec.ops.len()]));
+                if !pure {
+                    spec.ops[i].constant = false;
+                }
+            }
+        }
         Ok(spec)
     }
 
@@ -1507,6 +1619,7 @@ impl<'a> Compiler<'a> {
                 // original definition (SpecProcessor.allowCyclicRedefinitions).
                 if rhs != name && self.current_op.as_deref() != Some(rhs.as_str()) {
                     let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp)?;
+                    let r = self.subst_alias_ref(r);
                     let r = mark_subst(r);
                     // The reference is located in this module (SANY's
                     // OpApplNode), not in the root module of the replacement.
@@ -1544,7 +1657,8 @@ impl<'a> Compiler<'a> {
                 .cloned()
                 .filter(|r| self.current_op.as_deref() != Some(r.as_str()))
             {
-                return self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
+                let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp)?;
+                return Ok(self.subst_alias_ref(r));
             }
         }
         let entry = self.ctxs[cur].ns.get(name).map(|x| x.0.clone());
@@ -1933,6 +2047,114 @@ fn apply_op_value(f: IrRef, args: Vec<IrRef>) -> IrKind {
 }
 
 // ---------------------------------------------------------------- levels
+
+/// Whether evaluating `ir` (and the definitions it uses) has no side effects
+/// and no result that varies between evaluations: no `Print`, `TLCGet`,
+/// `TLCSet`, `RandomElement`, `JavaTime`, I/O, user (Java) overrides,
+/// operator values, ... (an allow-list of builtins). `seen`: definitions
+/// already visited (by id).
+pub fn subst_pure(spec: &Spec, ir: &IrRef, seen: &mut Vec<bool>) -> bool {
+    use crate::builtins::Bi::*;
+    fn pure_bi(b: Bi) -> bool {
+        matches!(
+            b,
+            Boolean
+                | StringSet
+                | Subset
+                | Union
+                | Domain
+                | Cup
+                | Cap
+                | SetMinus
+                | Subseteq
+                | Plus
+                | Minus
+                | Times
+                | Lt
+                | Gt
+                | Le
+                | Ge
+                | Div
+                | Mod
+                | Exp
+                | DotDot
+                | Nat
+                | Int
+                | Neg
+                | Real
+                | RealDiv
+                | Infinity
+                | Seq
+                | Len
+                | Concat
+                | Append
+                | Head
+                | Tail
+                | SubSeq
+                | SelectSeq
+                | IsFiniteSet
+                | Cardinality
+                | Assert
+                | ColonGt
+                | AtAt
+                | Permutations
+                | SortSeq
+                | ToString
+                | TLCEval
+                | TLCEvalCtx
+                | Warshall
+                | EmptyBag
+                | BagToSet
+                | SetToBag
+                | BagIn
+                | BagCup
+                | BagDiff
+                | BagUnion
+                | SqSubseteq
+                | SubBag
+                | BagOfAll
+                | BagCardinality
+                | CopiesIn
+                | IsABag
+                | KSubset
+                | AreConnectedIn
+                | IsStronglyConnected
+                | ReplaceFirstSubSeq
+                | FoldSet
+        )
+    }
+    let op = |id: OpId, seen: &mut Vec<bool>| -> bool {
+        if id >= seen.len() || seen[id] {
+            return true;
+        }
+        seen[id] = true;
+        let o = &spec.ops[id];
+        o.body.as_ref().is_none_or(|b| subst_pure(spec, b, seen))
+            && o.fcn.as_ref().is_none_or(|(bs, b)| {
+                bs.iter().all(|x| subst_pure(spec, x.set(), seen)) && subst_pure(spec, b, seen)
+            })
+    };
+    match &ir.kind {
+        IrKind::Builtin(b, _) | IrKind::BuiltinRef(b) if !pure_bi(*b) => return false,
+        IrKind::Lit(v) => {
+            return !matches!(v, Value::Op(_) | Value::FcnLambda(_));
+        }
+        IrKind::Closed(..) => return false,
+        IrKind::Call(id, _) | IrKind::OpRef(id) | IrKind::RecFcn(id) => {
+            if !op(*id, seen) {
+                return false;
+            }
+        }
+        _ => {}
+    }
+    let mut ok = true;
+    for_children(ir, &mut |c| {
+        if ok && !subst_pure(spec, c, seen) {
+            ok = false;
+        }
+    });
+    ok
+}
 
 fn mark_primed_all(spec: &mut Spec) {
     // Fixpoint over operator "may reference primes" flags.

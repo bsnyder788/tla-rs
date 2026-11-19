@@ -1,0 +1,24 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to evaluate a CASE with no conditions true.
+line 5, col 35 to line 5, col 50 of module CaseNoArm
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 57 of module CaseNoArm>
+x = 1
+State 3: <Next line 5, col 9 to line 5, col 57 of module CaseNoArm>
+x = 2
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 57 in CaseNoArm
+1. Line 5, column 9 to line 5, column 18 in CaseNoArm
+2. Line 5, column 24 to line 5, column 56 in CaseNoArm
+3. Line 5, column 34 to line 5, column 55 in CaseNoArm
+4. Line 5, column 35 to line 5, column 50 in CaseNoArm
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

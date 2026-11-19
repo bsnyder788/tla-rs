@@ -33,6 +33,10 @@ SUBS = [
     (r'based on the actual fingerprints:\s+val = \S+', 'based on the actual fingerprints: val = <P>'),
     (r'\(\d[\d,]* s/min\)', '(<N> s/min)'), (r'\(\d[\d,]* ds/min\)', '(<N> ds/min)'),
     (r'^Trace exploration spec path: .*', 'Trace exploration spec path: <PATH>'),
+    # Object.toString() of Java objects without their own toString (e.g. the
+    # FastTool DFID prints after a failed initial predicate): the identity
+    # hash is random per run.
+    (r'\b((?:[A-Za-z_$][\w$]*\.)+[A-Z][\w$]*)@[0-9a-f]+\b', r'\1@<ID>'),
 ]
 
 

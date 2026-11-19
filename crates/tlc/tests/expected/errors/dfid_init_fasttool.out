@@ -1,0 +1,11 @@
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+The error occurred when TLC was computing initial states.
+The exception was a java.lang.RuntimeException
+: Attempted to compute the value of an expression of form
+CHOOSE x \in S: P, but no element of S satisfied P.
+line 4, col 19 to line 4, col 40 of module InitChoose
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+tlc2.tool.impl.FastTool@<ID>
+0 states generated, 0 distinct states found.

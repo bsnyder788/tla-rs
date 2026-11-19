@@ -1,0 +1,24 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: A non-boolean expression (an integer) was used as the condition of an IF.
+line 5, col 35 to line 5, col 52 of module IfNonBool
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 59 of module IfNonBool>
+x = 1
+State 3: <Next line 5, col 9 to line 5, col 59 of module IfNonBool>
+x = 2
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 59 in IfNonBool
+1. Line 5, column 9 to line 5, column 18 in IfNonBool
+2. Line 5, column 24 to line 5, column 58 in IfNonBool
+3. Line 5, column 34 to line 5, column 57 in IfNonBool
+4. Line 5, column 35 to line 5, column 52 in IfNonBool
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

@@ -229,6 +229,13 @@ struct Dfid<'m> {
     /// `keepCallStack` and `predErrState` of the reported error.
     keep: bool,
     pred_err: Option<State>,
+    /// The `CallStackTool` replay of `doNext` is running (1), and an error
+    /// path was taken in it (2). DFIDModelChecker resets `done` after each
+    /// level, so in the replay `setErrState` succeeds again and `printTrace`,
+    /// called from the main thread, throws a `ClassCastException`
+    /// (`IdThread.GetId`): nothing is printed and doNext rethrows, which
+    /// makes the replay print the call stack (TLC_NESTED_EXPRESSION).
+    replay: std::cell::Cell<u8>,
 }
 
 /// `MP.ECGeneralMsg(cause, e)` for an evaluation error.
@@ -324,6 +331,7 @@ impl<'m> Dfid<'m> {
             runtime().level.store(1, Relaxed);
             let mut in_model = true;
             for c in &self.m.constraints {
+                let c = crate::checker::constraint_body(&spec, c);
                 match self.holds(c, &Env::empty(), &s, None) {
                     Ok(true) => {}
                     Ok(false) => {
@@ -405,7 +413,12 @@ impl<'m> Dfid<'m> {
         let code = if failed {
             mp::print_error(
                 ec::TLC_NESTED_EXPRESSION,
-                &["tlc2.tool.impl.FastTool@0".into()],
+                // DFIDModelChecker prints `this.tool.toString()` (not the
+                // CallStackTool's): the FastTool's Object.toString().
+                &[mp::java_object_string(
+                    "tlc2.tool.impl.FastTool",
+                    self as *const Self as usize,
+                )],
             )
         } else {
             0
@@ -447,6 +460,10 @@ impl<'m> Dfid<'m> {
 
     /// `DFIDWorker.printErrorTrace` (states printed with TLC_STATE_PRINT1).
     fn print_error_trace(&self, code: i32, params: &[String], s1: &State, s2: Option<&State>) {
+        if self.replay.get() != 0 {
+            self.replay.set(2);
+            return;
+        }
         let spec = &self.m.spec;
         mp::print_error(code, params);
         mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
@@ -476,6 +493,10 @@ impl<'m> Dfid<'m> {
 
     /// `DFIDWorker.printInvariantTrace`.
     fn print_invariant_trace(&self, code: i32, params: &[String], s2: &State) {
+        if self.replay.get() != 0 {
+            self.replay.set(2);
+            return;
+        }
         let spec = &self.m.spec;
         mp::print_error(code, params);
         mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
@@ -517,6 +538,11 @@ impl<'m> Dfid<'m> {
 
     /// `setErrState(curState, succState, keep, errorCode)`.
     fn set_err_k(&mut self, code: i32, keep: bool, cur: &State) -> bool {
+        match self.replay.get() {
+            0 => {}
+            1 => return true,
+            _ => return false,
+        }
         if self.err.is_some() {
             return false;
         }
@@ -604,6 +630,7 @@ impl<'m> Dfid<'m> {
                 runtime().level.store(level + 1, Relaxed);
                 let mut in_model = true;
                 for c in &self.m.constraints {
+                    let c = crate::checker::constraint_body(&spec, c);
                     match self.holds(c, &Env::empty(), &succ, None) {
                         Ok(true) => {}
                         Ok(false) => {
@@ -619,6 +646,7 @@ impl<'m> Dfid<'m> {
                 runtime().level.store(level, Relaxed);
                 if in_model {
                     for c in &self.m.action_constraints {
+                        let c = crate::checker::constraint_body(&spec, c);
                         match self.holds(c, &Env::empty(), cur, Some(&succ)) {
                             Ok(true) => {}
                             Ok(false) => {
@@ -898,6 +926,7 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
         more_level: false,
         err: None,
         keep: false,
+        replay: std::cell::Cell::new(0),
         pred_err: None,
     };
     runtime().level.store(0, Relaxed);
@@ -930,7 +959,9 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
                 let pred = d.pred_err.clone().unwrap();
                 let pfp = d.fingerprint(&pred).unwrap_or(0);
                 crate::eval::callstack::start();
-                let failed = d.do_next(&pred, pfp, true, 0).is_err();
+                d.replay.set(1);
+                let failed = d.do_next(&pred, pfp, true, 0).is_err() || d.replay.get() == 2;
+                d.replay.set(0);
                 let stack = crate::eval::callstack::take(&m.spec);
                 if failed {
                     mp::print_error(ec::TLC_NESTED_EXPRESSION, &[stack]);

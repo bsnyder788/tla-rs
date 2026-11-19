@@ -2265,6 +2265,20 @@ type ElemBuilder = Box<dyn Fn(Vec<Value>) -> Value>;
 pub type TlcGetHook = fn(&str) -> Option<VResult<Value>>;
 pub static TLCGET_HOOK: std::sync::RwLock<Option<TlcGetHook>> = std::sync::RwLock::new(None);
 
+thread_local! {
+    static CONST_DEFN_EVAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` like `SpecProcessor.evalConstantDefn`, which evaluates in
+/// `TLCState.Empty` (`EvalControl.Clear`): `TLCGet("level")` is that empty
+/// state's level, 1 (TLCGetSet ignores the missing main checker for it).
+pub fn with_const_defn_eval<R>(f: impl FnOnce() -> R) -> R {
+    let old = CONST_DEFN_EVAL.with(|c| c.replace(true));
+    let r = f();
+    CONST_DEFN_EVAL.with(|c| c.set(old));
+    r
+}
+
 /// Standard JVM system properties that are always defined
 /// (`System.getProperty`), for `TLCGet("-D...")`.
 fn jvm_property(name: &str) -> Option<&'static str> {
@@ -2295,6 +2309,11 @@ fn tlc_get(k: &Value) -> VResult<Value> {
             if let Some(r) = h(s.as_str()) {
                 return r;
             }
+        }
+    }
+    if let Value::Str(s) = k {
+        if s.as_str() == "level" && CONST_DEFN_EVAL.with(|c| c.get()) {
+            return Ok(Value::Int(1));
         }
     }
     let r = runtime();

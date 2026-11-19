@@ -1518,7 +1518,12 @@ fn debug_constants(
         }
     }
     for (id, op) in spec.ops.iter().enumerate() {
-        if !op.constant || op.nargs != 0 || op.body.is_none() || op.name.contains('!') {
+        if !op.constant
+            || op.nargs != 0
+            || op.body.is_none()
+            || op.name.contains('!')
+            || op.subst_of.is_some()
+        {
             continue;
         }
         let m = spec
@@ -1594,7 +1599,10 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             }
             continue;
         }
-        if let Err(e) = crate::eval::eval(&ctx, body, &Env::empty()) {
+        let res = crate::modules::with_const_defn_eval(|| {
+            crate::debug::without(|| crate::eval::eval(&ctx, body, &Env::empty()))
+        });
+        if let Err(e) = res {
             let addendum = if e.eval_exception {
                 String::new()
             } else {
@@ -1620,7 +1628,8 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         let mut keep = Vec::with_capacity(list.len());
         for (i, ir) in list.drain(..).enumerate() {
             if let (Some(name), IrKind::Call(id, a)) = (names.get(i), &ir.kind) {
-                if a.is_empty() && spec.ops[*id].constant {
+                // (A substituted name `c <- d` keeps d's OpDefNode.)
+                if a.is_empty() && spec.ops[*id].constant && spec.ops[*id].subst_of.is_none() {
                     let ctx = Ctx::new(&spec, StateView::None, StateView::None);
                     match crate::eval::eval(&ctx, &ir, &Env::empty()) {
                         Ok(Value::Bool(true)) => continue,

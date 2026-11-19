@@ -1520,10 +1520,17 @@ fn check_post_conditions(spec: &Arc<Spec>) -> i32 {
     crate::checker::check_post_conditions(spec).unwrap_or(0)
 }
 
+/// `MP.printTLCRuntimeException`: with parameters, the message of its code;
+/// otherwise (`Assert.fail(msg)`, EC.GENERAL) `printError(EC.GENERAL, tre)`,
+/// i.e. `ECGeneralMsg` ("TLC threw an unexpected exception", disguised as a
+/// `java.lang.RuntimeException`).
 fn print_eval_error(e: &EvalError) -> i32 {
     match e.code {
         Some(c) => mp::print_error(c, &e.params),
-        None => mp::print_error(ec::GENERAL, std::slice::from_ref(&e.msg)),
+        None => mp::print_error(
+            ec::GENERAL,
+            &[mp::ec_general_msg("", e.exception_class(), Some(&e.msg))],
+        ),
     }
 }
 

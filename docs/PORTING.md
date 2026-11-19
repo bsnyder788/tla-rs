@@ -147,6 +147,61 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `FcnLambdaValue` with excepts, whose string ignores them). Without
   `-terse`, a lazy function whose `toFcnRcd` fails (infinite domain) prints
   symbolically too, also with `Print`/`ToString`.
+* **Configuration substitutions `c <- d` re-evaluate `d`.** TLC sets the
+  tool object of `c` (a constant, or a definition for `Foo <- Bar` and
+  `[M] Foo <- Bar`) to `d`'s `OpDefNode`, and `Tool.evalAppl` evaluates
+  `d`'s *body* at every reference to `c`, in the current states and with
+  the reference's cost model. `processConstantDefns` evaluates a zero-arity
+  `d` of a constant once at startup (`evalConstantDefn`, in `TLCState.Empty`:
+  `TLCGet("level")` is 1; a failure is swallowed unless `d` is genuinely
+  non-constant, `TLC_CONFIG_SUBSTITUTION_NON_CONSTANT`) and caches that
+  deep-normalized value for references to `d` itself only (the
+  `aggressiveConstantCaching` property, which would cache it for `c`, is
+  off). So `Print`/`TLCSet`/`RandomElement`/`TLCGet` in `d` act at every
+  reference, coverage counts `d`'s body under each reference, an error
+  shows `d`'s body on the call stack, each reference yields a fresh value
+  (an unnormalized record keeps its field order for `ToString`; a fresh lazy
+  set enumerates in its own order although an earlier one was
+  fingerprinted, see `LazyOrder` above). The port compiles a reference to
+  `c` into a call of an alias of `d` (`compile::SubstAlias`) that evaluates
+  `d`'s body. Performance: when re-evaluating is invisible -- no coverage, no
+  debugger, a body free of side effects and varying results
+  (`compile::subst_pure`: an allow-list of builtins, no Java overrides or
+  operator values) whose result holds no lazily represented set or function
+  (`Value::is_stateless`; the port's values are immutable, so sharing one
+  fresh value is the same as computing it again) -- the alias keeps its first
+  result (records keep their field order; enumerated sets are kept
+  normalized, as Java's `SetEnumValue` normalizes itself in place at its
+  first use), so the common `c <- d` with an explicit value (e.g. a set of
+  model values) costs a lookup as before (measured: no slowdown). Tests:
+  `tests/config_substitution.rs`.
+* **Evaluation errors are `TLCRuntimeException`s.** Tool's own failures
+  (`Assert.fail(msg, expr, c)`: CHOOSE without a witness, CASE without a
+  true guard, non-boolean IF/CASE conditions, unbounded CHOOSE, ...) are
+  `TLCDetailedRuntimeException`s, not `EvalException`s (only the modules'
+  overrides, `Assert` & co. throw those): `ModelChecker.doNextFailed`,
+  DFID and the simulator report them with "TLC threw an unexpected
+  exception ... java.lang.RuntimeException" (`MP.printTLCRuntimeException`
+  of an exception without parameters), the replay's exit status is
+  `TLC_NESTED_EXPRESSION`'s, `MethodValue` wraps them into
+  `TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE`, and `TLC.process` prints an
+  `EvalException` escaping at startup (e.g. from `astToLive`) with
+  `ECGeneralMsg` naming `tlc2.tool.EvalException` (exit 255). DFID's
+  call-stack replay re-enters `setErrState` (`done` is reset after every
+  level), so its `printTrace`, called from the main thread, throws (the
+  `IdThread` cast) and the call stack is printed also for a failed implied
+  action. Java object identities (`tlc2.tool.impl.FastTool@6b2fad11` after
+  DFID fails to compute the initial states) are random; the port prints a
+  random identity hash too, and `scripts/diff_vs_java.py` masks
+  `<class>@<hex>`. Tests: `tests/error_reporting.rs`.
+* **Outdegree after a failed invariant.** A failure inside
+  `Worker.addElement` (any check of a successor) goes through
+  `ModelChecker.doNextFailed`, which returns normally, so the worker still
+  records the state's outdegree sample. `printSummary(success)` prints the
+  outdegree when the result is `NO_ERROR`, which is the case after a
+  `keepCallStack` error whose `CallStackTool` replay does not fail -- e.g. an
+  invariant whose evaluation failed (the replay skips the invariants of
+  states it has seen).
 
 ## Status / roadmap
 
@@ -276,7 +331,7 @@ Last updated 2026-11-18.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1310 pass, 0 fail, 109 ignored**, every single-worker test running under
+**1336 pass, 0 fail, 109 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 13 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 47 tests: distributed TLC, see "Distributed TLC";
@@ -1115,11 +1170,27 @@ own test resources are all identical.
   port's queue stays in memory and keeps them lazy. An error trace's last
   states (`s1`, `s2`: the prefix is regenerated) can therefore print
   `SUBSET S` where Java prints the enumeration, for large state spaces only.
-* `-maxSetSize`: an invariant whose evaluation fails (with this or any other
-  error) lacks Java's final "average outdegree" line (a general divergence of
-  `TLC_INVARIANT_EVALUATION_FAILED`). Java's DFID replay of a failed initial
-  predicate prints `tlc2.tool.impl.FastTool@<identity hash>`; the port prints
-  `@0`.
+* Error traces with side effects: Java's `TLCTrace.printTrace` reconstructs
+  the prefix of the trace (re-evaluating the next-state relation, so `Print`
+  output appears) *before* printing "The behavior up to this point is:" and
+  the last states while printing, and `Worker.doPostCondition` reconstructs
+  the whole trace once more after it; the port prints the header first and
+  does not reconstruct again. Only `Print`/`PrintT` output (and the random
+  draws of `RandomElement` & co.) in the next-state relation differ.
+* `SpecProcessor.processConstantDefns` evaluates every zero-arity
+  constant-level definition at startup (swallowing errors); the port
+  evaluates (and caches) such a definition at its first use, except for the
+  `d` of a `CONSTANT c <- d`. Side effects (`Print`, random draws) of
+  constant definitions therefore happen at a different time.
+* Some messages of evaluation errors on values of the wrong kind are the
+  port's own: "... should be a boolean, but instead it is" (Java e.g.
+  "Attempted to evaluate an expression of form P \/ Q when P was an
+  integer."), "The bound of a quantifier must be a set" (Java "TLC
+  encountered a non-enumerable quantifier bound"), `{x \in S : P}` over a
+  non-set, and the location of an EXCEPT on a non-function
+  ("ExtendableExpr starting at ..."). The IF and CASE ones are Java's.
+* `DOMAIN` of a function built with `:>`/`@@` over consecutive integers
+  prints as `1..2` (Java `{1, 2}`).
 * `-simulate -continue`: the state counts in the summary after each violation
   are those at the time it is printed (Java's worker threads race ahead of the
   printing main thread).

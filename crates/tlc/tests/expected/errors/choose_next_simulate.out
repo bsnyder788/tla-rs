@@ -1,0 +1,17 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to compute the value of an expression of form
+CHOOSE x \in S: P, but no element of S satisfied P.
+line 5, col 33 to line 5, col 54 of module NextChoose
+Error: The behavior up to this point is:
+State 1: <Init line 4, col 9 to line 4, col 13 of module NextChoose>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 55 of module NextChoose>
+x = 1
+State 3: <Next line 5, col 9 to line 5, col 55 of module NextChoose>
+x = 2
+Progress: 3 states checked, 1 traces generated (trace length: mean=0, var(x)=0, sd=0)

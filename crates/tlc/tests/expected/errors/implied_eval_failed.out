@@ -1,0 +1,20 @@
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at <TIME>.
+Error: Evaluating action property Impl failed.
+Attempted to compute the value of an expression of form
+CHOOSE x \in S: P, but no element of S satisfied P.
+line 9, col 22 to line 9, col 43 of module InvMiddle
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 12 to line 5, col 48 of module InvMiddle>
+x = 1
+State 3: <Next line 5, col 12 to line 5, col 48 of module InvMiddle>
+x = 4
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 9, column 11 to line 9, column 46 in InvMiddle
+1. Line 9, column 12 to line 9, column 43 in InvMiddle
+2. Line 9, column 22 to line 9, column 43 in InvMiddle
+9 states generated, 7 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 3.

@@ -100,9 +100,14 @@ pub fn add_disj(v: &mut Vec<P>, e: &P) {
     }
 }
 
-/// Errors raised while processing/evaluating liveness formulas.
+/// Errors raised while processing/evaluating liveness formulas: Java's
+/// `Assert.fail(code, ...)`, i.e. `TLCRuntimeException`s with parameters
+/// (a `StackOverflowError` is reported with its own code by every handler).
 pub fn live_err(code: i32, params: Vec<String>) -> EvalError {
-    EvalError::code(code, params)
+    if code == crate::ec::SYSTEM_STACK_OVERFLOW {
+        return EvalError::code(code, params);
+    }
+    EvalError::assert_code(code, params)
 }
 
 impl LE {

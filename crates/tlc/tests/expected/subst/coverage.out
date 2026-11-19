@@ -1,0 +1,48 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Deadlock reached.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 5
+State 2: <Next line 11, col 9 to line 11, col 64 of module SubstCoverage>
+x = 7
+State 3: <Next line 11, col 9 to line 11, col 64 of module SubstCoverage>
+x = 9
+State 4: <Next line 11, col 9 to line 11, col 64 of module SubstCoverage>
+x = 11
+The coverage statistics at <TIME> (see https://explain.tlapl.us/module-coverage-statistics for how to interpret the following statistics).
+<x line 6, col 10 to line 6, col 10 of module SubstCoverage>: 3
+<Init line 10, col 1 to line 10, col 4 of module SubstCoverage>: 3:3
+  line 10, col 9 to line 10, col 45 of module SubstCoverage: 3
+  |line 10, col 13 to line 10, col 45 of module SubstCoverage: 3
+  ||line 10, col 13 to line 10, col 26 of module SubstCoverage: 3
+  |||line 10, col 25 to line 10, col 25 of module SubstCoverage: 3
+  ||||line 7, col 6 to line 7, col 25 of module SubstCoverage: 3
+  |||||line 7, col 20 to line 7, col 24 of module SubstCoverage: 12
+  |||||line 7, col 13 to line 7, col 16 of module SubstCoverage: 3
+  ||line 10, col 30 to line 10, col 45 of module SubstCoverage: 3
+  |||line 10, col 42 to line 10, col 44 of module SubstCoverage: 3
+  ||||line 9, col 8 to line 9, col 27 of module SubstCoverage: 3
+  |||||line 9, col 22 to line 9, col 26 of module SubstCoverage: 9
+  |||||line 9, col 15 to line 9, col 18 of module SubstCoverage: 3
+<Next line 11, col 1 to line 11, col 4 of module SubstCoverage>: 3:9
+  line 11, col 9 to line 11, col 14 of module SubstCoverage: 9
+  |line 11, col 9 to line 11, col 9 of module SubstCoverage: 10
+  line 11, col 19 to line 11, col 64 of module SubstCoverage: 9
+  |line 11, col 24 to line 11, col 64 of module SubstCoverage: 9
+  ||line 11, col 24 to line 11, col 60 of module SubstCoverage: 9
+  |||line 11, col 24 to line 11, col 24 of module SubstCoverage: 9
+  |||line 11, col 28 to line 11, col 60 of module SubstCoverage: 9
+  ||||line 11, col 28 to line 11, col 41 of module SubstCoverage: 9
+  |||||line 11, col 40 to line 11, col 40 of module SubstCoverage: 9
+  ||||||line 7, col 6 to line 7, col 25 of module SubstCoverage: 9
+  |||||||line 7, col 20 to line 7, col 24 of module SubstCoverage: 36
+  |||||||line 7, col 13 to line 7, col 16 of module SubstCoverage: 9
+  ||||line 11, col 45 to line 11, col 60 of module SubstCoverage: 9
+  |||||line 11, col 57 to line 11, col 59 of module SubstCoverage: 9
+  ||||||line 9, col 8 to line 9, col 27 of module SubstCoverage: 9
+  |||||||line 9, col 22 to line 9, col 26 of module SubstCoverage: 27
+  |||||||line 9, col 15 to line 9, col 18 of module SubstCoverage: 9
+End of statistics.
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.

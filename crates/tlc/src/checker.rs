@@ -85,7 +85,7 @@ impl Action {
 /// configuration's reference to the name. (The reference itself is kept in
 /// `Model` for coverage and `TLCGet("spec")`.)
 #[inline]
-fn constraint_body<'a>(spec: &'a Spec, c: &'a IrRef) -> &'a IrRef {
+pub(crate) fn constraint_body<'a>(spec: &'a Spec, c: &'a IrRef) -> &'a IrRef {
     if let IrKind::Call(id, a) = &c.kind {
         if a.is_empty() {
             if let Some(b) = &spec.ops[*id].body {
@@ -3452,6 +3452,15 @@ impl Checker {
             // Tool.getNextStates (OPCODE_cdot) counts intermediate states
             // as generated before the composed successors are processed.
             self.stats.generated += extra;
+            if perr.is_some() || stop.is_some() || r.is_err() {
+                // Worker.run: an exception out of getNextStates (a failed or
+                // violated check of a successor is thrown as a
+                // WrappingRuntimeException) goes to doNextFailed, which
+                // returns normally, so the worker still records this
+                // state's outdegree sample (ModelChecker prints it when the
+                // call-stack replay does not fail).
+                *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
+            }
             if let Some(e) = perr {
                 if std::mem::take(&mut self.fp_failed) {
                     // Worker: a successor could not be fingerprinted.

@@ -1685,6 +1685,19 @@ pub fn print_error_throwable(
     error_code
 }
 
+/// `Object.toString()` of a Java object without its own `toString`:
+/// `<class>@<Integer.toHexString(System.identityHashCode(o))>`. The identity
+/// hash is random per object and run (HotSpot: a thread-local xor-shift
+/// value, 31 bits, never 0); `addr` (e.g. the address of the port's
+/// counterpart) only seeds the randomness.
+pub fn java_object_string(class: &str, addr: usize) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_usize(addr);
+    let v = (h.finish() as u32) & 0x7fff_ffff;
+    format!("{}@{:x}", class, v.max(1))
+}
+
 /// `MP.ECGeneralMsg(cause, throwable)`. `exception_class` is the Java class
 /// name to report (e.g. `"java.lang.RuntimeException"`; TLCRuntimeException is
 /// reported as RuntimeException in Java). When the exception has no message,

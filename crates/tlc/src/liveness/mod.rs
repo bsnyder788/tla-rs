@@ -866,8 +866,15 @@ impl LiveCheck {
 
 /// Print a liveness-related error and return its code.
 pub fn report_error(e: &EvalError) -> i32 {
-    if !e.is_stateful() {
-        // TLC.process: MP.printError(EC.GENERAL, e)
+    // TLC.process: an EvalException (or any non-TLCRuntimeException) is
+    // printed with MP.printError(EC.GENERAL, e) (ECGeneralMsg); a
+    // TLCRuntimeException with MP.printTLCRuntimeException, which does the
+    // same for one without parameters (`Assert.fail(msg)`).
+    if e.code == Some(ec::SYSTEM_STACK_OVERFLOW) {
+        // TLC.process: MP.printError(EC.SYSTEM_STACK_OVERFLOW, e).
+        return mp::print_error(ec::SYSTEM_STACK_OVERFLOW, &e.params);
+    }
+    if !e.is_stateful() || e.eval_exception || e.code.is_none() {
         return mp::print_error(
             ec::GENERAL,
             &[mp::ec_general_msg(
@@ -877,8 +884,5 @@ pub fn report_error(e: &EvalError) -> i32 {
             )],
         );
     }
-    match e.code {
-        Some(c) => mp::print_error(c, &e.params),
-        None => mp::print_error(ec::GENERAL, &[error_text(e)]),
-    }
+    mp::print_error(e.code.unwrap_or(ec::GENERAL), &e.params)
 }

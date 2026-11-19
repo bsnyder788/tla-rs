@@ -359,11 +359,12 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Errors raised by the evaluator (Tool) are EvalExceptions in Java.
+/// Errors raised by the evaluator (Tool's `Assert.fail(msg, expr, c)`) are
+/// `TLCRuntimeException`s (`TLCDetailedRuntimeException`) in Java, not
+/// `EvalException`s: `ECGeneralMsg` reports them as `java.lang.RuntimeException`
+/// and `ModelChecker.doNextFailed` reports them with `EC.GENERAL`.
 fn gen_err(msg: impl Into<String>) -> EvalError {
-    let mut e = EvalError::new(msg);
-    e.eval_exception = true;
-    e
+    EvalError::new(msg)
 }
 
 // ---------------------------------------------------------- closures
@@ -946,6 +947,45 @@ fn expect_bool(v: Value, what: &str) -> VResult<bool> {
         Value::Bool(b) => Ok(b),
         v => Err(not_bool_err(v, what)),
     }
+}
+
+/// Tool OPCODE_ite: the condition of `IF` (`ir`) must be a boolean.
+#[inline]
+fn if_cond(ctx: &Ctx, ir: &IrRef, v: Value) -> VResult<bool> {
+    match v {
+        Value::Bool(b) => Ok(b),
+        v => Err(gen_err(format!(
+            "A non-boolean expression ({}) was used as the condition of an IF.\n{}",
+            kind_string(&v),
+            crate::checker::location(ctx.spec, ir)
+        ))),
+    }
+}
+
+/// Tool OPCODE_case: a guard `g` must be a boolean.
+#[inline]
+fn case_guard(ctx: &Ctx, g: &IrRef, v: Value) -> VResult<bool> {
+    match v {
+        Value::Bool(b) => Ok(b),
+        v => Err(gen_err(format!(
+            "A non-boolean expression ({}) was used as a condition of a CASE. {}",
+            kind_string(&v),
+            node_string(ctx.spec, g)
+        ))),
+    }
+}
+
+/// `SemanticNode.toString()`: the location, except for a `NumeralNode`,
+/// which prints its image (a decimal literal spans exactly its digits).
+fn node_string(spec: &Spec, ir: &IrRef) -> String {
+    if let IrKind::Lit(Value::Int(n)) = &ir.kind {
+        let sp = ir.span;
+        let image = n.to_string();
+        if sp.line == sp.end_line && (sp.end_col - sp.col) as usize == image.len() {
+            return image;
+        }
+    }
+    crate::checker::location(spec, ir)
 }
 
 #[cold]
@@ -2153,7 +2193,7 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             for (c, r) in arms {
                 let p = cov::get_tagged(cm, c, cov::TAG_PAIR);
                 let b = cov::with_cur(p, || eval(ctx, c, env))?;
-                if expect_bool(b, "A CASE guard")? {
+                if case_guard(ctx, c, b)? {
                     return cov::with_cur(p, || eval(ctx, r, env));
                 }
             }
@@ -2162,9 +2202,10 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     let p = cov::get_tagged(cm, o, cov::TAG_PAIR);
                     cov::with_cur(p, || eval(ctx, o, env))
                 }
-                None => Err(gen_err(
-                    "Attempted to evaluate a CASE with no conditions true.".to_string(),
-                )),
+                None => Err(gen_err(format!(
+                    "Attempted to evaluate a CASE with no conditions true.\n{}",
+                    crate::checker::location(ctx.spec, ir)
+                ))),
             }
         }
         Record(names, vals) => {
@@ -2422,7 +2463,7 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             Ok(Value::Bool(!s.member(&x)?))
         }
         If(c, a, b) => {
-            if expect_bool(eval(ctx, c, env)?, "The condition of IF")? {
+            if if_cond(ctx, ir, eval(ctx, c, env)?)? {
                 eval(ctx, a, env)
             } else {
                 eval(ctx, b, env)
@@ -2440,6 +2481,9 @@ fn eval_call(ctx: &Ctx, id: OpId, args: &[IrRef], env: &Env) -> VResult<Value> {
         if let Some(v) = op.cached.get() {
             return Ok(v.clone());
         }
+        if let Some(sa) = &op.subst_of {
+            return eval_subst_alias(ctx, op, sa);
+        }
         let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
         // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
         let v = v.deep_normalize().unwrap_or(v);
@@ -2451,6 +2495,31 @@ fn eval_call(ctx: &Ctx, id: OpId, args: &[IrRef], env: &Env) -> VResult<Value> {
         Some(b) => eval(ctx, b, &env2),
         None => Err(gen_err(format!("Operator {} has no body", op.name))),
     }
+}
+
+/// A reference `c` to `c <- d` whose alias may cache (see
+/// `compile::SubstAlias`): `d`'s body, evaluated afresh (Tool.evalAppl, no
+/// deep normalization); the first result is kept if it is stateless.
+#[cold]
+#[inline(never)]
+fn eval_subst_alias(
+    ctx: &Ctx,
+    op: &crate::compile::OpInfo,
+    sa: &crate::compile::SubstAlias,
+) -> VResult<Value> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
+    if !sa.no_cache.load(Relaxed) {
+        if v.is_stateless() {
+            // (Its sets normalized: an unnormalized one would be sorted again
+            // at every use.)
+            let c = v.normalize_sets()?;
+            let _ = op.cached.set(c);
+        } else {
+            sa.no_cache.store(true, Relaxed);
+        }
+    }
+    Ok(v)
 }
 
 #[inline(never)]
@@ -2501,6 +2570,9 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             if op.constant {
                 if let Some(v) = op.cached.get() {
                     return Ok(v.clone());
+                }
+                if let Some(sa) = &op.subst_of {
+                    return eval_subst_alias(ctx, op, sa);
                 }
                 let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
                 // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
@@ -2612,7 +2684,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             Ok(Value::Bool(!s.member(&x)?))
         }
         If(c, a, b) => {
-            if expect_bool(eval(ctx, c, env)?, "The condition of IF")? {
+            if if_cond(ctx, ir, eval(ctx, c, env)?)? {
                 eval(ctx, a, env)
             } else {
                 eval(ctx, b, env)
@@ -2620,15 +2692,16 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Case(arms, other) => {
             for (c, r) in arms {
-                if expect_bool(eval(ctx, c, env)?, "A CASE guard")? {
+                if case_guard(ctx, c, eval(ctx, c, env)?)? {
                     return eval(ctx, r, env);
                 }
             }
             match other {
                 Some(o) => eval(ctx, o, env),
-                None => Err(gen_err(
-                    "Attempted to evaluate a CASE with no conditions true.".to_string(),
-                )),
+                None => Err(gen_err(format!(
+                    "Attempted to evaluate a CASE with no conditions true.\n{}",
+                    crate::checker::location(ctx.spec, ir)
+                ))),
             }
         }
         Let(defs, body) => {
@@ -2685,9 +2758,10 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
         }
         Fail(m) => Err(EvalError::new(m.clone())),
-        ChooseUnbounded(_) => Err(gen_err(
-            "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).",
-        )),
+        ChooseUnbounded(_) => Err(gen_err(format!(
+            "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\n{}",
+            crate::checker::location(ctx.spec, ir)
+        ))),
         SetEnum(items) => {
             let v = items.iter().map(|i| eval(ctx, i, env)).collect::<VResult<Vec<_>>>()?;
             // Tool OPCODE_se: new SetEnumValue(vals, false).

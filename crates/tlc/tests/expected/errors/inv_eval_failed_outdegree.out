@@ -1,0 +1,16 @@
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at <TIME>.
+Error: Evaluating invariant Inv failed.
+Attempted to compute the value of an expression of form
+CHOOSE x \in S: P, but no element of S satisfied P.
+line 7, col 17 to line 7, col 38 of module InvMiddle
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 12 to line 5, col 48 of module InvMiddle>
+x = 1
+State 3: <Next line 5, col 12 to line 5, col 48 of module InvMiddle>
+x = 4
+9 states generated, 7 distinct states found, 3 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 2 (minimum is 1, the maximum 3 and the 95th percentile is 3).

@@ -1,0 +1,31 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.Value tlc2.module.Sequences.SelectSeq(tlc2.value.impl.Value,tlc2.value.impl.Value),
+but it produced the following error:
+Attempted to compute the value of an expression of form
+CHOOSE x \in S: P, but no element of S satisfied P.
+line 5, col 67 to line 5, col 88 of module OverrideChoose
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 101 of module OverrideChoose>
+x = 1
+State 3: <Next line 5, col 9 to line 5, col 101 of module OverrideChoose>
+x = 2
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 101 in OverrideChoose
+1. Line 5, column 9 to line 5, column 18 in OverrideChoose
+2. Line 5, column 24 to line 5, column 100 in OverrideChoose
+3. Line 5, column 34 to line 5, column 99 in OverrideChoose
+4. Line 5, column 34 to line 5, column 95 in OverrideChoose
+5. Line 5, column 38 to line 5, column 94 in OverrideChoose
+6. Line 5, column 66 to line 5, column 93 in OverrideChoose
+7. Line 5, column 67 to line 5, column 88 in OverrideChoose
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
