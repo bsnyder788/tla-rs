@@ -1,0 +1,14 @@
+Finished computing initial states: 1 states generated, with 1 of them distinct.
+Starting level 2: 1 states generated, 1 distinct states found.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+The error occurred when TLC was computing the set of next states.
+The exception was a java.lang.RuntimeException
+: Too many possible next states for the last state in the trace.
+Error: The behavior up to this point is:
+State 1:
+x = 0
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 20 in SV2
+1 states generated, 1 distinct states found.

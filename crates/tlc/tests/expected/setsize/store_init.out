@@ -1,0 +1,11 @@
+Computing initial states...
+Error: Attempted to construct a set with too many elements (>20).
+While working on the initial state:
+x = [1..2 -> 1..5]
+Error: TLC was unable to fingerprint.
+Fingerprint Stack Trace:
+0) line 4, col 13 to line 4, col 26 of module S_storeinit
+Reason:
+Attempted to construct a set with too many elements (>20).
+1 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.

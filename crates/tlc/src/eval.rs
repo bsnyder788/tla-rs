@@ -521,6 +521,80 @@ impl FcnFn for LambdaFcn {
     fn domain(&self) -> &Value {
         &self.domain
     }
+    fn keeps_lambda(&self) -> bool {
+        let reducible = |v: &Value| match v {
+            Value::Set(_) | Value::Interval(..) => true,
+            Value::Lazy(l) => matches!(&**l, LazySet::Unnorm(_)),
+            _ => false,
+        };
+        let rec = crate::ir::param_names(&self.body).is_some_and(|p| p.1);
+        if rec {
+            return true;
+        }
+        if self.bounds.len() == 1
+            && matches!(self.bounds[0], BoundIr::Names(1, _) | BoundIr::Tuple(..))
+        {
+            return !reducible(&self.domain);
+        }
+        match &self.domain {
+            Value::Lazy(l) => match &**l {
+                LazySet::SetOfTuples(sets) => !sets.iter().all(reducible),
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+    /// `[" + params + " |-> <expression " + body + ">]` (FcnParams.toString
+    /// prints the first name of `a, b \in S` only).
+    fn terse_string(&self) -> Option<String> {
+        let pn = crate::ir::param_names(&self.body)?;
+        let names = &pn.0;
+        if names.len() != self.bounds.len() {
+            return None;
+        }
+        // The domain of each bound.
+        let doms: Vec<Value> = if self.bounds.len() == 1
+            && matches!(self.bounds[0], BoundIr::Names(1, _) | BoundIr::Tuple(..))
+        {
+            vec![self.domain.clone()]
+        } else {
+            let Value::Lazy(l) = &self.domain else {
+                return None;
+            };
+            let LazySet::SetOfTuples(sets) = &**l else {
+                return None;
+            };
+            let mut out = vec![];
+            let mut i = 0;
+            for b in &self.bounds {
+                out.push(sets.get(i)?.clone());
+                i += match b {
+                    BoundIr::Names(n, _) => *n,
+                    BoundIr::Tuple(..) => 1,
+                };
+            }
+            out
+        };
+        let mut sb = String::from("[");
+        for (i, ((tuple, ns), d)) in names.iter().zip(doms.iter()).enumerate() {
+            if i > 0 {
+                sb.push_str(", ");
+            }
+            if *tuple {
+                sb.push_str("<<");
+                sb.push_str(&ns.join(", "));
+                sb.push_str(">>");
+            } else {
+                sb.push_str(ns.first()?);
+            }
+            sb.push_str(" \\in ");
+            d.write_tlc(&mut sb);
+        }
+        sb.push_str(" |-> <expression ");
+        sb.push_str(&crate::checker::location(&self.spec, &self.body));
+        sb.push_str(">]");
+        Some(sb)
+    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -992,9 +1066,17 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
         | Value::Model(_)
         | Value::Interval(..)
         | Value::Op(_) => None,
-        Value::FcnLambda(_) => {
+        Value::FcnLambda(f) => {
             let e = v.to_explicit_fcn()?;
-            Some(normalize_deep(&e)?.unwrap_or(e))
+            let e = normalize_deep(&e)?.unwrap_or(e);
+            // TLC stores the FcnLambdaValue, which prints symbolically
+            // with -terse: remember that form for the explicit function.
+            if !crate::value::expand() && f.keeps_lambda() {
+                if let Some(t) = f.terse_string() {
+                    crate::value::register_terse(&e, t);
+                }
+            }
+            Some(e)
         }
         // TLC keeps lazily represented sets (SubsetValue, SetOfFcnsValue,
         // SetPredValue, ...) in states as they are: they are fingerprinted,
@@ -1118,6 +1200,15 @@ fn force_set(v: &Value, what: &str) -> VResult<Arc<Vec<Value>>> {
     v.to_set_vec()
 }
 
+/// [`force_set`] in `elements()` order (`Ordering.UNDEFINED`).
+#[cold]
+fn force_set_undefined(v: &Value) -> VResult<Arc<Vec<Value>>> {
+    if !v.is_set() {
+        return force_set(v, "The bound of a quantifier");
+    }
+    Ok(Arc::new(v.elements()?))
+}
+
 /// Enumerate all bindings of `bounds`, calling `f` with the extended env.
 /// `f` returns Ok(true) to continue, Ok(false) to stop. Returns false if stopped.
 /// Elements of a single bound's set, with the same checks as
@@ -1148,7 +1239,22 @@ pub fn for_each_binding(
     if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
         return for_each_binding_cov(ctx, bounds, env, f);
     }
-    for_each_binding0(ctx, bounds, env, f, None)
+    for_each_binding0(ctx, bounds, env, f, None, false)
+}
+
+/// `contexts(Ordering.UNDEFINED, ...)` (`OpDefEvaluator.contexts`): like
+/// [`for_each_binding`], but each bound set is enumerated in its
+/// `elements()` order (a lazy set is not converted to an enumerated one).
+pub fn for_each_binding_undefined(
+    ctx: &Ctx,
+    bounds: &[BoundIr],
+    env: &Env,
+    f: &mut dyn FnMut(&Env) -> VResult<bool>,
+) -> VResult<bool> {
+    if bounds.is_empty() {
+        return f(env);
+    }
+    for_each_binding0(ctx, bounds, env, f, None, true)
 }
 
 thread_local! {
@@ -1182,7 +1288,7 @@ fn for_each_binding_cov(
             }
             r
         };
-        for_each_binding0(ctx, bounds, env, &mut g, Some(&mut sets))
+        for_each_binding0(ctx, bounds, env, &mut g, Some(&mut sets), false)
     };
     if sets.len() == nvars {
         if direct && nvars == 1 {
@@ -1217,20 +1323,25 @@ fn for_each_binding0(
     env: &Env,
     f: &mut dyn FnMut(&Env) -> VResult<bool>,
     sets: Option<&mut Vec<Value>>,
+    undefined: bool,
 ) -> VResult<bool> {
     let nvars: usize = bounds
         .iter()
         .map(|b| if let BoundIr::Names(n, _) = b { *n } else { 1 })
         .sum();
     if nvars > 1 {
-        return for_each_binding_multi(ctx, bounds, env, f, sets);
+        return for_each_binding_multi(ctx, bounds, env, f, sets, undefined);
     }
     let b = &bounds[0];
     let set = eval(ctx, b.set(), env)?;
     if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
         return Err(gen_err(msg));
     }
-    let elems = force_set(&set, "The bound of a quantifier")?;
+    let elems = if undefined {
+        force_set_undefined(&set)?
+    } else {
+        force_set(&set, "The bound of a quantifier")?
+    };
     if let Some(sets) = sets {
         crate::coverage::elements_created(&set, &elems);
         sets.push(set.clone());
@@ -1274,6 +1385,7 @@ fn for_each_binding_multi(
     env: &Env,
     f: &mut dyn FnMut(&Env) -> VResult<bool>,
     mut sets: Option<&mut Vec<Value>>,
+    undefined: bool,
 ) -> VResult<bool> {
     // (domain, tuple arity or 0 for a plain name)
     let mut doms: Vec<(Arc<Vec<Value>>, usize)> = vec![];
@@ -1283,7 +1395,11 @@ fn for_each_binding_multi(
         if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
             return Err(gen_err(msg));
         }
-        let elems = force_set(&set, "The bound of a quantifier")?;
+        let elems = if undefined {
+            force_set_undefined(&set)?
+        } else {
+            force_set(&set, "The bound of a quantifier")?
+        };
         match b {
             BoundIr::Names(n, _) => {
                 for _ in 0..*n {
@@ -1571,6 +1687,18 @@ pub mod callstack {
     pub fn freeze() {
         FROZEN.with(|f| f.set(true));
     }
+    /// `CallStackTool`'s handling of an exception leaving a frame: a
+    /// `TLCRuntimeException`, `EvalException` or `FingerprintException`
+    /// freezes the stack; any other exception (e.g. `ValueVec`'s
+    /// `WrongInvocationException`) just pops the frame (`finally`).
+    #[cold]
+    pub fn on_error(e: &crate::value::EvalError) {
+        if e.is_stateful() || super::fpsrc::has_frames() {
+            freeze();
+        } else {
+            pop();
+        }
+    }
     /// Stop tracking and render the stack like `CallStack.toString()`.
     pub fn take(spec: &crate::compile::Spec) -> String {
         take_with(spec, &[])
@@ -1669,11 +1797,19 @@ pub mod fpsrc {
         if !sourced(ir) {
             return;
         }
+        // CallStackTool.eval returns a copy of a SetPredValue or
+        // FcnLambdaValue (`new SetPredValue(value, this)`), which has no
+        // source.
+        match v {
+            Value::FcnLambda(_) => return,
+            Value::Lazy(l) if matches!(&**l, crate::value::LazySet::Pred(..)) => return,
+            _ => {}
+        }
         if let Some(k) = key(v) {
+            // Value.setSource replaces the source (e.g. DOMAIN f returns f's
+            // domain object, whose source becomes the DOMAIN expression).
             SOURCES.with(|s| {
-                s.borrow_mut()
-                    .entry(k)
-                    .or_insert_with(|| (v.clone(), ir.clone()));
+                s.borrow_mut().insert(k, (v.clone(), ir.clone()));
             });
         }
     }
@@ -1694,6 +1830,11 @@ pub mod fpsrc {
             }
         }
         r
+    }
+
+    /// Has `wrap` recorded a frame (the error became a FingerprintException)?
+    pub fn has_frames() -> bool {
+        FRAMES.with(|f| !f.borrow().is_empty())
     }
 
     /// Frames recorded by `wrap` (outermost value first, as `asTrace`).
@@ -1801,11 +1942,12 @@ fn eval_callstack(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     } else {
         eval_inner(ctx, ir, env)
     };
-    if let Ok(v) = &r {
-        fpsrc::record(ir, v);
-        callstack::pop();
-    } else {
-        callstack::freeze();
+    match &r {
+        Ok(v) => {
+            fpsrc::record(ir, v);
+            callstack::pop();
+        }
+        Err(e) => callstack::on_error(e),
     }
     r
 }
@@ -2569,6 +2711,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             };
             if reducible {
                 let mut out = vec![];
+                // new ValueVec()
+                let lim = crate::value::vv_limit(crate::value::VV_DEFAULT);
                 if crate::coverage::on() {
                     // OPCODE_sso: inVal.elements() to the end.
                     crate::covcost::direct(&set, false, u64::MAX);
@@ -2591,7 +2735,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                         }
                     };
                     if expect_bool(eval(ctx, p, &e)?, "The predicate of a set filter")? {
-                        out.push(x);
+                        crate::value::vv_push(&mut out, x, lim)?;
                     }
                 }
                 // Tool OPCODE_sso: new SetEnumValue(vals, inVal.isNormalized()).
@@ -2617,8 +2761,11 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         SetMap(body, bounds) => {
             let mut out = vec![];
+            // Tool OPCODE_soa: new ValueVec()
+            let lim = crate::value::vv_limit(crate::value::VV_DEFAULT);
             for_each_binding(ctx, bounds, env, &mut |e| {
-                out.push(eval(ctx, body, e)?);
+                let v = eval(ctx, body, e)?;
+                crate::value::vv_push(&mut out, v, lim)?;
                 Ok(true)
             })?;
             // Tool OPCODE_soa: new SetEnumValue(vals, false).
@@ -2690,7 +2837,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             Ok(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
         }
         Except(f, upds) => {
-            let mut cur = eval(ctx, f, env)?;
+            let base = eval(ctx, f, env)?;
+            let mut cur = base.clone();
             for (path, val) in upds {
                 let keys = path
                     .iter()
@@ -2701,6 +2849,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     .collect::<VResult<Vec<_>>>()?;
                 cur = except_update(ctx, &cur, &keys, val, env)?;
             }
+            crate::value::terse_except(&base, &cur);
             Ok(cur)
         }
         Times(items) => {
@@ -2749,7 +2898,10 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             // Like Tool.eval OPCODE_cdot: t starts empty; A may leave some
             // variables unassigned, and B is evaluated against the partial t.
             let mut mids: Vec<Vec<Option<Value>>> = vec![];
+            // iss = new StateVec(0)
+            let lim = crate::value::vv_limit(0);
             let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                crate::value::sv_check(mids.len(), lim)?;
                 mids.push(st.to_vec());
                 Ok(true)
             };

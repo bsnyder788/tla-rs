@@ -1,0 +1,7 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Too many possible next states for the last state in the trace.
+Error: The behavior up to this point is:
+State 1: <Init line 4, col 9 to line 4, col 13 of module SV2>
+x = 0
+Progress: 22 states checked, 1 traces generated (trace length: mean=0, var(x)=0, sd=0)

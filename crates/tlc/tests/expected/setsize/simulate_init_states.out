@@ -1,0 +1,7 @@
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Too many possible next states for the last state in the trace.
+The number of states generated: 0
+Simulation using seed 1 and aril 0

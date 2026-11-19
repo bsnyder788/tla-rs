@@ -16,6 +16,17 @@ pub struct AstToLive<'a> {
     pub spec: &'a Arc<Spec>,
     pub lv: Leveler<'a>,
     depth: u32,
+    /// Operators being expanded by [`AstToLive::walk`].
+    walking: Vec<OpId>,
+}
+
+/// What [`AstToLive::walk`] found for a formula of level <= action: the
+/// `getLevel()` of Java's translation, and the value if Java evaluated the
+/// formula itself as a constant (`LNBool`).
+#[derive(Clone, Copy)]
+struct Walked {
+    level: u8,
+    value: Option<bool>,
 }
 
 fn cannot_handle(spec: &Spec, ir: &IrRef) -> crate::value::EvalError {
@@ -60,6 +71,7 @@ impl<'a> AstToLive<'a> {
             spec,
             lv: Leveler::new(spec),
             depth: 0,
+            walking: vec![],
         }
     }
 
@@ -99,6 +111,169 @@ impl<'a> AstToLive<'a> {
         self.leaf(ir, env, level)
     }
 
+    /// `astToLive(tool, expr, con, level)` on a formula of level <= action:
+    /// a constant-level formula is evaluated.
+    fn walk_leaf(&mut self, ir: &IrRef, env: &Env, level: u8) -> VResult<Walked> {
+        let mut level = level;
+        if level == CONSTANT {
+            level = self.lv.level(ir, env);
+        }
+        if level != CONSTANT {
+            return Ok(Walked { level, value: None });
+        }
+        let ctx = self.ctx0();
+        match eval(&ctx, ir, &fresh_env(env))? {
+            Value::Bool(b) => Ok(Walked {
+                level: CONSTANT,
+                value: Some(b),
+            }),
+            _ => Err(live_err(
+                ec::TLC_EXPECTED_VALUE,
+                vec!["boolean".into(), location(self.spec, ir)],
+            )),
+        }
+    }
+
+    /// Java's `astToLive` on a formula of level <= action, for its effects
+    /// only (see `convert0`): it descends through operators, LET, the
+    /// boolean connectives, IF and bounded quantifiers (enumerating their
+    /// bounds) and evaluates the constant-level formulas it reaches.
+    fn walk(&mut self, ir: &IrRef, env: &Env) -> VResult<Walked> {
+        if self.depth > 400 {
+            // Only the startup evaluations are replayed; give up on very
+            // deep (e.g. recursive) formulas.
+            return Ok(Walked {
+                level: self.lv.level(ir, env),
+                value: None,
+            });
+        }
+        self.depth += 1;
+        let r = self.walk0(ir, env);
+        self.depth -= 1;
+        r
+    }
+
+    fn walk0(&mut self, ir: &IrRef, env: &Env) -> VResult<Walked> {
+        use IrKind::*;
+        let max = |ws: &[Walked]| ws.iter().map(|w| w.level).max().unwrap_or(CONSTANT);
+        match &ir.kind {
+            Let(defs, body) => {
+                let e2 = crate::eval::push_let_nocache(env, defs);
+                self.walk(body, &e2)
+            }
+            Call(id, args) => {
+                let op = &self.spec.ops[*id];
+                if op.constant && args.is_empty() && op.cached.get().is_some() {
+                    // processConstantDefns replaced it by its value.
+                    return Ok(Walked {
+                        level: CONSTANT,
+                        value: op.cached.get().and_then(|v| v.as_bool()),
+                    });
+                }
+                let level = self.lv.level(ir, env);
+                // A RECURSIVE operator of level <= action is not expanded.
+                if let (Some(b), false) = (op.body.clone(), self.walking.contains(id)) {
+                    let ctx = self.ctx0();
+                    if let Ok(e2) = crate::eval::bind_args_nocache(&ctx, args, env) {
+                        self.walking.push(*id);
+                        let r = self.walk(&b, &e2);
+                        self.walking.pop();
+                        // A failure is swallowed (non-RECURSIVE operators).
+                        if let Ok(w) = r {
+                            return self.walk_leaf(ir, env, w.level);
+                        }
+                    }
+                }
+                self.walk_leaf(ir, env, level)
+            }
+            Local(k) => match env.resolved(*k) {
+                Slot::Thunk(t) => {
+                    let (tir, tenv) = (t.ir.clone(), t.env.clone());
+                    self.walk(&tir, &tenv)
+                }
+                Slot::Let(defs, j, _) => {
+                    let n = defs.len();
+                    let def_env = env.drop_n(k - (n - 1 - j));
+                    let body = defs[*j].body.clone();
+                    self.walk(&body, &def_env)
+                }
+                Slot::Val(_) | Slot::Fwd(..) => {
+                    let level = self.lv.level(ir, env);
+                    self.walk_leaf(ir, env, level)
+                }
+            },
+            Exists(bounds, body) | Forall(bounds, body) => {
+                let ctx = self.ctx0();
+                let mut envs = vec![];
+                let r = for_each_binding(&ctx, bounds, env, &mut |e| {
+                    envs.push(e.clone());
+                    Ok(true)
+                });
+                let mut kids = vec![];
+                let mut failed = r.is_err();
+                if !failed {
+                    if envs.is_empty() {
+                        // LNBool
+                        return Ok(Walked {
+                            level: CONSTANT,
+                            value: None,
+                        });
+                    }
+                    for e in envs {
+                        match self.walk(body, &e) {
+                            Ok(w) => kids.push(w),
+                            Err(_) => {
+                                failed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                // catch (Exception e): the formula is a leaf of its level.
+                let level = if failed {
+                    self.lv.level(ir, env)
+                } else {
+                    max(&kids)
+                };
+                self.walk_leaf(ir, env, level)
+            }
+            And(items) | Or(items) => {
+                let mut kids = vec![];
+                for i in items {
+                    kids.push(self.walk(i, env)?);
+                }
+                let level = max(&kids);
+                self.walk_leaf(ir, env, level)
+            }
+            If(g, a, b) => {
+                let ctx = self.ctx0();
+                if let Ok(Value::Bool(c)) = eval(&ctx, g, &fresh_env(env)) {
+                    return self.walk(if c { a } else { b }, env);
+                }
+                let kids = [self.walk(g, env)?, self.walk(a, env)?, self.walk(b, env)?];
+                let level = max(&kids);
+                self.walk_leaf(ir, env, level)
+            }
+            Not(a) => {
+                let w = self.walk(a, env)?;
+                self.walk_leaf(ir, env, w.level)
+            }
+            Implies(a, b) => {
+                let kids = [self.walk(a, env)?, self.walk(b, env)?];
+                let level = max(&kids);
+                self.walk_leaf(ir, env, level)
+            }
+            Prime(_) | AngleAction(..) => Ok(Walked {
+                level: ACTION,
+                value: None,
+            }),
+            _ => {
+                let level = self.lv.level(ir, env);
+                self.walk_leaf(ir, env, level)
+            }
+        }
+    }
+
     pub fn convert(&mut self, ir: &IrRef, env: &Env) -> VResult<P> {
         self.depth += 1;
         if self.depth > 2000 {
@@ -120,6 +295,17 @@ impl<'a> AstToLive<'a> {
             return Err(live_err(ec::SYSTEM_STACK_OVERFLOW, vec![]));
         }
         if level <= ACTION {
+            // Java's astToLive translates such a formula too (and keeps it
+            // as one LNStateAST / LNAction / LNBool): replay the
+            // evaluations that this does at startup (constant-level
+            // subformulas, the bounds of quantifiers), whose errors abort
+            // the liveness processing.
+            let w = self.walk(ir, env)?;
+            if level == CONSTANT {
+                if let Some(b) = w.value {
+                    return Ok(tt(b));
+                }
+            }
             return self.leaf(ir, env, level);
         }
         match &ir.kind {

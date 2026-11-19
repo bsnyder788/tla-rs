@@ -860,6 +860,7 @@ impl<'a> Compiler<'a> {
                 DefKind::Fun { bounds, body } => {
                     let bs = self.bounds(ctx, &mut scope, bounds)?;
                     let ir = self.expr(ctx, &mut scope, body)?;
+                    crate::ir::set_param_names(&ir, bound_names(bounds), refers_to(&ir, id));
                     let n: usize = bs.iter().map(|b| b.slots()).sum();
                     scope.truncate(scope.len() - n);
                     let mname = self.module_names[self.ctxs[ctx].mod_idx as usize].clone();
@@ -887,6 +888,11 @@ impl<'a> Compiler<'a> {
     fn lookup_scope(scope: &[ScopeEnt], name: &str) -> Option<(usize, SK)> {
         for (i, e) in scope.iter().enumerate().rev() {
             if e.name == name {
+                LOOKED_UP.with(|l| {
+                    if let Some(v) = &mut *l.borrow_mut() {
+                        v.push(name.to_string());
+                    }
+                });
                 return Some((scope.len() - 1 - i, e.kind.clone()));
             }
         }
@@ -1044,7 +1050,17 @@ impl<'a> Compiler<'a> {
                         }
                         DefKind::Fun { bounds, body } => {
                             let bs = self.bounds(ctx, scope, bounds)?;
-                            let ir = self.expr(ctx, scope, body)?;
+                            let prev = LOOKED_UP.with(|l| l.replace(Some(vec![])));
+                            let ir = self.expr(ctx, scope, body);
+                            let seen = LOOKED_UP.with(|l| l.replace(prev)).unwrap_or_default();
+                            LOOKED_UP.with(|l| {
+                                if let Some(v) = &mut *l.borrow_mut() {
+                                    v.extend(seen.iter().cloned());
+                                }
+                            });
+                            let ir = ir?;
+                            let rec = seen.iter().any(|n| *n == d.name);
+                            crate::ir::set_param_names(&ir, bound_names(bounds), rec);
                             Self::pop(scope, &bs);
                             let placeholder = self.mk(ctx, IrKind::Lit(Value::Bool(false)), d.span);
                             lets.push(LetDef {
@@ -1150,6 +1166,7 @@ impl<'a> Compiler<'a> {
             ExprKind::FunDef(bs, body) => {
                 let b = self.bounds(ctx, scope, bs)?;
                 let body = self.expr(ctx, scope, body)?;
+                crate::ir::set_param_names(&body, bound_names(bs), false);
                 Self::pop(scope, &b);
                 IrKind::FunDef(b, body)
             }
@@ -2478,4 +2495,32 @@ pub fn is_appl_node(ir: &IrRef) -> bool {
         | Lambda(..) => false,
         _ => true,
     }
+}
+
+/// Bound names for [`crate::ir::set_param_names`].
+fn bound_names(bs: &[ast::Bound]) -> Vec<(bool, Vec<String>)> {
+    bs.iter()
+        .map(|b| match &b.pat {
+            ast::BoundPat::Names(ns) => (false, ns.iter().map(|n| n.to_string()).collect()),
+            ast::BoundPat::Tuple(ns) => (true, ns.iter().map(|n| n.to_string()).collect()),
+        })
+        .collect()
+}
+
+thread_local! {
+    /// Names resolved in the local scope while compiling a LET function
+    /// definition's body (does it refer to itself, i.e. `OPCODE_rfs`?).
+    static LOOKED_UP: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Does `ir` refer to the function definition `id` (`RecFcn(id)`)?
+fn refers_to(ir: &IrRef, id: OpId) -> bool {
+    if matches!(&ir.kind, IrKind::RecFcn(i) | IrKind::OpRef(i) if *i == id)
+        || matches!(&ir.kind, IrKind::Call(i, _) if *i == id)
+    {
+        return true;
+    }
+    let mut any = false;
+    for_children(ir, &mut |c| any = any || refers_to(c, id));
+    any
 }

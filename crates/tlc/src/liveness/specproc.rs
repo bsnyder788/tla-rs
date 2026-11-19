@@ -7,7 +7,7 @@ use super::solution::TemporalPred;
 use crate::checker::location;
 use crate::compile::Spec;
 use crate::ec;
-use crate::eval::{eval, for_each_binding, Ctx, Env, Slot, StateView};
+use crate::eval::{eval, Ctx, Env, Slot, StateView};
 use crate::ir::*;
 use crate::mp;
 use crate::value::Value;
@@ -474,16 +474,32 @@ impl<'a> Proc<'a> {
             Forall(bounds, body) => {
                 let ctx = self.ctx0();
                 let mut envs = vec![];
-                let r = for_each_binding(&ctx, bounds, env, &mut |e| {
+                // opDefEvaluator.contexts(pred1, c): Ordering.UNDEFINED.
+                let r = crate::eval::for_each_binding_undefined(&ctx, bounds, env, &mut |e| {
                     envs.push(e.clone());
                     Ok(true)
                 });
+                if let Err(e) = &r {
+                    // Only a TLCRuntimeException is ignored here.
+                    if !e.is_stateful() {
+                        return Err((
+                            ec::GENERAL,
+                            vec![crate::mp::ec_general_msg(
+                                "",
+                                e.exception_class(),
+                                Some(&crate::checker::error_text(e)),
+                            )],
+                        ));
+                    }
+                }
                 if r.is_ok() {
                     if envs.is_empty() {
                         return Err(perr(ec::TLC_LIVE_FORMULA_TAUTOLOGY, &[]));
                     }
+                    // processConfigProps(expr.toString(), ...)
+                    let bname = location(self.spec, body);
                     for e in envs {
-                        self.props(name, cname, body, &e)?;
+                        self.props(&bname, cname, body, &e)?;
                     }
                     return Ok(());
                 }

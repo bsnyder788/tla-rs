@@ -1,0 +1,17 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = [n \in 1..3 |-> <expression line 4, col 18 to line 4, col 48 of module R1>]
+/\ y = [s \in SUBSET {1, 2} |-> <expression line 5, col 31 to line 5, col 31 of module R1>]
+/\ z = 0
+State 2: <Next line 7, col 9 to line 7, col 73 of module R1>
+/\ y = [s \in SUBSET {1, 2} |-> <expression line 7, col 72 to line 7, col 72 of module R1>]
+/\ z = 1
+State 3: <Next line 7, col 9 to line 7, col 73 of module R1>
+/\ x = [n \in 1..3 |-> <expression line 4, col 18 to line 4, col 48 of module R1>]
+/\ y = [s \in SUBSET {1, 2} |-> <expression line 7, col 72 to line 7, col 72 of module R1>]
+/\ z = 2
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

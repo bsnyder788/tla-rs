@@ -1,0 +1,12 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Deadlock reached.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 126 of module T_lit>
+x = 1
+State 3: <Next line 5, col 9 to line 5, col 126 of module T_lit>
+x = 2
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

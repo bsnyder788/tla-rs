@@ -233,12 +233,7 @@ struct Dfid<'m> {
 
 /// `MP.ECGeneralMsg(cause, e)` for an evaluation error.
 fn general_msg(cause: &str, e: &EvalError) -> String {
-    let class = if e.eval_exception {
-        "tlc2.tool.EvalException"
-    } else {
-        "java.lang.RuntimeException"
-    };
-    mp::ec_general_msg(cause, class, Some(&error_text(e)))
+    mp::ec_general_msg(cause, e.exception_class(), Some(&error_text(e)))
 }
 
 enum Stop {
@@ -280,7 +275,10 @@ impl<'m> Dfid<'m> {
         let spec = self.m.spec.clone();
         let mut raw: Vec<Vec<Option<Value>>> = vec![];
         {
+            // tool.getInitStates(): a `new StateVec(0)`.
+            let lim = crate::value::vv_limit(0);
             let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                crate::value::sv_check(raw.len(), lim)?;
                 raw.push(st.to_vec());
                 Ok(true)
             };
@@ -395,7 +393,14 @@ impl<'m> Dfid<'m> {
     /// "nested expressions".
     fn init_failed(&mut self) -> Stop {
         self.gen = 0;
-        let mut sink = |_: &[Option<Value>]| -> VResult<bool> { Ok(true) };
+        // The replay's StateVec fails like the first one.
+        let lim = crate::value::vv_limit(0);
+        let mut n = 0usize;
+        let mut sink = |_: &[Option<Value>]| -> VResult<bool> {
+            crate::value::sv_check(n, lim)?;
+            n += 1;
+            Ok(true)
+        };
         let failed = init_states(&self.m.spec, &self.m.init, &mut sink).is_err();
         let code = if failed {
             mp::print_error(
@@ -534,7 +539,10 @@ impl<'m> Dfid<'m> {
             let mut succs: Vec<Vec<Option<Value>>> = vec![];
             runtime().level.store(level, Relaxed);
             let r = {
+                // tool.getNextStates(action, curState): a `new StateVec(0)`.
+                let lim = crate::value::vv_limit(0);
                 let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+                    crate::value::sv_check(succs.len(), lim)?;
                     succs.push(st.to_vec());
                     Ok(true)
                 };
@@ -637,6 +645,12 @@ impl<'m> Dfid<'m> {
                     all_done = all_done && FpIntSet::is_done(status);
                     all_non_leaf = all_non_leaf && !self.fpset.is_leaf(status);
                     if !self.fpset.is_completed(status) {
+                        // states (a `new StateVec(1)`).addElement(succState)
+                        let lim = crate::value::vv_limit(1);
+                        if let Err(e) = crate::value::sv_check(self.succ_states[slot].len(), lim) {
+                            general(self, e);
+                            return Err(());
+                        }
                         self.succ_states[slot].push(succ.clone());
                         self.succ_fps[slot].push(fp);
                     }

@@ -1,0 +1,40 @@
+Computing initial states...
+[n \in Nat |-> <expression line 10, col 39 to line 10, col 39 of module R2>]
+<<1, 2, 6>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+[n \in Nat |-> <expression line 10, col 39 to line 10, col 39 of module R2>]
+<<1, 2, 6>>
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ w = [ r |-> (<<1, 2>> :> 1),
+  s |->
+      (<<{}, 1>> :> 1 @@ <<{}, 2>> :> 2 @@ <<{1}, 1>> :> 1 @@ <<{1}, 2>> :> 2) ]
+/\ x = <<1, 2, 6>>
+/\ y = ( <<{}, {}>> :> {} @@
+  <<{}, {1}>> :> {1} @@
+  <<{1}, {}>> :> {1} @@
+  <<{1}, {1}>> :> {1} )
+/\ z = 0
+State 2: <Next line 9, col 9 to line 9, col 75 of module R2>
+/\ w = [ r |-> (<<1, 2>> :> 1),
+  s |->
+      (<<{}, 1>> :> 1 @@ <<{}, 2>> :> 2 @@ <<{1}, 1>> :> 1 @@ <<{1}, 2>> :> 2) ]
+/\ x = <<1, 7, 6>>
+/\ y = ( <<{}, {}>> :> {} @@
+  <<{}, {1}>> :> {1} @@
+  <<{1}, {}>> :> {1} @@
+  <<{1}, {1}>> :> {1} )
+/\ z = 1
+State 3: <Next line 9, col 9 to line 9, col 75 of module R2>
+/\ w = [ r |-> (<<1, 2>> :> 1),
+  s |->
+      (<<{}, 1>> :> 1 @@ <<{}, 2>> :> 2 @@ <<{1}, 1>> :> 1 @@ <<{1}, 2>> :> 2) ]
+/\ x = <<1, 7, 6>>
+/\ y = ( <<{}, {}>> :> {} @@
+  <<{}, {1}>> :> {1} @@
+  <<{1}, {}>> :> {1} @@
+  <<{1}, {1}>> :> {1} )
+/\ z = 2
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

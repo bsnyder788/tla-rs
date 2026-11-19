@@ -1,0 +1,26 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.IntervalValue tlc2.module.Naturals.DotDot(tlc2.value.impl.IntValue,tlc2.value.impl.IntValue),
+but it produced the following error:
+Cannot cast tlc2.value.impl.SetOfTuplesValue to tlc2.value.impl.IntValue
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 73 of module T_tupeq>
+x = 1
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 73 in T_tupeq
+1. Line 5, column 9 to line 5, column 27 in T_tupeq
+2. Line 5, column 9 to line 5, column 13 in T_tupeq
+3. Line 5, column 18 to line 5, column 27 in T_tupeq
+4. Line 5, column 33 to line 5, column 72 in T_tupeq
+5. Line 5, column 42 to line 5, column 72 in T_tupeq
+6. Line 5, column 43 to line 5, column 54 in T_tupeq
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.

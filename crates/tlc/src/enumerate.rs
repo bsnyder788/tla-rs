@@ -486,10 +486,9 @@ impl<'a, 's> Gen<'a, 's> {
         let saved = std::mem::replace(&mut self.cs_top, Arc::as_ptr(ir));
         let r = self.gen_cov(ir, env, cont);
         self.cs_top = saved;
-        if r.is_ok() {
-            crate::eval::callstack::pop();
-        } else {
-            crate::eval::callstack::freeze();
+        match &r {
+            Ok(_) => crate::eval::callstack::pop(),
+            Err(e) => crate::eval::callstack::on_error(e),
         }
         r
     }
@@ -502,10 +501,9 @@ impl<'a, 's> Gen<'a, 's> {
             }
             crate::eval::callstack::push(ir);
             let r = self.gen_inner(ir, env, cont);
-            if r.is_ok() {
-                crate::eval::callstack::pop();
-            } else {
-                crate::eval::callstack::freeze();
+            match &r {
+                Ok(_) => crate::eval::callstack::pop(),
+                Err(e) => crate::eval::callstack::on_error(e),
             }
             return r;
         }
@@ -886,8 +884,11 @@ impl<'a, 's> Gen<'a, 's> {
                 let mut mids: Vec<Vec<Value>> = vec![];
                 let extra = 0;
                 {
+                    // iss = new StateVec(0)
+                    let lim = crate::value::vv_limit(0);
                     let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
                         if let Some(u) = st.iter().cloned().collect::<Option<Vec<_>>>() {
+                            crate::value::sv_check(mids.len(), lim)?;
                             mids.push(u);
                         }
                         Ok(true)

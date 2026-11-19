@@ -1,0 +1,26 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),
+but it produced the following error:
+Attempted to construct a set with too many elements (>20).
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 87 of module T_pred>
+x = 1
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 87 in T_pred
+1. Line 5, column 9 to line 5, column 27 in T_pred
+2. Line 5, column 9 to line 5, column 13 in T_pred
+3. Line 5, column 18 to line 5, column 27 in T_pred
+4. Line 5, column 33 to line 5, column 86 in T_pred
+5. Line 5, column 42 to line 5, column 86 in T_pred
+6. Line 5, column 42 to line 5, column 82 in T_pred
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.

@@ -866,6 +866,17 @@ impl LiveCheck {
 
 /// Print a liveness-related error and return its code.
 pub fn report_error(e: &EvalError) -> i32 {
+    if !e.is_stateful() {
+        // TLC.process: MP.printError(EC.GENERAL, e)
+        return mp::print_error(
+            ec::GENERAL,
+            &[mp::ec_general_msg(
+                "",
+                e.exception_class(),
+                Some(&error_text(e)),
+            )],
+        );
+    }
     match e.code {
         Some(c) => mp::print_error(c, &e.params),
         None => mp::print_error(ec::GENERAL, &[error_text(e)]),

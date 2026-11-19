@@ -91,7 +91,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   order, see `NormalizedPrint`); a function constructor is already a
   `FcnRcdValue` unless its domain is not `Reducible` (`EvalControl.KeepLazy`)
   and the port stores the explicit function (Java the `FcnLambdaValue`,
-  which prints the same unless `-terse`). The enumeration is cached per
+  which prints the same; for `-terse` see below). The enumeration is cached per
   allocation (`lazy_cache`, sharded, as Java's `pset`/`fcnSet`/... fields) and the
   fingerprint contribution of a lazy set in the per-thread fingerprint cache
   (an UNCHANGED `SUBSET S` is not re-enumerated). Tests:
@@ -99,6 +99,54 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   CounterExample, symmetry, liveness, simulation, `-dump`, `-dump dot`
   fingerprints, `-dumpTrace json` against Java's output in
   `tests/expected/lazy`, `.vos` bytes against Java's `ValueOutputStream`).
+
+* **`-maxSetSize` (`TLCGlobals.setBound`, default 1000000)** is enforced
+  where Java's is: a `ValueVec` created with capacity `c` holds at most
+  `max(c, setBound)` elements (`ensureCapacity` doubles up to the bound and
+  then throws `util.WrongInvocationException`: "Attempted to construct a set
+  with too many elements (>N)."; `value::vv_limit`/`vv_push`). Capacity 10
+  (`new ValueVec()`): `{x \in S : P}` over an enumerated set/interval,
+  `{e : x \in S}`, eager `UNION`, `SetEnumValue`/`IntervalValue`
+  `cup`/`cap`/`diff`, the `toSetEnum` of `SetOfFcnsValue`, `SetOfRcdsValue`,
+  `SetOfTuplesValue`, `UnionValue`, `SetCupValue`, `SetCapValue`,
+  `SetDiffValue`, `SetPredValue` (counting `elements()`, duplicates
+  included, the enumeration stops there), `SelectSeq`, `@@`, `BagUnion`,
+  `BagOfAll`, `TransitiveClosure`'s `Warshall`, and set literals in the
+  configuration (parsed before SANY: exit 255). Presized (never fail): set
+  literals, `SubsetValue`/`KSubsetValue`, intervals, `Permutations`,
+  `RandomSubset`... `StateVec.grow` (same growth) fails with
+  `TLC_TOO_MNY_POSSIBLE_STATES` (a `TLCRuntimeException`) for the initial
+  states of simulation and DFID, the successors of an action in simulation
+  and DFID (and DFID's successor stack) and the intermediate states of
+  `A \cdot B`; breadth-first model checking uses none. A
+  `WrongInvocationException` is not a `StatefulRuntimeException`
+  (`EvalError::java_class`): `ECGeneralMsg` names its class, `CallStackTool`
+  does not freeze the call stack for it (empty stack) unless a value method
+  with a source wraps it into a FingerprintException
+  (`SetEnumValue.cup`/`cap`/`diff` in the replay), `CONSTANT C <- D` (now
+  evaluated at startup like `evalConstantDefn`) and the liveness tableau let
+  it escape to TLC's top-level handler (exit 255), `toString()` swallows it
+  (lazy sets print symbolically, `check_to_string_swallow`) while
+  `toStringUnchecked()` (Print, ToString) does not. The port also mirrors the
+  startup evaluations of Java's `astToLive` for formulas of level <= action
+  (constant subformulas, bounds of quantifiers), unrolls `\A x \in S` in a
+  PROPERTY in `elements()` order (`Ordering.UNDEFINED`) naming the conjuncts
+  by location, and replaces a value's source on every `setSource` (e.g.
+  `DOMAIN f`) while copies of `SetPredValue`/`FcnLambdaValue` made by
+  `CallStackTool.eval` have none. Tests: `tests/max_set_size.rs`.
+* **`-terse` and `FcnLambdaValue`s in states.** A function over a
+  non-`Reducible` domain (`SUBSET S`, `[S -> T]`, `Nat`, ...) or a recursive
+  function stays a `FcnLambdaValue` in Java's states; the port stores the
+  explicit function (fingerprints, `.vos`, equality are those of `toFcnRcd`)
+  and remembers, under `-terse`, its `toString`
+  `[x \in S |-> <expression line .. of module M>]` (`FcnParams.toString`:
+  only the first name of `a, b \in S`) by allocation
+  (`value::register_terse`), so states, traces, `-difftrace`, the TE spec and
+  `-dump` print it like Java. Simulation (without liveness) never
+  fingerprints, so an EXCEPT on such a function keeps that form (Java's
+  `FcnLambdaValue` with excepts, whose string ignores them). Without
+  `-terse`, a lazy function whose `toFcnRcd` fails (infinite domain) prints
+  symbolically too, also with `Print`/`ToString`.
 
 ## Status / roadmap
 
@@ -228,12 +276,15 @@ Last updated 2026-11-18.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1270 pass, 0 fail, 109 ignored**, every single-worker test running under
+**1310 pass, 0 fail, 109 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 13 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 47 tests: distributed TLC, see "Distributed TLC";
 `tests/lazy_state_values.rs`, 13 tests: lazily represented sets kept in
 states against Java's output, see "Parity rules";
+`tests/max_set_size.rs`, 40 tests: `-maxSetSize` at every growth site and
+`-terse` printing of `FcnLambdaValue`s against Java's output in
+`tests/expected/setsize`;
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
 `crates/tlc/tests/workers.rs`, 7 tests of
@@ -1056,15 +1107,7 @@ own test resources are all identical.
   (e.g. `TLCModelValue`), or a second TLC run in the same process, can still
   get tokens that differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
-* `-maxSetSize` (`TLCGlobals.setBound`) is validated and recorded but sets are
-  not bounded. Java enforces it only where a `ValueVec` grows past its
-  initial capacity (`ensureCapacity`: "Attempted to construct a set with too
-  many elements (>N)." as a `util.WrongInvocationException`, e.g. in the
-  `toSetEnum` of `SetOfFcnsValue`, `SetOfTuplesValue`, `SetCupValue`,
-  `SetPredValue`, ... and set comprehensions, but not for `SubsetValue`,
-  whose vector is allocated with its final size) and in `StateVec.grow`
-  (`TLC_TOO_MNY_POSSIBLE_STATES`); reproducing this needs the per-site
-  capacities and the exception's own reporting paths. `-fpmem`/`-fpbits` are
+* `-fpmem`/`-fpbits` are
   only validated (the fingerprint set has no configured memory).
 * Lazy sets in states: Java's `DiskStateQueue` writes states beyond its
   in-memory buffers (8192 states) to disk with `.vos`, so a state read back
@@ -1072,9 +1115,11 @@ own test resources are all identical.
   port's queue stays in memory and keeps them lazy. An error trace's last
   states (`s1`, `s2`: the prefix is regenerated) can therefore print
   `SUBSET S` where Java prints the enumeration, for large state spaces only.
-  A stored function over a non-`Reducible` domain (e.g. a recursive
-  function) is stored explicitly, so `-terse` prints it enumerated (Java:
-  `[x \in S |-> <expression ...>]`).
+* `-maxSetSize`: an invariant whose evaluation fails (with this or any other
+  error) lacks Java's final "average outdegree" line (a general divergence of
+  `TLC_INVARIANT_EVALUATION_FAILED`). Java's DFID replay of a failed initial
+  predicate prints `tlc2.tool.impl.FastTool@<identity hash>`; the port prints
+  `@0`.
 * `-simulate -continue`: the state counts in the summary after each violation
   are those at the time it is printed (Java's worker threads race ahead of the
   printing main thread).

@@ -1,0 +1,27 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.Value tlc2.module.Sequences.SelectSeq(tlc2.value.impl.Value,tlc2.value.impl.Value),
+but it produced the following error:
+Attempted to construct a set with too many elements (>20).
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 98 of module T_selseq>
+x = 1
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 98 in T_selseq
+1. Line 5, column 9 to line 5, column 27 in T_selseq
+2. Line 5, column 9 to line 5, column 13 in T_selseq
+3. Line 5, column 18 to line 5, column 27 in T_selseq
+4. Line 5, column 33 to line 5, column 97 in T_selseq
+5. Line 5, column 42 to line 5, column 97 in T_selseq
+6. Line 5, column 42 to line 5, column 93 in T_selseq
+7. Line 5, column 46 to line 5, column 92 in T_selseq
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.

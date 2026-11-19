@@ -616,7 +616,7 @@ impl SimErr {
         match &self.kind {
             ErrKind::Normal(c, _) => *c,
             ErrKind::Live(_) => ec::TLC_TEMPORAL_PROPERTY_VIOLATED,
-            ErrKind::Runtime(e) if e.eval_exception => ec::GENERAL,
+            ErrKind::Runtime(e) if e.eval_exception || !e.is_stateful() => ec::GENERAL,
             ErrKind::Runtime(e) => e.code.unwrap_or(ec::GENERAL),
         }
     }
@@ -888,6 +888,8 @@ impl<'a, 'm> Worker<'a, 'm> {
                 pred: crate::debug::current(),
             }));
         }
+        // nextStates (a `new StateVec(1)`).addElement(t)
+        crate::value::sv_check(next.len(), crate::value::vv_limit(1)).map_err(rt)?;
         next.push(tnode);
         Ok(())
     }
@@ -1560,6 +1562,8 @@ pub fn simulate(
     mut rng: RandomGenerator,
 ) -> i32 {
     let sim = Sim::new(m);
+    // Without liveness checking, the simulator does not fingerprint states.
+    crate::value::set_unfingerprinted_states(live.is_none());
 
     let spec = sim.spec.clone();
     let workers = cfg.workers.max(1);
@@ -1620,7 +1624,10 @@ pub fn simulate(
     // Initial states.
     let mut raw: Vec<Vec<Option<Value>>> = vec![];
     {
+        // tool.getInitStates(): a `new StateVec(0)`.
+        let lim = crate::value::vv_limit(0);
         let mut sink = |st: &[Option<Value>]| -> VResult<bool> {
+            crate::value::sv_check(raw.len(), lim)?;
             raw.push(st.to_vec());
             Ok(true)
         };
@@ -1637,7 +1644,9 @@ pub fn simulate(
             }
         });
         if let Err(e) = r {
-            let code = print_eval_error(&e);
+            // Simulator.simulate: no curState yet, MP.printError(EC.GENERAL, e).
+            let code =
+                mp::print_error_throwable(ec::GENERAL, e.exception_class(), Some(&error_text(&e)));
             summary(0);
             return code;
         }
@@ -1807,13 +1816,13 @@ pub fn simulate(
         error_code = err.code();
         match &err.kind {
             ErrKind::Live(_) => summary(aril),
-            ErrKind::Runtime(e) if e.eval_exception => {
+            ErrKind::Runtime(e) if e.eval_exception || !e.is_stateful() => {
                 // Not a TLCRuntimeException: MP.ECGeneralMsg("", e).
                 mp::print_error(
                     ec::GENERAL,
                     &[mp::ec_general_msg(
                         "",
-                        "tlc2.tool.EvalException",
+                        e.exception_class(),
                         Some(&error_text(e)),
                     )],
                 );

@@ -1012,10 +1012,11 @@ fn eval_builtin_union(v: &Value) -> VResult<Value> {
                 || matches!(e, Value::Lazy(l) if matches!(&**l, LazySet::Unnorm(_)))
         }) {
             let mut out: Vec<Value> = vec![];
+            let lim = vv_limit(VV_DEFAULT);
             for e in outer.iter() {
                 for x in raw_elems(e)? {
                     if !linear_member(&out, &x)? {
-                        out.push(x);
+                        vv_push(&mut out, x, lim)?;
                     }
                 }
             }
@@ -1055,8 +1056,17 @@ fn linear_member(elems: &[Value], e: &Value) -> VResult<bool> {
     Ok(false)
 }
 
-/// `SetEnumValue.cup` / `IntervalValue.cup` (receiver `r` is reducible).
+/// `SetEnumValue.cup` / `IntervalValue.cup` (receiver `r` is reducible);
+/// a failure is a FingerprintException if `r` has a source.
 fn reducible_cup(r: &Value, other: &Value) -> VResult<Value> {
+    let v = reducible_cup0(r, other);
+    if v.is_err() {
+        return crate::eval::fpsrc::wrap(r, v);
+    }
+    v
+}
+
+fn reducible_cup0(r: &Value, other: &Value) -> VResult<Value> {
     if crate::coverage::on() {
         crate::covcost::cup(r, other);
     }
@@ -1065,10 +1075,15 @@ fn reducible_cup(r: &Value, other: &Value) -> VResult<Value> {
         return Ok(other.clone());
     }
     if is_reducible(other) {
+        // new ValueVec()
+        let lim = vv_limit(VV_DEFAULT);
+        if elems.len() > lim {
+            return Err(too_many_elements());
+        }
         let mut out = elems.clone();
         for e in other.elements()? {
             if !r.member(&e)? {
-                out.push(e);
+                vv_push(&mut out, e, lim)?;
             }
         }
         return Value::set_from(out);
@@ -1081,12 +1096,23 @@ fn reducible_cup(r: &Value, other: &Value) -> VResult<Value> {
     Ok(v)
 }
 
-/// `Reducible.cap` / `Reducible.diff`.
+/// `Reducible.cap` / `Reducible.diff` (a failure is a FingerprintException
+/// if `r` has a source).
 fn reducible_filter(r: &Value, other: &Value, keep_members: bool) -> VResult<Value> {
+    let v = reducible_filter0(r, other, keep_members);
+    if v.is_err() {
+        return crate::eval::fpsrc::wrap(r, v);
+    }
+    v
+}
+
+fn reducible_filter0(r: &Value, other: &Value, keep_members: bool) -> VResult<Value> {
     let mut v = vec![];
+    // new ValueVec()
+    let lim = vv_limit(VV_DEFAULT);
     for x in raw_elems(r)? {
         if other.member(&x)? == keep_members {
-            v.push(x);
+            vv_push(&mut v, x, lim)?;
         }
     }
     Value::set_from(v)
@@ -1454,9 +1480,11 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                 v => return Err(arg_err("second", "SelectSeq", "operator", v)),
             };
             let mut out = vec![];
+            // new ValueVec()
+            let lim = vv_limit(VV_DEFAULT);
             for x in s.iter() {
                 match f.call(std::slice::from_ref(x))? {
-                    Value::Bool(true) => out.push(x.clone()),
+                    Value::Bool(true) => vv_push(&mut out, x.clone(), lim)?,
                     Value::Bool(false) => {}
                     _ => {
                         return Err(arg_err(
@@ -1542,6 +1570,11 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             let g = to_fcn(&a[1])?.ok_or_else(|| arg_err("second", "@@", "function", &a[1]))?;
             let (mut d, mut v) = f;
             let len1 = d.len();
+            // TLC.combineFcn: dom and vals are `new ValueVec()`s.
+            let lim = vv_limit(VV_DEFAULT);
+            if len1 > lim {
+                return Err(too_many_elements());
+            }
             for (k, x) in g.0.into_iter().zip(g.1) {
                 let mut present = false;
                 for e in d[..len1].iter() {
@@ -1551,7 +1584,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                     }
                 }
                 if !present {
-                    d.push(k);
+                    vv_push(&mut d, k, lim)?;
                     v.push(x);
                 }
             }
@@ -1835,6 +1868,11 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             }
             let bag_union1 = || EvalError::code(ec::TLC_MODULE_BAG_UNION1, vec![ppr(&a[0])]);
             let (mut d, mut v) = to_fcn(&s[0])?.ok_or_else(bag_union1)?;
+            // dVec and vVec are `new ValueVec()`s.
+            let lim = vv_limit(VV_DEFAULT);
+            if d.len() > lim {
+                return Err(too_many_elements());
+            }
             for e in s[1..].iter() {
                 let (d2, v2) = to_fcn(e)?.ok_or_else(bag_union1)?;
                 for (k, x) in d2.iter().zip(v2.iter()) {
@@ -1847,7 +1885,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                         }
                     }
                     if !found {
-                        d.push(k.clone());
+                        vv_push(&mut d, k.clone(), lim)?;
                         v.push(x.clone());
                     }
                 }
@@ -1885,6 +1923,8 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             })?;
             let mut dd: Vec<Value> = vec![];
             let mut vv: Vec<Value> = vec![];
+            // dVec and vVec are `new ValueVec()`s.
+            let lim = vv_limit(VV_DEFAULT);
             for (k, x) in d.iter().zip(v.iter()) {
                 let val = f.call(std::slice::from_ref(k))?;
                 let mut found = false;
@@ -1896,7 +1936,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
                     }
                 }
                 if !found {
-                    dd.push(val);
+                    vv_push(&mut dd, val, lim)?;
                     vv.push(x.clone());
                 }
             }

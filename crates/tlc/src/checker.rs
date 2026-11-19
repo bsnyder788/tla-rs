@@ -1813,11 +1813,7 @@ pub fn report_failure(e: &EvalError) {
         None if !e.eval_exception => {
             mp::print_error(
                 ec::GENERAL,
-                &[mp::ec_general_msg(
-                    "",
-                    "java.lang.RuntimeException",
-                    Some(&e.msg),
-                )],
+                &[mp::ec_general_msg("", e.exception_class(), Some(&e.msg))],
             );
         }
         None => {
@@ -2903,7 +2899,7 @@ impl Checker {
                 (Some(s), false) => {
                     // errState.toString() normalizes sets; if that throws, the
                     // exception escapes ModelChecker to TLC's top-level handler.
-                    if let Err(e2) = s.iter().try_for_each(|v| v.check_to_string()) {
+                    if let Err(e2) = s.iter().try_for_each(|v| v.check_to_string_swallow()) {
                         let e2 = EvalError {
                             eval_exception: false,
                             ..e2

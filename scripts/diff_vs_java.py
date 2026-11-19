@@ -3,6 +3,7 @@
 under a directory and compare their normalized output line by line.
 
 Usage: scripts/diff_vs_java.py <dir> [--jobs N] [--timeout S] [--show N] [--filter SUBSTR] [--te]
+                               [--args='-terse ...']
 
 Both TLCs run with -noGenerateSpecTE unless --te is given, in which case both
 generate a trace exploration spec (SpecTE) into a temporary directory and the
@@ -77,7 +78,7 @@ def read_te(path):
 
 
 def check(args, d, spec, cfg):
-    common = ['-fp', '0', '-workers', '1', '-deadlock', '-config', cfg]
+    common = ['-fp', '0', '-workers', '1', '-deadlock'] + args.args.split() + ['-config', cfg]
     with tempfile.TemporaryDirectory() as tmp:
         te = {}
         for who in ('java', 'rust'):
@@ -117,6 +118,7 @@ def main():
     ap.add_argument('--show', type=int, default=0, help='print diffs of the first N mismatches')
     ap.add_argument('--filter', default='')
     ap.add_argument('--te', action='store_true', help='generate and compare trace exploration specs')
+    ap.add_argument('--args', default='', help='extra (space-separated) TLC options for both, e.g. --args=-terse')
     args = ap.parse_args()
     todo = [p for p in pairs(args.dir) if args.filter in os.path.join(*p)]
     results = {}

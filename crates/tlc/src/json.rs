@@ -1210,10 +1210,13 @@ pub fn warshall(rel: &Value) -> VResult<Value> {
         }
     }
     let mut out = vec![];
+    // newElems = new ValueVec()
+    let lim = crate::value::vv_limit(crate::value::VV_DEFAULT);
     for i in 0..n {
         for j in 0..n {
             if m[i][j] {
-                out.push(Value::tuple(vec![elems[i].clone(), elems[j].clone()]));
+                let t = Value::tuple(vec![elems[i].clone(), elems[j].clone()]);
+                crate::value::vv_push(&mut out, t, lim)?;
             }
         }
     }

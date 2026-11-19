@@ -288,6 +288,9 @@ pub enum ConfigErrorKind {
     /// `Integer.parseInt` for a number literal that is not a decimal 32 bit
     /// integer (e.g. `\o17`, `99999999999`). `params[0]` is the literal.
     NumberFormat,
+    /// `ValueVec`'s `util.WrongInvocationException` (a set literal with
+    /// more than `-maxSetSize` elements); `params[0]` is TLC's report.
+    WrongInvocation,
 }
 
 /// Error raised while parsing a model configuration.
@@ -328,6 +331,7 @@ impl ConfigError {
         match self.kind {
             ConfigErrorKind::ConfigFile => mp::get_message(mp::NONE, self.code, &self.params),
             ConfigErrorKind::NumberFormat => format!("For input string: \"{}\"", self.params[0]),
+            ConfigErrorKind::WrongInvocation => crate::value::too_many_elements().msg,
         }
     }
 }
@@ -1531,9 +1535,20 @@ impl Parser {
         } else if tt.image == "{" {
             let mut elems = Vec::new();
             let mut tt = self.next_buf(buf)?;
+            // ModelConfig.parseValue: elems = new ValueVec()
+            let lim = crate::value::vv_limit(crate::value::VV_DEFAULT);
             if tt.image != "}" {
                 loop {
-                    elems.push(self.parse_value(tt, buf)?);
+                    let v = self.parse_value(tt, buf)?;
+                    if elems.len() >= lim {
+                        let e = crate::value::too_many_elements();
+                        return Err(ConfigError {
+                            kind: ConfigErrorKind::WrongInvocation,
+                            code: ec::GENERAL,
+                            params: vec![mp::ec_general_msg("", e.exception_class(), Some(&e.msg))],
+                        });
+                    }
+                    elems.push(v);
                     tt = self.next_buf(buf)?;
                     if tt.image != "," {
                         break;

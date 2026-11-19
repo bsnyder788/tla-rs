@@ -1,0 +1,16 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Evaluating action property P failed.
+Attempted to construct a set with too many elements (>20).
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 27 of module S_impl>
+x = 1
+State 3: <Next line 5, col 9 to line 5, col 27 of module S_impl>
+x = 2
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+    The error call stack is empty.
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

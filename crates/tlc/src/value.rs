@@ -44,6 +44,10 @@ pub struct EvalError {
     /// error, `StatefulRuntimeException.setKnown`; `EVAL_RESET`: a
     /// `ResetEvalException`).
     pub dbg: u8,
+    /// The class of a Java exception that is neither a `TLCRuntimeException`
+    /// nor an `EvalException` (`ECGeneralMsg` reports its class name), e.g.
+    /// [`WRONG_INVOCATION`].
+    pub java_class: Option<&'static str>,
 }
 
 impl EvalError {
@@ -55,6 +59,7 @@ impl EvalError {
             params: vec![],
             eval_exception: false,
             dbg: 0,
+            java_class: None,
         }
     }
     /// `new EvalException(code, params)`.
@@ -68,6 +73,7 @@ impl EvalError {
             params,
             eval_exception: true,
             dbg: 0,
+            java_class: None,
         }
     }
     /// `Assert.fail(code, params)` (a `TLCRuntimeException` carrying an EC code).
@@ -79,8 +85,75 @@ impl EvalError {
             params,
             eval_exception: false,
             dbg: 0,
+            java_class: None,
         }
     }
+    /// The class Java's `ECGeneralMsg` reports for this error.
+    pub fn exception_class(&self) -> &'static str {
+        match self.java_class {
+            Some(c) => c,
+            None if self.eval_exception => "tlc2.tool.EvalException",
+            None => "java.lang.RuntimeException",
+        }
+    }
+    /// Whether Java throws a `StatefulRuntimeException` (`EvalException` or
+    /// `TLCRuntimeException`) rather than some other exception.
+    pub fn is_stateful(&self) -> bool {
+        self.java_class.is_none()
+    }
+}
+
+/// `util.WrongInvocationException`, thrown by `ValueVec.ensureCapacity`.
+pub const WRONG_INVOCATION: &str = "util.WrongInvocationException";
+
+/// The initial capacity of `new ValueVec()`.
+pub const VV_DEFAULT: usize = 10;
+
+/// The number of elements a Java `ValueVec` created with initial capacity
+/// `cap` can hold: `ensureCapacity` doubles it up to `TLCGlobals.setBound`
+/// and throws once a full vector is at least that long.
+#[inline]
+pub fn vv_limit(cap: usize) -> usize {
+    cap.max(set_bound() as usize)
+}
+
+/// `ValueVec.ensureCapacity`'s `WrongInvocationException`.
+#[cold]
+pub fn too_many_elements() -> EvalError {
+    let mut e = EvalError::new(format!(
+        "Attempted to construct a set with too many elements (>{}).",
+        set_bound()
+    ));
+    e.java_class = Some(WRONG_INVOCATION);
+    e
+}
+
+/// `StateVec.grow`'s `Assert.fail(EC.TLC_TOO_MNY_POSSIBLE_STATES)`: a
+/// `StateVec` created with length `cap` holds at most [`vv_limit`]`(cap)`
+/// states (it grows like a `ValueVec`).
+#[cold]
+pub fn too_many_states() -> EvalError {
+    EvalError::assert_code(crate::ec::TLC_TOO_MNY_POSSIBLE_STATES, vec![])
+}
+
+/// `StateVec.addElement` on a vector that can hold `lim` states.
+#[inline]
+pub fn sv_check(len: usize, lim: usize) -> VResult<()> {
+    if len >= lim {
+        return Err(too_many_states());
+    }
+    Ok(())
+}
+
+/// `ValueVec.addElement` on a vector that can hold `lim` elements
+/// ([`vv_limit`]).
+#[inline]
+pub fn vv_push(v: &mut Vec<Value>, x: Value, lim: usize) -> VResult<()> {
+    if v.len() >= lim {
+        return Err(too_many_elements());
+    }
+    v.push(x);
+    Ok(())
 }
 
 pub type VResult<T> = Result<T, EvalError>;
@@ -277,6 +350,12 @@ pub trait FcnFn: Send + Sync + std::fmt::Debug {
     /// (Java: `params == null`) prints the explicit function as with expand.
     fn terse_string(&self) -> Option<String> {
         None
+    }
+    /// Does TLC keep this function a `FcnLambdaValue` (a recursive function
+    /// or a domain that is not `Reducible`) rather than convert it to a
+    /// `FcnRcdValue` when it is constructed?
+    fn keeps_lambda(&self) -> bool {
+        false
     }
 }
 
@@ -1493,6 +1572,12 @@ impl Value {
     // --------------------------------------------------------- printing
 
     pub fn write_tlc(&self, out: &mut String) {
+        if TERSE_USED.load(std::sync::atomic::Ordering::Relaxed) && !expand() {
+            if let Some(t) = terse_of(self) {
+                out.push_str(&t);
+                return;
+            }
+        }
         match self {
             Value::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
             Value::Int(i) => {
@@ -1530,12 +1615,16 @@ impl Value {
             Value::Fcn(f) => write_fcn(out, f),
             // FcnLambdaValue.toString: with TLCGlobals.expand = false (-terse)
             // it prints `[x \in S |-> <expression ...>]` (if it has params).
-            Value::FcnLambda(f) if !expand() && f.terse_string().is_some() => {
+            Value::FcnLambda(f) if !expand() && f.keeps_lambda() && f.terse_string().is_some() => {
                 out.push_str(&f.terse_string().unwrap_or_default())
             }
-            Value::FcnLambda(_) => match self.to_explicit_fcn() {
+            // FcnLambdaValue.toString: the symbolic form if toFcnRcd fails.
+            Value::FcnLambda(f) => match self.to_explicit_fcn() {
                 Ok(v) => v.write_tlc(out),
-                Err(_) => out.push_str("<function>"),
+                Err(_) => match f.terse_string() {
+                    Some(t) => out.push_str(&t),
+                    None => out.push_str("<function>"),
+                },
             },
             Value::Lazy(l) => write_lazy(out, l, self),
             Value::Op(o) => out.push_str(&o.name()),
@@ -1669,6 +1758,83 @@ impl ThreadPrinting {
     pub fn install(&self) {
         EXPAND_OVERRIDE.with(|c| c.set(self.expand));
         ENUM_BOUND_OVERRIDE.with(|c| c.set(self.enum_bound));
+    }
+}
+
+/// A stored function that TLC keeps as a `FcnLambdaValue` (its domain is not
+/// `Reducible`, or it is a recursive function) prints as
+/// `[x \in S |-> <expression ...>]` with `-terse`; the port stores the
+/// explicit function and remembers that form here, by allocation.
+enum TerseKey {
+    Tuple(std::sync::Weak<Vec<Value>>),
+    Fcn(std::sync::Weak<Fcn>),
+    Record(std::sync::Weak<Record>),
+}
+
+static TERSE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+type TerseMap = std::collections::HashMap<usize, (TerseKey, String)>;
+static TERSE: std::sync::Mutex<Option<TerseMap>> = std::sync::Mutex::new(None);
+
+fn terse_key(v: &Value) -> Option<(usize, TerseKey)> {
+    Some(match v {
+        Value::Tuple(a) => (Arc::as_ptr(a) as usize, TerseKey::Tuple(Arc::downgrade(a))),
+        Value::Fcn(f) => (Arc::as_ptr(f) as usize, TerseKey::Fcn(Arc::downgrade(f))),
+        Value::Record(r) => (Arc::as_ptr(r) as usize, TerseKey::Record(Arc::downgrade(r))),
+        _ => return None,
+    })
+}
+
+fn terse_alive(k: &TerseKey, ptr: usize) -> bool {
+    match k {
+        TerseKey::Tuple(w) => w.upgrade().is_some_and(|a| Arc::as_ptr(&a) as usize == ptr),
+        TerseKey::Fcn(w) => w.upgrade().is_some_and(|a| Arc::as_ptr(&a) as usize == ptr),
+        TerseKey::Record(w) => w.upgrade().is_some_and(|a| Arc::as_ptr(&a) as usize == ptr),
+    }
+}
+
+/// Remember the `-terse` string of the (explicit) function `v`.
+pub fn register_terse(v: &Value, s: String) {
+    let Some((ptr, key)) = terse_key(v) else {
+        return;
+    };
+    TERSE_USED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut g = TERSE.lock().unwrap();
+    let m = g.get_or_insert_with(Default::default);
+    if m.len() >= 4096 && m.len().is_power_of_two() {
+        m.retain(|p, (k, _)| terse_alive(k, *p));
+    }
+    m.insert(ptr, (key, s));
+}
+
+/// Simulation does not fingerprint the states of a behavior, so a stored
+/// `FcnLambdaValue` is never converted (`toFcnRcd`): an EXCEPT on it is
+/// another `FcnLambdaValue` (whose `-terse` string ignores the EXCEPT).
+static TERSE_EXCEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// See [`TERSE_EXCEPT`] (set by the simulator).
+pub fn set_unfingerprinted_states(b: bool) {
+    TERSE_EXCEPT.store(b, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `[base EXCEPT ...]` evaluated to `res`: see [`TERSE_EXCEPT`].
+#[inline]
+pub fn terse_except(base: &Value, res: &Value) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if TERSE_USED.load(Relaxed) && TERSE_EXCEPT.load(Relaxed) && !expand() {
+        if let Some(t) = terse_of(base) {
+            register_terse(res, t);
+        }
+    }
+}
+
+fn terse_of(v: &Value) -> Option<String> {
+    let (ptr, _) = terse_key(v)?;
+    let g = TERSE.lock().unwrap();
+    let (k, s) = g.as_ref()?.get(&ptr)?;
+    if terse_alive(k, ptr) {
+        Some(s.clone())
+    } else {
+        None
     }
 }
 
@@ -1952,36 +2118,49 @@ impl Value {
     /// printing such a value can itself fail. This returns that failure (if
     /// any) without producing the string.
     pub fn check_to_string(&self) -> VResult<()> {
+        self.check_to_string_impl(false)
+    }
+
+    /// [`Value::check_to_string`] for `toString()` (`swallow = true`): the
+    /// lazy sets whose `toString` catches failures of their enumeration
+    /// (`SetOfFcnsValue`, `SetCupValue`, ...) print symbolically instead.
+    pub fn check_to_string_swallow(&self) -> VResult<()> {
+        self.check_to_string_impl(true)
+    }
+
+    fn check_to_string_impl(&self, swallow: bool) -> VResult<()> {
         match self {
             Value::Set(v) | Value::Tuple(v) => {
                 for x in v.iter() {
-                    x.check_to_string()?;
+                    x.check_to_string_impl(swallow)?;
                 }
                 Ok(())
             }
             Value::Record(r) => {
                 for x in r.values.iter() {
-                    x.check_to_string()?;
+                    x.check_to_string_impl(swallow)?;
                 }
                 Ok(())
             }
             Value::Fcn(f) => {
                 if let FcnDomain::Values(d) = &f.domain {
                     for x in d.iter() {
-                        x.check_to_string()?;
+                        x.check_to_string_impl(swallow)?;
                     }
                 }
                 for x in f.values.iter() {
-                    x.check_to_string()?;
+                    x.check_to_string_impl(swallow)?;
                 }
                 Ok(())
             }
-            Value::FcnLambda(f) if !expand() && f.terse_string().is_some() => Ok(()),
+            // FcnLambdaValue.toString swallows every failure of toFcnRcd
+            // (and of printing it) and then prints symbolically.
+            Value::FcnLambda(f) if f.keeps_lambda() && f.terse_string().is_some() => Ok(()),
             Value::FcnLambda(_) => {
                 if let Some((d, v)) = self.to_fcn_parts()? {
                     let _ = sort_fcn(d.clone(), v.clone())?;
                     for x in d.iter().chain(v.iter()) {
-                        x.check_to_string()?;
+                        x.check_to_string_impl(swallow)?;
                     }
                 }
                 Ok(())
@@ -1993,12 +2172,12 @@ impl Value {
                     | LazySet::Cup(a, b)
                     | LazySet::Cap(a, b)
                     | LazySet::Diff(a, b) => {
-                        a.check_to_string()?;
-                        b.check_to_string()
+                        a.check_to_string_impl(swallow)?;
+                        b.check_to_string_impl(swallow)
                     }
                     LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
                         for x in ss {
-                            x.check_to_string()?;
+                            x.check_to_string_impl(swallow)?;
                         }
                         Ok(())
                     }
@@ -2006,10 +2185,10 @@ impl Value {
                     | LazySet::KSubset(_, s)
                     | LazySet::Union(s)
                     | LazySet::Seq(s)
-                    | LazySet::Pred(s, _) => s.check_to_string(),
+                    | LazySet::Pred(s, _) => s.check_to_string_impl(swallow),
                     LazySet::Unnorm(_) => {
                         for x in self.to_set_vec()?.iter() {
-                            x.check_to_string()?;
+                            x.check_to_string_impl(swallow)?;
                         }
                         Ok(())
                     }
@@ -2027,17 +2206,17 @@ impl Value {
                     | LazySet::Real
                     | LazySet::StringSet
                     | LazySet::Any => return Ok(()),
-                    LazySet::Seq(s) => return s.check_to_string(),
+                    LazySet::Seq(s) => return s.check_to_string_impl(swallow),
                     LazySet::Subset(s) => {
                         // SubsetValue.toString: a failing size() is swallowed
                         // (printed as `SUBSET S`).
                         if !matches!(s.set_size(), Ok(n) if n < 7) {
-                            return s.check_to_string();
+                            return s.check_to_string_impl(swallow);
                         }
                     }
                     LazySet::KSubset(k, s) => {
                         if crate::ksubset::expand(*k, s)?.is_none() {
-                            return s.check_to_string();
+                            return s.check_to_string_impl(swallow);
                         }
                     }
                     LazySet::SetOfFcns(d, r) => {
@@ -2046,8 +2225,8 @@ impl Value {
                             r.set_size()?;
                         }
                         if !expand_lazy(l) {
-                            d.check_to_string()?;
-                            return r.check_to_string();
+                            d.check_to_string_impl(swallow)?;
+                            return r.check_to_string_impl(swallow);
                         }
                     }
                     LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => {
@@ -2058,17 +2237,45 @@ impl Value {
                         }
                         if !expand_lazy(l) {
                             for x in ss {
-                                x.check_to_string()?;
+                                x.check_to_string_impl(swallow)?;
                             }
                             return Ok(());
                         }
                     }
                     _ => {}
                 }
-                for x in self.to_set_vec()?.iter() {
-                    x.check_to_string()?;
+                let enumerated = self.to_set_vec().and_then(|v| {
+                    for x in v.iter() {
+                        x.check_to_string_impl(swallow)?;
+                    }
+                    Ok(())
+                });
+                match (enumerated, &**l) {
+                    (Ok(()), _) => Ok(()),
+                    (Err(e), _) if !swallow => Err(e),
+                    // toString(swallow = true): a failing enumeration (e.g.
+                    // ValueVec's set bound) is swallowed and the set printed
+                    // symbolically (SetCupValue & co. also swallow failures
+                    // of the enumeration's toString).
+                    (Err(_), LazySet::Cup(a, b) | LazySet::Cap(a, b) | LazySet::Diff(a, b)) => {
+                        a.check_to_string_impl(swallow)?;
+                        b.check_to_string_impl(swallow)
+                    }
+                    (Err(_), LazySet::Pred(s, _)) => s.check_to_string_impl(swallow),
+                    (Err(e), LazySet::SetOfFcns(a, b)) if !e.is_stateful() => {
+                        a.check_to_string_impl(swallow)?;
+                        b.check_to_string_impl(swallow)
+                    }
+                    (Err(e), LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss))
+                        if !e.is_stateful() =>
+                    {
+                        for x in ss {
+                            x.check_to_string_impl(swallow)?;
+                        }
+                        Ok(())
+                    }
+                    (Err(e), _) => Err(e),
                 }
-                Ok(())
             }
             _ => Ok(()),
         }
@@ -2144,6 +2351,9 @@ impl FcnFn for ExceptFcn {
     }
     fn terse_string(&self) -> Option<String> {
         self.base.terse_string()
+    }
+    fn keeps_lambda(&self) -> bool {
+        self.base.keeps_lambda()
     }
 }
 
@@ -2542,7 +2752,12 @@ fn user_name(l: &LazySet) -> Option<&'static str> {
 /// Error raised by `a.equals(b)` when `b` has an incompatible kind.
 fn non_eq_err(a: &Value, b: &Value) -> EvalError {
     use Value::*;
-    if let Err(e) = a.check_to_string().and_then(|_| b.check_to_string()) {
+    // `a.equals(b)` converts (enumerates) a lazy `a` first; `b` is only
+    // printed (toString(), which swallows failed enumerations).
+    if let Err(e) = a
+        .check_to_string()
+        .and_then(|_| b.check_to_string_swallow())
+    {
         return e;
     }
     let msg = match a {
@@ -2591,7 +2806,12 @@ fn non_eq_err(a: &Value, b: &Value) -> EvalError {
 /// Error raised by `a.compareTo(b)` when `b` has an incompatible kind.
 fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
     use Value::*;
-    if let Err(e) = a.check_to_string().and_then(|_| b.check_to_string()) {
+    // `a.equals(b)` converts (enumerates) a lazy `a` first; `b` is only
+    // printed (toString(), which swallows failed enumerations).
+    if let Err(e) = a
+        .check_to_string()
+        .and_then(|_| b.check_to_string_swallow())
+    {
         return e;
     }
     let msg = match a {
@@ -3299,21 +3519,46 @@ fn enumerate_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
         // SubsetValue#toSetEnum: KElementEnumerator yields normalized order.
         return crate::ksubset::to_set_enum(*k, s);
     }
-    let mut v = elements_lazy(l, whole)?;
+    // toSetEnum collects elements() into a `new ValueVec()`; an unnormalized
+    // SetEnumValue is its own enumeration.
+    let lim = match l {
+        LazySet::Unnorm(_) => usize::MAX,
+        _ => vv_limit(VV_DEFAULT),
+    };
+    let mut v = elements_lazy_lim(l, whole, lim)?;
     normalize(&mut v)?;
     Ok(v)
 }
 
+/// [`Value::elements`] that fails with [`too_many_elements`] once more than
+/// `lim` elements of a lazy set would be collected.
+fn elements_lim(v: &Value, lim: usize) -> VResult<Vec<Value>> {
+    match v {
+        Value::Lazy(l) if lim != usize::MAX => match lazy_cache_get(l, true) {
+            Some(c) => Ok((*c).clone()),
+            None => elements_lazy_lim(l, v, lim),
+        },
+        _ => v.elements(),
+    }
+}
+
 /// Odometer over `sets` (last component varies fastest), as the enumerators of
 /// SetOfFcnsValue, SetOfRcdsValue and SetOfTuplesValue.
-fn odometer(ss: &[Vec<Value>], mut mk: impl FnMut(Vec<Value>) -> Value) -> Vec<Value> {
+fn odometer(
+    ss: &[Vec<Value>],
+    lim: usize,
+    mut mk: impl FnMut(Vec<Value>) -> Value,
+) -> VResult<Vec<Value>> {
     let mut out = Vec::new();
     if ss.iter().any(|s| s.is_empty()) {
-        return out;
+        return Ok(out);
     }
     let n = ss.len();
     let mut idx = vec![0usize; n];
     loop {
+        if out.len() >= lim {
+            return Err(too_many_elements());
+        }
         out.push(mk(idx
             .iter()
             .enumerate()
@@ -3322,7 +3567,7 @@ fn odometer(ss: &[Vec<Value>], mut mk: impl FnMut(Vec<Value>) -> Value) -> Vec<V
         let mut k = n;
         loop {
             if k == 0 {
-                return out;
+                return Ok(out);
             }
             k -= 1;
             idx[k] += 1;
@@ -3336,6 +3581,13 @@ fn odometer(ss: &[Vec<Value>], mut mk: impl FnMut(Vec<Value>) -> Value) -> Vec<V
 
 /// Java `Enumerable#elements()` order of a lazy set.
 fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
+    elements_lazy_lim(l, whole, usize::MAX)
+}
+
+/// [`elements_lazy`] collected into a Java `ValueVec` that can hold `lim`
+/// elements (`toSetEnum`): fails with [`too_many_elements`] at element
+/// `lim + 1`, which also stops the enumeration there like Java's.
+fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Value>> {
     match l {
         LazySet::Unnorm(v) => {
             let mut w = v.clone();
@@ -3370,9 +3622,7 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             }
             let rng = r.elements()?;
             let ss: Vec<Vec<Value>> = vec![rng; dom.len()];
-            Ok(odometer(&ss, |vals| {
-                make_fcn_sorted_domain(dom.clone(), vals)
-            }))
+            odometer(&ss, lim, |vals| make_fcn_sorted_domain(dom.clone(), vals))
         }
         LazySet::SetOfRcds(names, sets) => {
             if whole.is_empty_set()? {
@@ -3393,9 +3643,9 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
                 ss.push(s.elements()?);
             }
             let ns: Vec<IStr> = pairs.iter().map(|p| p.0).collect();
-            Ok(odometer(&ss, |values| {
+            odometer(&ss, lim, |values| {
                 Value::Record(Arc::new(Record::new(ns.clone(), values)))
-            }))
+            })
         }
         LazySet::SetOfTuples(sets) => {
             if whole.is_empty_set()? {
@@ -3412,7 +3662,7 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
                 }
                 ss.push(s.elements()?);
             }
-            Ok(odometer(&ss, |t| Value::Tuple(Arc::new(t))))
+            odometer(&ss, lim, |t| Value::Tuple(Arc::new(t)))
         }
         LazySet::KSubset(k, s) => crate::ksubset::elements(*k, s),
         LazySet::Subset(s) => {
@@ -3481,7 +3731,11 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
                         ppr(whole)
                     )));
                 }
-                out.extend(x.elements()?);
+                let rest = lim.saturating_sub(out.len());
+                out.extend(elements_lim(&x, rest)?);
+                if out.len() > lim {
+                    return Err(too_many_elements());
+                }
             }
             Ok(out)
         }
@@ -3493,8 +3747,14 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
                     ppr(b)
                 )));
             }
-            let mut out = a.elements()?;
-            out.extend(b.elements()?);
+            let mut out = elements_lim(a, lim)?;
+            if out.len() > lim {
+                return Err(too_many_elements());
+            }
+            out.extend(elements_lim(b, lim - out.len())?);
+            if out.len() > lim {
+                return Err(too_many_elements());
+            }
             Ok(out)
         }
         LazySet::Cap(a, b) => {
@@ -3512,7 +3772,7 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             let mut out = Vec::new();
             for x in e.elements()? {
                 if other.member(&x)? {
-                    out.push(x);
+                    vv_push(&mut out, x, lim)?;
                 }
             }
             Ok(out)
@@ -3527,7 +3787,7 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             let mut out = Vec::new();
             for x in a.elements()? {
                 if !b.member(&x)? {
-                    out.push(x);
+                    vv_push(&mut out, x, lim)?;
                 }
             }
             Ok(out)
@@ -3542,7 +3802,7 @@ fn elements_lazy(l: &LazySet, whole: &Value) -> VResult<Vec<Value>> {
             let mut out = Vec::new();
             for x in s.elements()? {
                 if p.test(&x)? {
-                    out.push(x);
+                    vv_push(&mut out, x, lim)?;
                 }
             }
             Ok(out)
@@ -3590,7 +3850,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                 if let Value::Model(m) = elem {
                     return model_member(m, whole);
                 }
-                whole.check_to_string()?;
+                whole.check_to_string_swallow()?;
                 return Err(EvalError::new(format!(
                     "Attempted to check if \n{}\nwhich is not a TLC function value, is in the set of functions:\n{}",
                     elem,
@@ -3632,7 +3892,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                 if let Value::Model(m) = elem {
                     return model_member(m, whole);
                 }
-                whole.check_to_string()?;
+                whole.check_to_string_swallow()?;
                 return Err(EvalError::new(format!(
                     "Attempted to check if non-record\n{}\nis in the set of records:\n{}",
                     elem,
@@ -3666,8 +3926,8 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                 Ok(true)
             }
             None => {
-                elem.check_to_string()?;
-                whole.check_to_string()?;
+                elem.check_to_string_swallow()?;
+                whole.check_to_string_swallow()?;
                 let err = || {
                     EvalError::new(format!(
                         "Attempted to check if non-tuple\n{}\nis in the set of tuples:\n{}",
@@ -3706,8 +3966,8 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
         LazySet::KSubset(k, s) => crate::ksubset::member(*k, s, elem),
         LazySet::Subset(s) => {
             if !elem.is_enumerable() {
-                elem.check_to_string()?;
-                whole.check_to_string()?;
+                elem.check_to_string_swallow()?;
+                whole.check_to_string_swallow()?;
                 return Err(EvalError::new(format!(
                     "Attempted to check if the non-enumerable value\n{}\nis element of\n{}",
                     ppr(elem),

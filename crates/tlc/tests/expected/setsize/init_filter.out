@@ -1,0 +1,7 @@
+Computing initial states...
+Error: Attempted to construct a set with too many elements (>20).
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+    The error call stack is empty.
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.

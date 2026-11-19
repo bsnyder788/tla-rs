@@ -1,0 +1,25 @@
+Computing initial states...
+[n \in Nat |-> <expression line 10, col 39 to line 10, col 39 of module R2>]
+[n \in 1..3 |-> <expression line 4, col 18 to line 4, col 48 of module R2>]
+Finished computing initial states: 1 distinct state generated at <TIME>.
+[n \in Nat |-> <expression line 10, col 39 to line 10, col 39 of module R2>]
+[n \in 1..3 |-> <expression line 4, col 18 to line 4, col 48 of module R2>]
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ w = [r |-> [<<p, q>> \in ({1} \X {2}) |-> <expression line 8, col 52 to line 8, col 52 of module R2>], s |-> [k \in SUBSET {1}, j \in 1..2 |-> <expression line 8, col 96 to line 8, col 96 of module R2>]]
+/\ x = [n \in 1..3 |-> <expression line 4, col 18 to line 4, col 48 of module R2>]
+/\ y = [a \in SUBSET {1} |-> <expression line 6, col 41 to line 6, col 48 of module R2>]
+/\ z = 0
+State 2: <Next line 9, col 9 to line 9, col 75 of module R2>
+/\ w = [r |-> [<<p, q>> \in ({1} \X {2}) |-> <expression line 8, col 52 to line 8, col 52 of module R2>], s |-> [k \in SUBSET {1}, j \in 1..2 |-> <expression line 8, col 96 to line 8, col 96 of module R2>]]
+/\ x = <<1, 7, 6>>
+/\ y = [a \in SUBSET {1} |-> <expression line 6, col 41 to line 6, col 48 of module R2>]
+/\ z = 1
+State 3: <Next line 9, col 9 to line 9, col 75 of module R2>
+/\ w = [r |-> [<<p, q>> \in ({1} \X {2}) |-> <expression line 8, col 52 to line 8, col 52 of module R2>], s |-> [k \in SUBSET {1}, j \in 1..2 |-> <expression line 8, col 96 to line 8, col 96 of module R2>]]
+/\ x = <<1, 7, 6>>
+/\ y = [a \in SUBSET {1} |-> <expression line 6, col 41 to line 6, col 48 of module R2>]
+/\ z = 2
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

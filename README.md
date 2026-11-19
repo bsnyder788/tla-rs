@@ -36,7 +36,7 @@ prints the result, or writes it to `Out.tla`. See "Formatter" in
 
 Supported TLC options include `-config`, `-deadlock`, `-workers` (a number or
 `auto`), `-fp`, `-seed`, `-simulate`,
-`-depth`, `-dfid`, `-difftrace`, `-continue`, `-view`, `-terse`, `-checkpoint`,
+`-depth`, `-dfid`, `-difftrace`, `-continue`, `-view`, `-terse`, `-maxSetSize`, `-checkpoint`,
 `-recover`, `-metadir`, `-gzip`,
 `-tool`, `-noTimestamps`, `-nowarning`, `-coverage`, `-lncheck`, `-postCondition`,
 `-dumpTrace` (formats `json`, `tlc`, and with the CommunityModules on `TLA_LIBRARY`

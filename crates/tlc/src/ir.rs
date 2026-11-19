@@ -159,3 +159,30 @@ pub enum IrKind {
     /// Reference to a (possibly recursive) top-level function definition.
     RecFcn(OpId),
 }
+
+/// The bound variable names of a function constructor or function
+/// definition, by its body (`FcnParams.formals`, for `FcnLambdaValue`'s
+/// `-terse` string): per bound, whether it is a tuple pattern and its names.
+/// The flag: a recursive function definition (`OPCODE_rfs`).
+pub type ParamNames = Arc<(Vec<(bool, Vec<String>)>, bool)>;
+
+static PARAM_NAMES: std::sync::Mutex<
+    Option<std::collections::HashMap<usize, (IrRef, ParamNames)>>,
+> = std::sync::Mutex::new(None);
+
+/// Record the parameter names of the function whose body is `body`.
+pub fn set_param_names(body: &IrRef, names: Vec<(bool, Vec<String>)>, recursive: bool) {
+    let mut m = PARAM_NAMES.lock().unwrap();
+    m.get_or_insert_with(Default::default).insert(
+        Arc::as_ptr(body) as usize,
+        (body.clone(), Arc::new((names, recursive))),
+    );
+}
+
+/// The parameter names recorded by [`set_param_names`].
+pub fn param_names(body: &IrRef) -> Option<ParamNames> {
+    let m = PARAM_NAMES.lock().unwrap();
+    m.as_ref()?
+        .get(&(Arc::as_ptr(body) as usize))
+        .map(|(_, n)| n.clone())
+}

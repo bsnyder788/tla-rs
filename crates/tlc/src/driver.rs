@@ -1567,10 +1567,33 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         let Some(body) = op.body.as_ref() else {
             continue;
         };
-        if op.nargs != 0 || !body.uses_state() {
+        if op.nargs != 0 {
             continue;
         }
         let ctx = Ctx::new(&spec, StateView::None, StateView::None);
+        if !body.uses_state() {
+            // evalConstantDefn(D) at startup (memoized like any constant
+            // definition): only TLCRuntimeExceptions and EvalExceptions are
+            // caught (and swallowed for a constant-level D, which is then
+            // evaluated where it is used); any other exception (e.g.
+            // ValueVec's WrongInvocationException) escapes to TLC's
+            // top-level handler.
+            let ir = crate::ir::Ir::new(IrKind::Call(id, vec![]), Default::default(), 0);
+            let r = crate::debug::without(|| crate::eval::eval(&ctx, &ir, &Env::empty()));
+            if let Err(e) = r {
+                if !e.is_stateful() {
+                    return Err((
+                        ec::GENERAL,
+                        vec![mp::ec_general_msg(
+                            "",
+                            e.exception_class(),
+                            Some(&crate::checker::error_text(&e)),
+                        )],
+                    ));
+                }
+            }
+            continue;
+        }
         if let Err(e) = crate::eval::eval(&ctx, body, &Env::empty()) {
             let addendum = if e.eval_exception {
                 String::new()
