@@ -2736,21 +2736,60 @@ impl Value {
         fn all(v: &[Value]) -> VResult<Vec<Value>> {
             v.iter().map(|x| x.deep_normalize()).collect()
         }
+        /// The deep-normalized elements, or `None` if each is the element itself: like Java's
+        /// in-place `deepNormalize`, an already normalized value is kept (the same `Arc`s), so
+        /// constants and the states built from them share their elements (e.g. the process
+        /// ids that `pc[self]` finds by identity, see `find_in_sorted`).
+        fn changed(v: &[Value]) -> VResult<Option<Vec<Value>>> {
+            for (i, x) in v.iter().enumerate() {
+                let n = x.deep_normalize()?;
+                if !same_value(x, &n) {
+                    let mut out = Vec::with_capacity(v.len());
+                    out.extend(v[..i].iter().cloned());
+                    out.push(n);
+                    for y in &v[i + 1..] {
+                        out.push(y.deep_normalize()?);
+                    }
+                    return Ok(Some(out));
+                }
+            }
+            Ok(None)
+        }
         Ok(match self {
-            Value::Set(v) => Value::Set(Arc::new(all(v)?)),
-            Value::Tuple(v) => Value::Tuple(Arc::new(all(v)?)),
+            Value::Set(v) => match changed(v)? {
+                Some(w) => Value::Set(Arc::new(w)),
+                None => self.clone(),
+            },
+            Value::Tuple(v) => match changed(v)? {
+                Some(w) => Value::Tuple(Arc::new(w)),
+                None => self.clone(),
+            },
             Value::Record(r) => {
-                let values = all(&r.values)?;
+                let values = changed(&r.values)?;
+                if values.is_none() && matches!(r.sorted(), std::borrow::Cow::Borrowed(_)) {
+                    return Ok(self.clone());
+                }
+                let values = values.unwrap_or_else(|| r.values.clone());
                 let rec = Record::new(r.names.clone(), values);
                 Value::Record(Arc::new(rec.sorted().into_owned()))
             }
-            Value::Fcn(f) => Value::Fcn(Arc::new(Fcn {
-                domain: match &f.domain {
-                    FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
-                    FcnDomain::Values(d) => FcnDomain::Values(Arc::new(all(&**d)?)),
-                },
-                values: all(&f.values)?,
-            })),
+            Value::Fcn(f) => {
+                let domain = match &f.domain {
+                    FcnDomain::Values(d) => changed(d)?.map(|w| FcnDomain::Values(Arc::new(w))),
+                    FcnDomain::Interval(..) => None,
+                };
+                let values = changed(&f.values)?;
+                if domain.is_none() && values.is_none() {
+                    return Ok(self.clone());
+                }
+                Value::Fcn(Arc::new(Fcn {
+                    domain: domain.unwrap_or_else(|| match &f.domain {
+                        FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
+                        FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
+                    }),
+                    values: values.unwrap_or_else(|| f.values.clone()),
+                }))
+            }
             Value::FcnLambda(f) => match f.as_any().downcast_ref::<UnnormFcn>() {
                 Some(u) => {
                     let (d, v) = sort_fcn(all(&u.keys)?, all(&u.values)?)?;
@@ -3403,6 +3442,21 @@ fn simple_eq(a: &Value, b: &Value) -> Option<bool> {
             Some(eq)
         }
         _ => None,
+    }
+}
+
+/// Whether `b` is `a` itself: the same composite (one `Arc`) or the same scalar.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Model(x), Value::Model(y)) => std::ptr::eq(x.0, y.0),
+        (Value::Interval(a, b), Value::Interval(c, d)) => a == c && b == d,
+        (Value::Lazy(x), Value::Lazy(y)) => Arc::ptr_eq(x, y),
+        (Value::FcnLambda(x), Value::FcnLambda(y)) => Arc::ptr_eq(x, y),
+        (Value::Op(x), Value::Op(y)) => Arc::ptr_eq(x, y),
+        _ => same_composite(a, b),
     }
 }
 
