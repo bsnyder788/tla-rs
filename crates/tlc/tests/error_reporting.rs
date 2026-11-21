@@ -249,6 +249,13 @@ fn if_non_boolean() {
     check("if_non_boolean", "IfNonBool", "IfNonBool", &[]);
 }
 
+/// A failed Assert prints its message like `Values.ppr(v.toString())`: a string as a literal,
+/// with `"` and `\` escaped, and never broken over lines however long.
+#[test]
+fn assert_string_message() {
+    check("assert_string", "AssertString", "AssertString", &[]);
+}
+
 /// A non-boolean CASE guard (Tool OPCODE_case; a NumeralNode prints its image).
 #[test]
 fn case_guard_non_boolean() {

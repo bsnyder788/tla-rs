@@ -4052,12 +4052,10 @@ fn eval_lazy_builtin(ctx: &Ctx, b: Bi, args: &[IrRef], env: &Env) -> Option<VRes
             match c {
                 Value::Bool(true) => Ok(TRUE),
                 Value::Bool(false) => {
+                    // `TLC.Assert`: `Values.ppr(v2.toString())` for every value, so a string
+                    // prints as a literal, with `"` and `\` escaped.
                     let out = eval(ctx, &args[1], env)?;
-                    let s = match &out {
-                        Value::Str(s) => format!("\"{}\"", s),
-                        v => ppr(v),
-                    };
-                    Err(EvalError::code(ec::TLC_VALUE_ASSERT_FAILED, vec![s]))
+                    Err(EvalError::code(ec::TLC_VALUE_ASSERT_FAILED, vec![ppr(&out)]))
                 }
                 v => Err(crate::modules::arg_err("first", "Assert", "boolean", &v)),
             }
