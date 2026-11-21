@@ -482,7 +482,7 @@ mod fcn_rcd_value_test {
     }
 
     fn empty_fcn() -> Value {
-        fcn(FcnDomain::Values(vec![]), vec![])
+        fcn(FcnDomain::Values(std::sync::Arc::new(vec![])), vec![])
     }
 
     /// Java: tlc2.value.impl.FcnRcdValueTest#testSelecEmpty
@@ -526,7 +526,7 @@ mod fcn_rcd_value_test {
                 let rcd = if normalize {
                     make_fcn(dom.clone(), rng).unwrap()
                 } else {
-                    fcn(FcnDomain::Values(dom.clone()), rng)
+                    fcn(FcnDomain::Values(std::sync::Arc::new(dom.clone())), rng)
                 };
                 let lo = dom[0].as_int().unwrap();
                 let hi = dom[dom.len() - 1].as_int().unwrap();
@@ -627,7 +627,7 @@ mod fcn_rcd_value_test {
             vec![zero.clone(), zero.clone()],
         );
         let explicit_fcn = fcn(
-            FcnDomain::Values(vec![int(i32::MAX), int(i32::MIN)]),
+            FcnDomain::Values(std::sync::Arc::new(vec![int(i32::MAX), int(i32::MIN)])),
             vec![zero.clone(), zero],
         );
         assert!(!explicit_fcn.equals(&interval_fcn).unwrap());

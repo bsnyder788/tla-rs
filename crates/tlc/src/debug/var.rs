@@ -213,7 +213,7 @@ impl DebugVar {
             Value::Fcn(f) => {
                 let doms: Vec<Value> = match &f.domain {
                     FcnDomain::Interval(lo, hi) => (*lo..=*hi).map(Value::Int).collect(),
-                    FcnDomain::Values(vs) => vs.clone(),
+                    FcnDomain::Values(vs) => (**vs).clone(),
                 };
                 doms.iter()
                     .zip(f.values.iter())

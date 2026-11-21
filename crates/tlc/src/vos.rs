@@ -836,7 +836,7 @@ impl ValueInputStream {
                     }
                     if info == 1 {
                         Value::Fcn(Arc::new(Fcn {
-                            domain: FcnDomain::Values(dom),
+                            domain: FcnDomain::Values(Arc::new(dom)),
                             values: vals,
                         }))
                     } else {

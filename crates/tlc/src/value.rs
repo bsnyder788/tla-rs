@@ -284,8 +284,10 @@ impl Clone for Record {
 pub enum FcnDomain {
     /// Integer interval lo..hi (non-empty).
     Interval(i32, i32),
-    /// Normalized (sorted, unique) domain elements.
-    Values(Vec<Value>),
+    /// Normalized (sorted, unique) domain elements. Shared: `[f EXCEPT ...]` and the states
+    /// derived from a function keep its domain (as a set's elements are shared), so copying a
+    /// function never touches the elements' reference counts.
+    Values(Arc<Vec<Value>>),
 }
 
 #[derive(Debug)]
@@ -1013,7 +1015,8 @@ impl Value {
             }
             Value::Fcn(f) => Ok(match &f.domain {
                 FcnDomain::Interval(lo, hi) => Value::Interval(*lo, *hi),
-                FcnDomain::Values(v) => Value::Set(Arc::new(v.clone())),
+                // The domain is stored normalized, as a set's elements: share them.
+                FcnDomain::Values(v) => Value::Set(v.clone()),
             }),
             // DOMAIN normalizes a lazy function with a finite domain (toFcnRcd).
             // DOMAIN of a lazy function normalizes its domain set (which errors
@@ -1122,7 +1125,7 @@ impl Value {
                         .collect(),
                     f.values.clone(),
                 ),
-                FcnDomain::Values(d) => (d.clone(), f.values.clone()),
+                FcnDomain::Values(d) => ((**d).clone(), f.values.clone()),
             }),
             Value::FcnLambda(f) => {
                 // FcnLambdaValue.toFcnRcd sizes the domain first.
@@ -1721,7 +1724,7 @@ fn write_fcn(out: &mut String, f: &Fcn) {
                 FcnDomain::Interval(lo, _) => (0..f.values.len() as i64)
                     .map(|i| Value::Int((*lo as i64 + i) as i32))
                     .collect(),
-                FcnDomain::Values(d) => d.clone(),
+                FcnDomain::Values(d) => (**d).clone(),
             };
             for (i, (k, v)) in keys.iter().zip(f.values.iter()).enumerate() {
                 if i > 0 {
@@ -2567,7 +2570,7 @@ impl Value {
                     FcnDomain::Interval(..) => Ok(None),
                     FcnDomain::Values(d) => {
                         let mut names = Vec::with_capacity(d.len());
-                        for x in d {
+                        for x in d.iter() {
                             match x {
                                 Value::Str(s) => names.push(*s),
                                 _ => return Ok(None),
@@ -2741,7 +2744,7 @@ impl Value {
             Value::Fcn(f) => Value::Fcn(Arc::new(Fcn {
                 domain: match &f.domain {
                     FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
-                    FcnDomain::Values(d) => FcnDomain::Values(all(d)?),
+                    FcnDomain::Values(d) => FcnDomain::Values(Arc::new(all(&**d)?)),
                 },
                 values: all(&f.values)?,
             })),
@@ -3481,7 +3484,7 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
         return Ok(empty_fcn());
     }
     Ok(Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values(d),
+        domain: FcnDomain::Values(Arc::new(d)),
         values: v,
     })))
 }
@@ -3552,7 +3555,7 @@ pub fn unnormalized_fcn_parts(v: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
 /// The empty function (a FcnRcdValue with an empty domain; prints as `<<>>`).
 pub fn empty_fcn() -> Value {
     Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values(vec![]),
+        domain: FcnDomain::Values(Arc::new(vec![])),
         values: vec![],
     }))
 }
@@ -3586,7 +3589,8 @@ pub fn make_fcn_sorted_domain(domain: Arc<Vec<Value>>, values: Vec<Value>) -> Va
         return empty_fcn();
     }
     Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values((*domain).clone()),
+        // Shares the set's (normalized) elements: `[p \in Procs |-> ...]` keeps Procs.
+        domain: FcnDomain::Values(domain),
         values,
     }))
 }
@@ -3965,6 +3969,21 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                     ppr(whole)
                 )));
             }
+            // An explicit function whose domain is this very set (`[p \in S |-> ...]` keeps
+            // S's elements; so do EXCEPT and the states derived from it): the domains are
+            // equal. Its values are read in place.
+            if let (Value::Fcn(f), Value::Set(ds)) = (elem, d) {
+                if let FcnDomain::Values(dv) = &f.domain {
+                    if Arc::ptr_eq(ds, dv) {
+                        for v in f.values.iter() {
+                            if !r.member(v)? {
+                                return Ok(false);
+                            }
+                        }
+                        return Ok(true);
+                    }
+                }
+            }
             // FcnRcdValue with an interval domain: intv.equals(domain);
             // otherwise domain.equals(DOMAIN fcn).
             let fd = elem.domain()?;
@@ -3976,7 +3995,15 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
             if !same {
                 return Ok(false);
             }
-            let (_, vals) = elem.to_fcn_parts()?.unwrap();
+            // An explicit function's values in place; other function-like values converted.
+            let converted;
+            let vals: &[Value] = match elem {
+                Value::Fcn(f) => &f.values,
+                _ => {
+                    converted = elem.to_fcn_parts()?.unwrap().1;
+                    &converted
+                }
+            };
             for v in vals.iter() {
                 if !r.member(v)? {
                     return Ok(false);

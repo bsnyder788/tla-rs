@@ -460,7 +460,7 @@ mod tlc_test {
     /// `new FcnRcdValue(domain, values, true)` (a normalized domain).
     fn fcn_rcd(domain: Vec<Value>, values: Vec<Value>) -> Value {
         Value::Fcn(Arc::new(Fcn {
-            domain: FcnDomain::Values(domain),
+            domain: FcnDomain::Values(std::sync::Arc::new(domain)),
             values,
         }))
     }
@@ -482,7 +482,7 @@ mod tlc_test {
             Value::Fcn(fcn) => {
                 let domain = match &fcn.domain {
                     FcnDomain::Interval(lo, hi) => (*lo..=*hi).map(Value::Int).collect(),
-                    FcnDomain::Values(d) => d.clone(),
+                    FcnDomain::Values(d) => (**d).clone(),
                 };
                 (domain, fcn.values.clone())
             }
