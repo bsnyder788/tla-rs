@@ -513,7 +513,7 @@ const MAX_ARRAY_SIZE: usize = 0;
 fn smart_proxy_overhead(duration: i64, states: usize) -> f64 {
     let mut proxy = SmartProxy::new(Box::new(DummyTLCWorker { duration }));
     let dummy = TLCState {
-        vals: Arc::new(vec![]),
+        vals: tlc::varc::VArc::new(vec![]),
         level: 1,
         uid: 0,
     };

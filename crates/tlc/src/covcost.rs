@@ -14,6 +14,7 @@
 //!
 //! Everything here is only reached with coverage enabled.
 
+use crate::varc::VArc;
 use crate::coverage::{self as cov, NONE};
 use crate::value::{LazySet, VResult, Value};
 use std::cell::RefCell;
@@ -52,10 +53,10 @@ thread_local! {
 
 fn key(v: &Value) -> Option<usize> {
     Some(match v {
-        Value::Set(a) | Value::Tuple(a) => Arc::as_ptr(a) as *const u8 as usize,
+        Value::Set(a) | Value::Tuple(a) => VArc::as_ptr(a) as *const u8 as usize,
         Value::Lazy(l) => Arc::as_ptr(l) as *const u8 as usize,
-        Value::Record(r) => Arc::as_ptr(r) as *const u8 as usize,
-        Value::Fcn(f) => Arc::as_ptr(f) as *const u8 as usize,
+        Value::Record(r) => VArc::as_ptr(r) as *const u8 as usize,
+        Value::Fcn(f) => VArc::as_ptr(f) as *const u8 as usize,
         Value::FcnLambda(f) => Arc::as_ptr(f) as *const u8 as usize,
         _ => return None,
     })
@@ -63,10 +64,10 @@ fn key(v: &Value) -> Option<usize> {
 
 fn strong(v: &Value) -> usize {
     match v {
-        Value::Set(a) | Value::Tuple(a) => Arc::strong_count(a),
+        Value::Set(a) | Value::Tuple(a) => VArc::strong_count(a),
         Value::Lazy(l) => Arc::strong_count(l),
-        Value::Record(r) => Arc::strong_count(r),
-        Value::Fcn(f) => Arc::strong_count(f),
+        Value::Record(r) => VArc::strong_count(r),
+        Value::Fcn(f) => VArc::strong_count(f),
         Value::FcnLambda(f) => Arc::strong_count(f),
         _ => 0,
     }
@@ -182,7 +183,7 @@ enum JK {
     /// `SetEnumValue.Enumerator` (and `IntervalValue.Enumerator`): one count
     /// per `nextElement`.
     Elems {
-        vals: Arc<Vec<Value>>,
+        vals: VArc<Vec<Value>>,
         idx: usize,
         cm: u32,
     },

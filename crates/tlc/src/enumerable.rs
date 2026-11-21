@@ -10,11 +10,11 @@
 //! All randomness comes from `RandomEnumerableValues.get()` (the generator in
 //! `modules.rs`, seeded with TLC's `-seed`), so the sequences are Java's.
 
+use crate::varc::VArc;
 use crate::ksubset::{big_choose, BigNat};
 use crate::modules::{next_prime, optimal_m_and_a, with_rng};
 use crate::value::*;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 /// `RandomEnumerableValues.setSeed(seed)`.
 pub fn set_seed(seed: i64) {
@@ -117,7 +117,7 @@ impl SubsetEnumerator {
 #[derive(Clone, Debug)]
 enum ProductKind {
     /// `[S -> T]`: `new FcnRcdValue(domSet.elems, values, true)`.
-    Fcn(Arc<Vec<Value>>),
+    Fcn(VArc<Vec<Value>>),
     /// `[h_1: S_1, ...]`: `new RecordValue(names, fields, false)`.
     Rcd(Vec<IStr>),
     /// `S_1 \X ...`: `new TupleValue(components)`.
@@ -129,7 +129,7 @@ enum ProductKind {
 /// element.
 #[derive(Clone, Debug)]
 struct Product {
-    constituents: Vec<Arc<Vec<Value>>>,
+    constituents: Vec<VArc<Vec<Value>>>,
     kind: ProductKind,
 }
 
@@ -166,7 +166,7 @@ impl Product {
     fn element_of(&self, values: Vec<Value>) -> Value {
         match &self.kind {
             ProductKind::Fcn(dom) => make_fcn_sorted_domain(dom.clone(), values),
-            ProductKind::Rcd(names) => Value::Record(Arc::new(Record::new(names.clone(), values))),
+            ProductKind::Rcd(names) => Value::Record(VArc::new(Record::new(names.clone(), values))),
             ProductKind::Tuple => Value::tuple(values),
         }
     }
@@ -227,12 +227,12 @@ pub fn need_big_integer(v: &Value) -> VResult<bool> {
 enum Source {
     /// The elements are indexed directly (generic EnumerableValue,
     /// SetEnumValue).
-    Values(Arc<Vec<Value>>),
+    Values(VArc<Vec<Value>>),
     /// `IntervalValue`: `low + index`.
     Interval(i32),
     /// `SubsetValue.SubsetEnumerator`: the bits of the index select elements
     /// of the (normalized) base set.
-    PowerSet(Arc<Vec<Value>>),
+    PowerSet(VArc<Vec<Value>>),
     /// `SetOfFcnsOrRcdsValue.SubsetEnumerator`: the index read in the mixed
     /// radix of the constituents' cardinalities.
     Product(Product, Vec<i64>),
@@ -254,7 +254,7 @@ enum Inner {
     BigInteger(BigIntegerEnum),
     CoinTossing(CoinTossing),
     KElement(KElement),
-    RandomSubsetGenerator(Arc<Vec<Value>>, usize),
+    RandomSubsetGenerator(VArc<Vec<Value>>, usize),
     Normalized(Normalized),
 }
 
@@ -418,7 +418,7 @@ impl ValueEnumeration {
         if let Inner::KElement(k) = &mut self.inner {
             let mut v = (*k.elems).clone();
             let _ = normalize(&mut v);
-            k.elems = Arc::new(v);
+            k.elems = VArc::new(v);
         }
         self
     }
@@ -525,7 +525,7 @@ impl BigIntegerEnum {
 /// element of the base set with the given probability.
 #[derive(Clone, Debug)]
 struct CoinTossing {
-    elems: Arc<Vec<Value>>,
+    elems: VArc<Vec<Value>>,
     probability: f64,
     num_of_picks: i32,
     i: i32,
@@ -551,7 +551,7 @@ impl CoinTossing {
 /// their indices into the normalized base set.
 #[derive(Clone, Debug)]
 struct KElement {
-    elems: Arc<Vec<Value>>,
+    elems: VArc<Vec<Value>>,
     num: i64,
     k: usize,
     indices: Vec<usize>,
@@ -600,7 +600,7 @@ impl KElement {
 
 /// `SubsetValue.RandomSubsetGenerator.nextElement()`: selection sampling of k
 /// out of n elements.
-fn random_subset_generator_next(s: &Arc<Vec<Value>>, k: usize) -> Value {
+fn random_subset_generator_next(s: &VArc<Vec<Value>>, k: usize) -> Value {
     let n = s.len();
     let mut vec = Vec::with_capacity(k);
     for t in 0..n {
@@ -619,7 +619,7 @@ fn random_subset_generator_next(s: &Arc<Vec<Value>>, k: usize) -> Value {
 /// then lexicographically.
 #[derive(Clone, Debug)]
 struct Normalized {
-    elems: Arc<Vec<Value>>,
+    elems: VArc<Vec<Value>>,
     k: usize,
     indices: Vec<usize>,
 }
@@ -690,7 +690,7 @@ fn subset_base(v: &Value) -> VResult<&Value> {
 }
 
 /// `SetEnumValue.elements(k)` of the normalized elements.
-fn set_enum_elements_k(elems: Arc<Vec<Value>>, k: i32) -> ValueEnumeration {
+fn set_enum_elements_k(elems: VArc<Vec<Value>>, k: i32) -> ValueEnumeration {
     let e = SubsetEnumerator::new(k, elems.len() as i32);
     ValueEnumeration::new(Inner::Subset(e, Source::Values(elems)))
 }
@@ -798,7 +798,7 @@ pub fn elements_randomized(v: &Value) -> VResult<ValueEnumeration> {
                 // KSubsetValue.elements(Ordering)
                 if crate::ksubset::has_no_elements(*k, s)? {
                     // SetEnumValue.EmptySet.elements(RANDOMIZED)
-                    return Ok(set_enum_elements_k(Arc::new(vec![]), 0));
+                    return Ok(set_enum_elements_k(VArc::new(vec![]), 0));
                 }
                 // RandomSubsetGenerator(k)
                 let elems = s.to_set_vec()?;
@@ -931,12 +931,12 @@ fn binomial(n: i64, k: i64) -> i64 {
 #[derive(Clone, Debug)]
 pub struct Unrank {
     sums: BTreeMap<i64, i64>,
-    elems: Arc<Vec<Value>>,
+    elems: VArc<Vec<Value>>,
     k: i64,
 }
 
 impl Unrank {
-    fn new(k: i32, n: i64, elems: Arc<Vec<Value>>) -> Unrank {
+    fn new(k: i32, n: i64, elems: VArc<Vec<Value>>) -> Unrank {
         let k = k as i64;
         let mut sums = BTreeMap::new();
         let mut choice = (k - 1).max(0);

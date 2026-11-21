@@ -459,15 +459,15 @@ mod tlc_test {
 
     /// `new FcnRcdValue(domain, values, true)` (a normalized domain).
     fn fcn_rcd(domain: Vec<Value>, values: Vec<Value>) -> Value {
-        Value::Fcn(Arc::new(Fcn {
-            domain: FcnDomain::Values(std::sync::Arc::new(domain)),
+        Value::Fcn(tlc::varc::VArc::new(Fcn {
+            domain: FcnDomain::Values(tlc::varc::VArc::new(domain)),
             values,
         }))
     }
 
     /// `new FcnRcdValue(new IntervalValue(lo, hi), values)`.
     fn fcn_rcd_interval(lo: i32, hi: i32, values: Vec<Value>) -> Value {
-        Value::Fcn(Arc::new(Fcn {
+        Value::Fcn(tlc::varc::VArc::new(Fcn {
             domain: FcnDomain::Interval(lo, hi),
             values,
         }))

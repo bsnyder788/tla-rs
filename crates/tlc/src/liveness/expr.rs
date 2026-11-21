@@ -2,6 +2,7 @@
 //! subclasses `LNBool`, `LNState{AST,Enabled}`, `LNAction`, `LNNeg`, `LNConj`,
 //! `LNDisj`, `LNAll`, `LNEven`, `LNNext`).
 
+use crate::varc::VArc;
 use crate::compile::Spec;
 use crate::ec;
 use crate::eval::{eval, Ctx, Env, Slot, StateView, Thunk};
@@ -718,7 +719,7 @@ pub fn eval_le(spec: &Arc<Spec>, e: &LE, s1: &[Value], s2: Option<&[Value]>) -> 
 pub fn eval_on_lasso(
     spec: &Arc<Spec>,
     e: &LE,
-    states: &[Arc<Vec<Value>>],
+    states: &[VArc<Vec<Value>>],
     cycle: usize,
     pos: usize,
 ) -> VResult<bool> {

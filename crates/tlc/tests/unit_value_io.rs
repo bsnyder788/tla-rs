@@ -45,7 +45,7 @@ mod unicode_record_value_serialization_test {
     const LATIN1: &str = "caf\u{e9}";
 
     fn record() -> Value {
-        Value::Record(std::sync::Arc::new(Record::new(
+        Value::Record(tlc::varc::VArc::new(Record::new(
             vec![intern("a"), intern(LATIN1)],
             vec![Value::Int(1), Value::Int(2)],
         )))

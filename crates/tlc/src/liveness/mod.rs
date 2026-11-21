@@ -12,6 +12,7 @@ pub mod specproc;
 pub mod tableau;
 mod worker;
 
+use crate::varc::VArc;
 use crate::checker::{error_text, Action};
 use crate::compile::Spec;
 use crate::ec;
@@ -24,7 +25,7 @@ use graph::{BGraph, GNode};
 pub use solution::{OrderOfSolution, TemporalPred};
 use std::sync::Arc;
 
-pub type State = Arc<Vec<Value>>;
+pub type State = VArc<Vec<Value>>;
 
 /// The parts of the model needed to evaluate and regenerate states.
 pub struct LiveTool {
@@ -495,7 +496,7 @@ impl LiveCheck {
             for s1 in self.tool.next_states(a, s)? {
                 if self.tool.in_model(&s1)? && self.tool.in_actions(s, &s1)? {
                     let fp1 = self.tool.fingerprint(&s1)?;
-                    let s1 = Arc::new(s1);
+                    let s1 = VArc::new(s1);
                     let acts = self.oss[i].check_action(&spec, s, &s1)?;
                     let is_done = self.graphs[i].is_done(fp1);
                     for &t1 in &tnexts {
@@ -683,14 +684,14 @@ impl LiveCheck {
             .tool
             .get_init_state(fps[0])?
             .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_INIT, vec![]))?;
-        out.push((Arc::new(first), crate::checker::init_label()));
+        out.push((VArc::new(first), crate::checker::init_label()));
         for &fp in &fps[1..] {
             let prev = out.last().unwrap().0.clone();
             let (s, info) = self
                 .tool
                 .get_succ_state(fp, &prev, out.len())?
                 .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
-            out.push((Arc::new(s), info));
+            out.push((VArc::new(s), info));
         }
         Ok(out)
     }
@@ -796,7 +797,7 @@ impl LiveCheck {
                     .tool
                     .get_succ_state(postfix[i], &prev, states.len())?
                     .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
-                states.push((Arc::new(s), info));
+                states.push((VArc::new(s), info));
             }
         }
         let ss: Vec<State> = states.iter().map(|x| x.0.clone()).collect();
