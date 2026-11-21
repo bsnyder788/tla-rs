@@ -1416,17 +1416,23 @@ impl Value {
     fn fp_acc(&self, fp64: &Fp64, fp: u64, n: &mut u64) -> VResult<u64> {
         let key = match self {
             // Low bits tag the kind: a Set and a Tuple may share one Arc<Vec>.
-            Value::Set(a) if a.len() >= FP_CACHE_MIN => {
+            // Immortal values (constants, initial-state values, e.g. the process ids that key
+            // `pc`) never change: cached whatever their size.
+            Value::Set(a) if a.len() >= FP_CACHE_MIN || VArc::is_immortal_value(a) => {
                 Some(VArc::as_ptr(a) as *const u8 as usize | 1)
             }
-            Value::Tuple(a) if a.len() >= FP_CACHE_MIN => {
+            Value::Tuple(a) if a.len() >= FP_CACHE_MIN || VArc::is_immortal_value(a) => {
                 Some(VArc::as_ptr(a) as *const u8 as usize | 2)
             }
-            Value::Record(r) if r.values.len() >= FP_CACHE_MIN => {
+            Value::Record(r) if r.values.len() >= FP_CACHE_MIN || VArc::is_immortal_value(r) => {
                 Some(VArc::as_ptr(r) as *const u8 as usize | 3)
             }
-            Value::Fcn(f) if f.values.len() >= FP_CACHE_MIN => {
+            Value::Fcn(f) if f.values.len() >= FP_CACHE_MIN || VArc::is_immortal_value(f) => {
                 Some(VArc::as_ptr(f) as *const u8 as usize | 4)
+            }
+            // Interned strings are static: a long one (a label) is shifted in, not rehashed.
+            Value::Str(st) if st.as_str().len() >= FP_CACHE_MIN_STR => {
+                Some(st.0 as *const _ as *const u8 as usize | 6)
             }
             // A lazy set kept in a state (e.g. an UNCHANGED `SUBSET S`) is
             // fingerprinted through its enumeration (`convertAndCache`).
@@ -4533,6 +4539,9 @@ fn lazy_cache_put(l: &Arc<LazySet>, v: &VArc<Vec<Value>>, java: bool) {
 
 /// Composites with at least this many elements use the fingerprint cache.
 const FP_CACHE_MIN: usize = 4;
+/// Strings at least this long are served from the fingerprint cache (shorter ones are
+/// cheaper to hash than to look up and shift in).
+const FP_CACHE_MIN_STR: usize = 24;
 const FP_CACHE_SIZE: usize = 4096;
 
 #[allow(dead_code)]
