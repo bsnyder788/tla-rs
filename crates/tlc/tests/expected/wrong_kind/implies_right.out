@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 17 of module implies_right failed.
+Attempted to evaluate an expression of form P => Q when Q was
+an integer.
+line 4, col 9 to line 4, col 17 of module implies_right

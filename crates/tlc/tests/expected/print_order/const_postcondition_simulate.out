@@ -1,0 +1,4 @@
+"post"
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: The post condition Post cannot be a constant.

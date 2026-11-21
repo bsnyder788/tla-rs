@@ -89,6 +89,22 @@ pub struct Gen<'a, 's> {
     cs_top: *const Ir,
 }
 
+/// `x \in S` in Init/Next with `S` not enumerable (kept out of line so
+/// that the generator's hot code stays small enough to inline its helpers).
+#[cold]
+#[inline(never)]
+fn in_not_enumerable_err(spec: &Spec, mode: Mode, ir: &IrRef) -> EvalError {
+    EvalError::new(format!(
+        "In computing {} states, the right side of \\IN is not enumerable.\n{}",
+        if mode == Mode::Init {
+            "initial"
+        } else {
+            "next"
+        },
+        crate::checker::location(spec, ir)
+    ))
+}
+
 impl<'a, 's> Gen<'a, 's> {
     pub fn new(spec: &'a Arc<Spec>, mode: Mode, s0: &'a [Value], sink: &'a mut Sink<'s>) -> Self {
         let n = spec.vars.len();
@@ -797,16 +813,9 @@ impl<'a, 's> Gen<'a, 's> {
                 if let Some(i) = self.target(lhs, env) {
                     if self.st[i].is_none() {
                         let s = self.eval_v(rhs, env)?;
-                        if !s.is_set() {
-                            return Err(EvalError::new(format!(
-                                "In computing {} states, the right side of \\IN is not a set:\n{}",
-                                if self.mode == Mode::Init {
-                                    "initial"
-                                } else {
-                                    "next"
-                                },
-                                ppr(&s)
-                            )));
+                        if !s.is_set() || !s.is_enumerable() {
+                            // Tool.getInitStates / getNextStates OPCODE_in.
+                            return Err(in_not_enumerable_err(self.spec, self.mode, ir));
                         }
                         // TLC iterates the set in its enumeration order (Value.elements()).
                         let elems = s.elements()?;

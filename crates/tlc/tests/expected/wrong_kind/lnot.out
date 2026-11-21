@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 11 of module lnot failed.
+Attempted to apply the operator ~ to a non-boolean
+(an integer)
+line 4, col 9 to line 4, col 11 of module lnot

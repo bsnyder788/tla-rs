@@ -3241,6 +3241,8 @@ pub struct SanyReport {
     pub lint_modules: Vec<String>,
     /// The linter's warnings as logged after the "Linting of module" lines.
     pub lint_output: Vec<Logged>,
+    /// What TLC's `SpecProcessor.processConstantDefns` evaluates, in order.
+    pub const_plan: Vec<crate::generator::ConstPlanEntry>,
 }
 
 /// The phases of `SanySettings` that affect the semantic report.
@@ -3498,7 +3500,15 @@ pub fn sany_report_opts(ms: &ModuleSet, ctl: &MessageControls, opts: ReportOptio
         linted,
         lint_modules,
         lint_output,
+        const_plan: gen.map(|g| g.const_plan).unwrap_or_default(),
     }
+}
+
+/// [`SanyReport::const_plan`] alone (runs SANY's generator).
+pub fn const_defn_plan(ms: &ModuleSet) -> Vec<crate::generator::ConstPlanEntry> {
+    crate::generator::run_isolated(ms)
+        .map(|g| g.const_plan)
+        .unwrap_or_default()
 }
 
 // ------------------------------------------------------ built-in context

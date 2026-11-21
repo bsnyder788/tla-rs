@@ -1,0 +1,5 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 47 of module filter_lazy_pred failed.
+Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),
+but it produced the following error:
+Evaluating predicate 1 yielded non-Boolean value.

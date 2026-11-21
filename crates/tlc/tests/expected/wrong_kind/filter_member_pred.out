@@ -1,0 +1,2 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 29 of module filter_member_pred failed.
+The evaluation of predicate line 4, col 28 to line 4, col 28 of module filter_member_pred yielded non-Boolean value.

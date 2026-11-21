@@ -1,0 +1,25 @@
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+<<"init", 731>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"next", 0, 268>>
+<<"next", 1, 570>>
+<<"next", 2, 939>>
+<<"next", 3, 414>>
+<<"next", 0, 424>>
+Progress(5) at <TIME>: 6 states generated, 5 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 5 total distinct states at (<TIME>)
+<<"init", 731>>
+<<"next", 0, 268>>
+Error: Temporal property Live was violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+State 2: <Next line 5, col 9 to line 7, col 35 of module L>
+/\ x = 1
+/\ y = 1
+State 3: Stuttering
+Finished checking temporal properties in 00s at <TIME>
+6 states generated, 5 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.

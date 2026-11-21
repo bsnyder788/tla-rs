@@ -1,0 +1,28 @@
+Computing initial states...
+<<"init", 731>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"A1", 0, 268>>
+<<"A1", 1, 975>>
+<<"A1", 2, 614>>
+<<"A2", 2, 974>>
+Error: Successor state is not completely specified by action A2 of the next-state relation. The following variable is not defined: y.
+<<"init", 731>>
+<<"A1", 0, 268>>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+State 2: <A1 line 5, col 7 to line 8, col 15 of module C>
+/\ x = 1
+/\ y = 0
+<<"A1", 1, 975>>
+State 3: <A1 line 5, col 7 to line 8, col 15 of module C>
+/\ x = 2
+/\ y = 0
+<<"A1", 2, 614>>
+<<"A2", 2, 974>>
+State 4: <A2 line 9, col 7 to line 11, col 19 of module C>
+/\ x = 3
+/\ y = null
+5 states generated, 4 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 4.

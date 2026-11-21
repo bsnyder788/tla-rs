@@ -1,0 +1,3 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 30 of module lambda_equality failed.
+Attempted to check equality of the function <<1, 2>> with the value:
+1

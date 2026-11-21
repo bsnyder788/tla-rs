@@ -764,7 +764,7 @@ impl LiveCheck {
         // with the states after evalAlias.
         if crate::checker::has_post_conditions() {
             let spec = &self.tool.spec;
-            let steps = crate::checker::ce_steps(spec, &self.tool.actions, &states);
+            let steps = crate::checker::ce_steps(spec, &self.tool.actions, &states, None);
             let _ = crate::checker::check_post_conditions_ce(
                 spec,
                 crate::ce::build(&steps, None, true),

@@ -308,6 +308,8 @@ pub(crate) struct ModNode {
     /// `Context` hashtable's order, reversed.
     pub java_consts: Vec<Id>,
     pub java_vars: Vec<Id>,
+    /// `ModuleNode.isInstantiated()`: some module INSTANCEs it.
+    pub instantiated: bool,
 }
 
 /// Literal values (for the XML exporter).

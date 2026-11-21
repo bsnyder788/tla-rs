@@ -410,6 +410,11 @@ impl<'m> Dfid<'m> {
             Ok(true)
         };
         let failed = init_states(&self.m.spec, &self.m.init, &mut sink).is_err();
+        if !failed {
+            // doInit: numOfGenStates.set(states.size()) (the states the
+            // replay then checks are known: no new error).
+            self.gen = n as i64;
+        }
         let code = if failed {
             mp::print_error(
                 ec::TLC_NESTED_EXPRESSION,
@@ -946,6 +951,17 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
         d.print_summary();
         return 0;
     }
+    // Each level runs in a new DFIDWorker thread (a fresh random generator,
+    // see `reset_random` below); the main thread's generator (used by the
+    // initial states) is used again by the call-stack replay.
+    struct MainRand;
+    impl Drop for MainRand {
+        fn drop(&mut self) {
+            crate::modules::unpark_main_rand();
+        }
+    }
+    crate::modules::park_main_rand();
+    let main_rand = MainRand;
     let mut result = ec::GENERAL;
     let mut terminated = false;
     let mut level = 2usize;
@@ -960,7 +976,9 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
                 let pfp = d.fingerprint(&pred).unwrap_or(0);
                 crate::eval::callstack::start();
                 d.replay.set(1);
-                let failed = d.do_next(&pred, pfp, true, 0).is_err() || d.replay.get() == 2;
+                let failed = crate::modules::with_main_rand(|| {
+                    d.do_next(&pred, pfp, true, 0).is_err() || d.replay.get() == 2
+                });
                 d.replay.set(0);
                 let stack = crate::eval::callstack::take(&m.spec);
                 if failed {
@@ -988,6 +1006,7 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
         terminated = d.stop_code == 2 || !d.more_level;
         level += 1;
     }
+    drop(main_rand);
     d.print_summary();
     // AbstractChecker.modelCheck: fall back to the error code of setErrState.
     if result == 0 {

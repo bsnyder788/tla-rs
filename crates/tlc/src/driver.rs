@@ -941,6 +941,21 @@ pub struct ExtraNames {
     pub inv_error: Option<String>,
 }
 
+thread_local! {
+    /// `SpecProcessor.processConstantDefns`'s plan computed with SANY's
+    /// report (taken by the next `compile_phase` of this thread).
+    static CONST_PLAN: std::cell::RefCell<Option<Vec<tla_front::ConstPlanEntry>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn set_const_plan(p: Vec<tla_front::ConstPlanEntry>) {
+    CONST_PLAN.with(|c| *c.borrow_mut() = Some(p));
+}
+
+fn take_const_plan() -> Option<Vec<tla_front::ConstPlanEntry>> {
+    CONST_PLAN.with(|c| c.borrow_mut().take())
+}
+
 /// Parse the spec and config and compile everything (SANY's part).
 /// Internal marker code: a semantic error found while compiling, reported in
 /// SANY's format (params: [location, message]).
@@ -1333,7 +1348,12 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
     for c in cfg.get_action_constraints() {
         action_constraints.push(name_expr(&mut comp, c)?);
     }
-    let spec = comp.finish().map_err(sany_error)?;
+    // SpecProcessor.processConstantDefns: what it evaluates at startup.
+    let mut plan = take_const_plan().unwrap_or_else(|| tla_front::semantic::const_defn_plan(&ms));
+    // The modules of -dumpTrace & co.: their file constants are not defined
+    // yet when TLC evaluates their definitions (which therefore fail).
+    plan.retain(|p| !ms.injected.contains(&p.module));
+    let spec = comp.finish_with_const_plan(&plan).map_err(sany_error)?;
     // A command-line constraint is its definition's body (SpecProcessor
     // evaluates `def.getBody()`), so call stacks start there.
     let n_cfg = cfg.get_constraints().len();
@@ -1551,6 +1571,51 @@ fn debug_constants(
         .collect()
 }
 
+/// `SpecProcessor.processConstantDefns` for one definition: if it is
+/// constant-level and has no value yet, evaluate it (`evalConstantDefn`:
+/// no state, no cost model, not in the debugger) and cache the
+/// deep-normalized value; a failure is swallowed.
+fn eval_constant_defn(spec: &Arc<Spec>, id: crate::ir::OpId) {
+    let op = &spec.ops[id];
+    if op.subst_of.is_some() || op.cached.get().is_some() {
+        return;
+    }
+    // A function definition `f[x \in S] == e` (OPCODE_rfs / nrfs): its value
+    // is cached too (a FcnRcdValue unless TLC keeps the FcnLambdaValue).
+    let ir = match (&op.body, &op.fcn) {
+        (Some(b), None) if op.constant => b.clone(),
+        (_, Some((bounds, body)))
+            if op.nargs == 0
+                && !body.uses_state()
+                && !body.is_primed()
+                && bounds.iter().all(|b| !b.set().uses_state()) =>
+        {
+            Ir::new(IrKind::RecFcn(id), op.span, op.module)
+        }
+        _ => return,
+    };
+    let ctx = Ctx::new(spec, StateView::None, StateView::None);
+    let r = crate::modules::with_const_defn_eval(|| {
+        crate::debug::without(|| {
+            crate::coverage::with_cur(crate::coverage::NONE, || {
+                crate::eval::eval(&ctx, &ir, &Env::empty())
+                    .and_then(crate::eval::eager_constant_value)
+            })
+        })
+    });
+    if let Ok(v) = r {
+        if matches!(v, Value::FcnLambda(_)) && op.fcn.is_some() {
+            // A recursive function stays a FcnLambdaValue: nothing to cache.
+            return;
+        }
+        let v = v.deep_normalize().unwrap_or(v);
+        if op.cached.set(v).is_ok() {
+            op.startup_value
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 /// Process the configuration (SpecProcessor.processConfig) and build the model.
 pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
     // SpecProcessor.processModuleOverrides (after "Starting...").
@@ -1559,9 +1624,27 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
     }
     let spec = c.spec;
     let p = specproc::process(&spec, &c.names)?;
-    // SpecProcessor.processConstantDefns: `CONSTANT C <- D` evaluates D; a
-    // genuinely non-constant D is reported (GitHub #1109).
-    for (l, r) in c.cfg.get_overrides() {
+    // SpecProcessor.processConstantDefns (see `tla_front::ConstPlanEntry`):
+    // per module, `CONSTANT C <- D` evaluates D (a genuinely non-constant D
+    // is reported, GitHub #1109), then every constant-level zero-arity
+    // definition without a value yet is evaluated and its value cached;
+    // failures are swallowed (the definition is evaluated where it is used).
+    let overrides: Vec<(String, String)> = c
+        .cfg
+        .get_overrides()
+        .iter()
+        .map(|(l, r)| (l.clone(), r.clone()))
+        .collect();
+    for (entry, op) in &spec.const_plan {
+        if !entry.constant {
+            if let Some(id) = *op {
+                eval_constant_defn(&spec, id);
+            }
+            continue;
+        }
+        let Some((l, r)) = overrides.iter().find(|(l, _)| *l == entry.name) else {
+            continue;
+        };
         if !spec.consts.iter().any(|k| k == l) {
             continue;
         }
@@ -1582,19 +1665,37 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             // caught (and swallowed for a constant-level D, which is then
             // evaluated where it is used); any other exception (e.g.
             // ValueVec's WrongInvocationException) escapes to TLC's
-            // top-level handler.
-            let ir = crate::ir::Ir::new(IrKind::Call(id, vec![]), Default::default(), 0);
-            let r = crate::debug::without(|| crate::eval::eval(&ctx, &ir, &Env::empty()));
-            if let Err(e) = r {
-                if !e.is_stateful() {
-                    return Err((
-                        ec::GENERAL,
-                        vec![mp::ec_general_msg(
-                            "",
-                            e.exception_class(),
-                            Some(&crate::checker::error_text(&e)),
-                        )],
-                    ));
+            // top-level handler. (D's body is evaluated again: Java's
+            // evalConstantDefn does not look at D's cached value.)
+            let r = crate::modules::with_const_defn_eval(|| {
+                crate::debug::without(|| {
+                    crate::coverage::with_cur(crate::coverage::NONE, || {
+                        crate::eval::eval(&ctx, body, &Env::empty())
+                    })
+                })
+            });
+            match r {
+                Ok(v) => {
+                    if !op.constant {
+                        continue;
+                    }
+                    let v = v.deep_normalize().unwrap_or(v);
+                    if op.cached.set(v).is_ok() {
+                        op.startup_value
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                Err(e) => {
+                    if !e.is_stateful() {
+                        return Err((
+                            ec::GENERAL,
+                            vec![mp::ec_general_msg(
+                                "",
+                                e.exception_class(),
+                                Some(&crate::checker::error_text(&e)),
+                            )],
+                        ));
+                    }
                 }
             }
             continue;
@@ -2817,6 +2918,7 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
                 if !rep.output.is_empty() {
                     mp::println(rep.output.strip_suffix('\n').unwrap_or(&rep.output));
                 }
+                set_const_plan(rep.const_plan.clone());
                 if rep.failed || elevated {
                     return Err(sany_failed(start));
                 }

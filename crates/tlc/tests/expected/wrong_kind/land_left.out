@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 17 of module land_left failed.
+Attempted to evaluate an expression of form P /\ Q when P was
+an integer.
+line 4, col 9 to line 4, col 17 of module land_left

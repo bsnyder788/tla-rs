@@ -1,0 +1,2 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 31 of module except_non_fcn failed.
+Attempted to apply EXCEPT construct to the value 3.

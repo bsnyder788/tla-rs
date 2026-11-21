@@ -326,7 +326,13 @@ pub enum LazySet {
 }
 
 pub trait PredFn: Send + Sync + std::fmt::Debug {
+    /// The predicate of an element being enumerated.
     fn test(&self, v: &Value) -> VResult<bool>;
+    /// The predicate of a candidate element (`SetPredValue.member`, whose
+    /// error messages differ from the enumeration's).
+    fn test_member(&self, v: &Value) -> VResult<bool> {
+        self.test(v)
+    }
     /// Source text-ish description used when printing a non-enumerable set.
     fn describe(&self) -> String;
     /// `SetPredValue.toString` with `TLCGlobals.expand = false` (-terse):
@@ -1135,9 +1141,18 @@ impl Value {
     /// Normalize a function-like value to an explicit `Fcn`/`Tuple`/`Record`.
     pub fn to_explicit_fcn(&self) -> VResult<Value> {
         match self {
-            Value::FcnLambda(_) => {
+            Value::FcnLambda(fl) => {
+                let interval = match fl.domain() {
+                    Value::Interval(lo, hi) if lo <= hi => Some(*lo),
+                    _ => None,
+                };
                 let (d, v) = self.to_fcn_parts()?.unwrap();
-                make_fcn(d, v)
+                // FcnLambdaValue.toFcnRcd: over an IntervalValue, the
+                // FcnRcdValue keeps the interval.
+                match interval {
+                    Some(lo) if d.len() == v.len() && !v.is_empty() => Ok(make_interval_fcn(lo, v)),
+                    _ => make_fcn(d, v),
+                }
             }
             _ => Ok(self.clone()),
         }
@@ -1150,7 +1165,7 @@ impl Value {
             Value::Fcn(f) => match &f.domain {
                 FcnDomain::Interval(1, _) => Some(Arc::new(f.values.clone())),
                 FcnDomain::Interval(lo, hi) if hi < lo => Some(Arc::new(vec![])),
-                FcnDomain::Values(d) if d.is_empty() => Some(Arc::new(vec![])),
+                FcnDomain::Values(d) if is_one_to_n(d) => Some(Arc::new(f.values.clone())),
                 _ => None,
             },
             Value::Record(r) if r.names.is_empty() => Some(Arc::new(vec![])),
@@ -1666,6 +1681,13 @@ fn write_seq(out: &mut String, open: &str, close: &str, v: &[Value]) {
     out.push_str(close);
 }
 
+/// A normalized explicit domain that is `1..n` (`FcnRcdValue.isTuple`).
+pub(crate) fn is_one_to_n(d: &[Value]) -> bool {
+    d.iter()
+        .enumerate()
+        .all(|(i, x)| matches!(x, Value::Int(k) if *k as i64 == i as i64 + 1))
+}
+
 fn write_fcn(out: &mut String, f: &Fcn) {
     if f.values.is_empty() {
         out.push_str("<<>>");
@@ -1673,6 +1695,8 @@ fn write_fcn(out: &mut String, f: &Fcn) {
     }
     match &f.domain {
         FcnDomain::Interval(1, _) => write_seq(out, "<<", ">>", &f.values),
+        // FcnRcdValue.isTuple of an explicit domain 1..n.
+        FcnDomain::Values(d) if is_one_to_n(d) => write_seq(out, "<<", ">>", &f.values),
         FcnDomain::Values(d)
             if d.iter()
                 .all(|x| matches!(x, Value::Str(s) if is_rcd_name(s.as_str()))) =>
@@ -2806,6 +2830,20 @@ fn user_name(l: &LazySet) -> Option<&'static str> {
 /// Error raised by `a.equals(b)` when `b` has an incompatible kind.
 fn non_eq_err(a: &Value, b: &Value) -> EvalError {
     use Value::*;
+    // FcnLambdaValue.equals: `toFcnRcd()` first (which can fail, e.g. on a
+    // domain that is not a set), then FcnRcdValue.equals.
+    if let FcnLambda(_) = a {
+        return match a.to_explicit_fcn() {
+            Ok(f @ (Fcn(_) | Tuple(_) | Record(_))) => non_eq_err(&f, b),
+            Ok(_) => non_eq_err_plain(a, b),
+            Err(e) => e,
+        };
+    }
+    non_eq_err_plain(a, b)
+}
+
+fn non_eq_err_plain(a: &Value, b: &Value) -> EvalError {
+    use Value::*;
     // `a.equals(b)` converts (enumerates) a lazy `a` first; `b` is only
     // printed (toString(), which swallows failed enumerations).
     if let Err(e) = a
@@ -3356,6 +3394,26 @@ pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
         }
         return Ok(None);
     }
+    if let Value::Model(b) = arg {
+        // Model values are unique per name (`ModelValue.mvTable`): equal iff
+        // the same object. Compatible ones (same type, or one untyped) that
+        // differ are just unequal; any other pair goes through `equals`
+        // (TLC's error for differently typed model values, or another kind).
+        for (i, x) in d.iter().enumerate() {
+            if let Value::Model(a) = x {
+                if std::ptr::eq(a.0, b.0) {
+                    return Ok(Some(i));
+                }
+                if a.typ == b.typ || a.typ == 0 || b.typ == 0 {
+                    continue;
+                }
+            }
+            if x.equals(arg)? {
+                return Ok(Some(i));
+            }
+        }
+        return Ok(None);
+    }
     for (i, x) in d.iter().enumerate() {
         // Same-kind keys compare directly; any other pair goes through
         // `equals` (which raises TLC's errors for incomparable values).
@@ -3416,25 +3474,11 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
         }
     };
     // Java builds FcnRcdValues here (they print like tuples/records but are
-    // not TupleValues, e.g. for error messages).
+    // not TupleValues, e.g. for error messages), with an explicit domain
+    // array even if it is an interval (`intv == null`: DOMAIN is a
+    // SetEnumValue, `{1, 2}`); see [`make_interval_fcn`].
     if d.is_empty() {
         return Ok(empty_fcn());
-    }
-    // Interval domain?
-    if let Value::Int(lo) = d[0] {
-        let mut ok = true;
-        for (i, x) in d.iter().enumerate() {
-            if x.as_int() != Some(lo + i as i32) {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            return Ok(Value::Fcn(Arc::new(Fcn {
-                domain: FcnDomain::Interval(lo, lo + d.len() as i32 - 1),
-                values: v,
-            })));
-        }
     }
     Ok(Value::Fcn(Arc::new(Fcn {
         domain: FcnDomain::Values(d),
@@ -3525,19 +3569,21 @@ pub fn make_interval_fcn(lo: i32, values: Vec<Value>) -> Value {
     }))
 }
 
-/// Function over a normalized domain set.
+/// Function over the domain `dom`, whose normalized elements are `domain`:
+/// TLC's `FcnRcdValue` over an `IntervalValue` keeps the interval (`intv`),
+/// else the domain array.
+pub fn make_fcn_over(dom: &Value, domain: Arc<Vec<Value>>, values: Vec<Value>) -> Value {
+    match dom {
+        Value::Interval(lo, hi) if lo <= hi => make_interval_fcn(*lo, values),
+        _ => make_fcn_sorted_domain(domain, values),
+    }
+}
+
+/// Function over a normalized domain set (an explicit domain array, also
+/// for consecutive integers: see [`make_fcn`]).
 pub fn make_fcn_sorted_domain(domain: Arc<Vec<Value>>, values: Vec<Value>) -> Value {
     if domain.is_empty() {
         return empty_fcn();
-    }
-    if let Value::Int(lo) = domain[0] {
-        if domain
-            .iter()
-            .enumerate()
-            .all(|(i, x)| x.as_int() == Some(lo + i as i32))
-        {
-            return make_interval_fcn(lo, values);
-        }
     }
     Value::Fcn(Arc::new(Fcn {
         domain: FcnDomain::Values((*domain).clone()),
@@ -3676,7 +3722,7 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
             }
             let rng = r.elements()?;
             let ss: Vec<Vec<Value>> = vec![rng; dom.len()];
-            odometer(&ss, lim, |vals| make_fcn_sorted_domain(dom.clone(), vals))
+            odometer(&ss, lim, |vals| make_fcn_over(d, dom.clone(), vals))
         }
         LazySet::SetOfRcds(names, sets) => {
             if whole.is_empty_set()? {
@@ -3765,10 +3811,18 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
             Ok(out)
         }
         LazySet::Union(s) => {
+            // UnionValue.Enumerator: `this.toString()` is the enumerator's
+            // (Object.toString: class@identity hash).
+            let enumerator = || {
+                crate::mp::java_object_string(
+                    "tlc2.value.impl.UnionValue$Enumerator",
+                    l as *const LazySet as usize,
+                )
+            };
             if !s.is_enumerable() {
                 return Err(EvalError::new(format!(
                     "Attempted to enumerate the nonenumerable set:\n{}",
-                    ppr(whole)
+                    enumerator()
                 )));
             }
             let mut out = Vec::new();
@@ -3782,7 +3836,7 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
                     return Err(EvalError::new(format!(
                         "Attempted to enumerate the nonenumerable set:\n{}\nwhen enumerating:\n{}",
                         ppr(&x),
-                        ppr(whole)
+                        enumerator()
                     )));
                 }
                 let rest = lim.saturating_sub(out.len());
@@ -4075,7 +4129,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                 ))
             }
         },
-        LazySet::Pred(s, p) => Ok(s.member(elem)? && p.test(elem)?),
+        LazySet::Pred(s, p) => Ok(s.member(elem)? && p.test_member(elem)?),
         LazySet::Unnorm(v) => {
             for x in v.iter() {
                 if x.equals(elem)? {

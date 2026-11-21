@@ -1,0 +1,31 @@
+"M2a"
+"M1a"
+"Qa"
+"Qa"
+"Ra"
+<<"Rf", 1>>
+<<"Rf", 2>>
+<<"Rg", 1>>
+<<"Rg", 2>>
+"Rbad"
+<<"Rn", 3>>
+"Pc"
+<<"Pa", 5>>
+"Qa"
+"Rz"
+"Ia"
+Computing initial states...
+Error: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.Value tlc2.module.TLCGetSet.TLCGetEval(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel),
+but it produced the following error:
+TLCGet(42) was undefined.
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 21, column 9 to line 21, column 48 in R
+1. Line 21, column 9 to line 21, column 14 in R
+2. Line 21, column 19 to line 21, column 48 in R
+3. Line 21, column 26 to line 21, column 47 in R
+4. Line 21, column 44 to line 21, column 45 in R
+5. Line 12, column 7 to line 12, column 16 in R
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.

@@ -673,8 +673,12 @@ fn compare_sets(a: &Value, b: &Value) -> VResult<Ordering> {
 /// `v.toTuple()` of a function (`FcnRcdValue.toTuple`).
 fn to_tuple(v: &Value) -> VResult<()> {
     if let Value::Fcn(f) = v {
-        if let crate::value::FcnDomain::Interval(1, _) = f.domain {
-            charge(cm_of(v), f.values.len() as u64);
+        // FcnRcdValue.toTuple counts the elements of an explicit domain
+        // 1..n (not of an interval domain, `intv`).
+        if let crate::value::FcnDomain::Values(d) = &f.domain {
+            if crate::value::is_one_to_n(d) {
+                charge(cm_of(v), f.values.len() as u64);
+            }
         }
     }
     Ok(())

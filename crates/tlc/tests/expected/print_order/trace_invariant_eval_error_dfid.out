@@ -1,0 +1,27 @@
+<<"init", 731>>
+Finished computing initial states: 1 states generated, with 1 of them distinct.
+Starting level 2: 1 states generated, 1 distinct states found.
+<<"next", 0, 731>>
+Starting level 3: 2 states generated, 2 distinct states found.
+<<"next", 0, 731>>
+<<"next", 1, 349>>
+Starting level 4: 4 states generated, 3 distinct states found.
+<<"next", 0, 731>>
+<<"next", 1, 349>>
+<<"next", 2, 709>>
+Error: Evaluating invariant Bad failed.
+Error: The behavior up to this point is:
+State 1:
+/\ x = 0
+/\ y = 0
+State 2:
+/\ x = 1
+/\ y = 3
+State 3:
+/\ x = 2
+/\ y = 3
+State 4:
+/\ x = 3
+/\ y = 2
+<<"next", 2, 750>>
+8 states generated, 4 distinct states found.

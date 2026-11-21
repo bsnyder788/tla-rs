@@ -1766,6 +1766,10 @@ pub fn simulate(
         last: std::time::Instant::now(),
     };
     let mut result: Option<SimErr> = None;
+    // The workers have their own random generators; the main thread's
+    // (used by the initial states) prints the behaviors (ALIAS) and checks
+    // the postconditions.
+    crate::modules::park_main_rand();
     for (id, &seed) in seeds.iter().enumerate() {
         // Each worker thread has its own RandomEnumerableValues RNG (Random(seed)).
         crate::modules::reset_random();
@@ -1792,9 +1796,11 @@ pub fn simulate(
                 None => true,
                 Some(e) => match &e.kind {
                     ErrKind::Normal(code, params) if !is_non_continuable_error(*code) => {
-                        mp::print_error(*code, params);
-                        print_behavior(&sim, &e.trace, e.partial.as_ref(), max_depth);
-                        summary(aril);
+                        crate::modules::with_main_rand(|| {
+                            mp::print_error(*code, params);
+                            print_behavior(&sim, &e.trace, e.partial.as_ref(), max_depth);
+                            summary(aril);
+                        });
                         true
                     }
                     _ => {
@@ -1817,6 +1823,7 @@ pub fn simulate(
         }
     }
     with_shared(|s| s.in_worker = false);
+    crate::modules::unpark_main_rand();
 
     let mut error_code = 0;
     if let Some(err) = &result {
@@ -1859,6 +1866,13 @@ pub fn simulate(
         }
         _ => check_post_conditions(&spec),
     };
+    if pc == ec::TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT {
+        // Spec.getPostConditionSpecs throws: TLC reports the
+        // TLCRuntimeException (and no statistics).
+        if let Some(n) = crate::checker::constant_post_condition(&spec) {
+            return mp::print_error(pc, &["post condition".to_string(), n]);
+        }
+    }
     if ec::error_constant_to_exit_status(pc) > ec::error_constant_to_exit_status(error_code) {
         error_code = pc;
     }

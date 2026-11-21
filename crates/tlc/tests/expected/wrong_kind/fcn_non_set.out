@@ -1,0 +1,2 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 27 of module fcn_non_set failed.
+Attempted to compute the number of elements in the integer 3.

@@ -42,6 +42,10 @@ pub struct OpInfo {
     /// (SpecProcessor.processConstantDefns); the value is memoized here.
     pub constant: bool,
     pub cached: std::sync::OnceLock<Value>,
+    /// `cached` was set by `SpecProcessor.processConstantDefns` (TLC's
+    /// `defns` then map the name to the value: e.g. a POSTCONDITION naming
+    /// it "cannot be a constant").
+    pub startup_value: std::sync::atomic::AtomicBool,
     /// Defined in an INSTANCE with substitutions: (action name `M!Op`,
     /// location of the INSTANCE, its module). Java's getActions does not
     /// split through such a SubstInNode.
@@ -185,6 +189,9 @@ pub struct Spec {
     pub assumes: Vec<(IrRef, Option<String>)>,
     /// User overrides referenced by `Bi::UserOp`/`UserEval`/`UserCallable`.
     pub user_ops: Vec<crate::overrides::UserOp>,
+    /// `SpecProcessor.processConstantDefns`: the plan and, per entry, the
+    /// operator to evaluate at startup (see `Compiler::const_plan_ops`).
+    pub const_plan: Vec<(tla_front::ConstPlanEntry, Option<OpId>)>,
 }
 
 impl Spec {
@@ -574,6 +581,7 @@ impl<'a> Compiler<'a> {
                     primed: true,
                     constant: false,
                     cached: std::sync::OnceLock::new(),
+                    startup_value: Default::default(),
                     inst_action: None,
                     inst_subst: None,
                     subst_of: Some(Arc::new(SubstAlias {
@@ -616,6 +624,7 @@ impl<'a> Compiler<'a> {
             primed: true,
             constant: false,
             cached: std::sync::OnceLock::new(),
+            startup_value: Default::default(),
             inst_action: None,
             inst_subst: None,
             subst_of: None,
@@ -830,7 +839,13 @@ impl<'a> Compiler<'a> {
         self.finish()
     }
 
-    pub fn finish(mut self) -> CResult<Spec> {
+    pub fn finish(self) -> CResult<Spec> {
+        self.finish_with_const_plan(&[])
+    }
+
+    /// [`Self::finish`], also resolving (and compiling) the definitions
+    /// `SpecProcessor.processConstantDefns` evaluates (`Spec::const_plan`).
+    pub fn finish_with_const_plan(mut self, plan: &[tla_front::ConstPlanEntry]) -> CResult<Spec> {
         self.ensure_root()?;
         let root = self.ms.root.clone();
         // Assumptions (root module and extended modules).
@@ -853,6 +868,7 @@ impl<'a> Compiler<'a> {
             self.inst_substs();
             self.drain()?;
         }
+        let plan_ops = self.const_plan_ops(plan);
         let mut root_ops = HashMap::new();
         let mut root_values = HashMap::new();
         for (k, (e, _)) in self.ctxs[self.root_ctx].ns.clone() {
@@ -893,6 +909,7 @@ impl<'a> Compiler<'a> {
             root_values,
             assumes,
             user_ops: self.user_ops,
+            const_plan: plan.iter().cloned().zip(plan_ops).collect(),
         };
         mark_primed_all(&mut spec);
         // An alias caches (see SubstAlias) only for a pure constant-level
@@ -1215,8 +1232,14 @@ impl<'a> Compiler<'a> {
                     // Tool OPCODE_ue / OPCODE_uf: only an error when evaluated.
                     let q = if is_all { "\\A" } else { "\\E" };
                     return Ok(self.mk(ctx, IrKind::Fail(format!(
-                        "TLC attempted to evaluate an unbounded {}.\nMake sure that the expression is of form {} x \\in S: P(x).",
-                        q, q
+                        "TLC attempted to evaluate an unbounded {}.\nMake sure that the expression is of form {} x \\in S: P(x).\nline {}, col {} to line {}, col {} of module {}",
+                        q,
+                        q,
+                        sp.line,
+                        sp.col,
+                        sp.end_line,
+                        sp.end_col.saturating_sub(1),
+                        self.mname(ctx)
                     )), sp));
                 }
                 let b = self.bounds(ctx, scope, bs)?;
@@ -2023,6 +2046,81 @@ impl<'a> Compiler<'a> {
     }
 
     /// Compile a standalone expression in the root module's context.
+    /// Resolve the definitions `SpecProcessor.processConstantDefns`
+    /// evaluates (`plan`, from SANY's semantic graph) to operators,
+    /// compiling those not compiled yet (a definition that does not compile
+    /// is skipped: TLC would only fail to evaluate it, which it swallows).
+    /// Returns, per plan entry, the operator to evaluate (None for
+    /// constants, values and Java overrides).
+    fn const_plan_ops(&mut self, plan: &[tla_front::ConstPlanEntry]) -> Vec<Option<OpId>> {
+        let mut out = Vec::with_capacity(plan.len());
+        if self.ensure_root().is_err() {
+            return vec![None; plan.len()];
+        }
+        let mut by_name: HashMap<(String, String), Option<OpId>> = HashMap::new();
+        for p in plan {
+            if p.constant {
+                out.push(None);
+                continue;
+            }
+            let key = (p.module.clone(), p.name.clone());
+            if let Some(r) = by_name.get(&key) {
+                out.push(*r);
+                continue;
+            }
+            let r = self.resolve_const_defn(&p.module, &p.name);
+            by_name.insert(key, r);
+            out.push(r);
+        }
+        out
+    }
+
+    fn resolve_const_defn(&mut self, module: &str, name: &str) -> Option<OpId> {
+        let ctx = if module == self.ms.root {
+            self.root_ctx
+        } else if let Some(&c) = self.ctx_cache.get(&(module.to_string(), 0)) {
+            c
+        } else if !self.module_has_decls(module) {
+            // A module the spec only instantiates (e.g. `LOCAL INSTANCE M`):
+            // TLC evaluates its definitions too. (Not one with declarations:
+            // its variables would become the spec's.)
+            self.ctx_for(module, None, 0).ok()?
+        } else {
+            return None;
+        };
+        let e = tla_front::parser::parse_expr(name).ok()?;
+        self.current_op = None;
+        let mut scope = vec![];
+        let r = self.expr(ctx, &mut scope, &e);
+        let r = r.and_then(|ir| self.drain().map(|_| ir));
+        let ir = match r {
+            Ok(ir) => ir,
+            Err(_) => {
+                self.work.clear();
+                return None;
+            }
+        };
+        let mut id = match &ir.kind {
+            IrKind::Call(id, args) if args.is_empty() => *id,
+            IrKind::RecFcn(id) => return Some(*id),
+            _ => return None,
+        };
+        // A configuration substitution `Foo <- Bar` of the definition:
+        // TLC evaluates (and caches) Bar.
+        if let Some(t) = self
+            .subst_aliases
+            .iter()
+            .find(|(_, &a)| a == id)
+            .map(|(&t, _)| t)
+        {
+            id = t;
+        }
+        if self.ops[id].body.is_none() && self.ops[id].fcn.is_none() {
+            return None;
+        }
+        Some(id)
+    }
+
     pub fn root_expr(&mut self, e: &ast::Expr) -> CResult<IrRef> {
         self.ensure_root()?;
         self.current_op = None;

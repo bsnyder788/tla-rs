@@ -256,9 +256,33 @@ pub(crate) fn wrap_override(sig: &str, e: EvalError) -> EvalError {
 struct RandState {
     /// `RANDOM_GEN` this state was (re)initialized for.
     gen: u64,
+    /// `RandomEnumerableValues.RANDOMS` of this thread: the generator and
+    /// the state object it was last initialized for (`TLCStateRandom.state`,
+    /// compared by identity: see [`CurState`]).
     rng: Option<JavaRandom>,
-    /// Fingerprint of the state currently explored (`IdThread.getCurrentState`).
-    current: Option<u64>,
+    initialized_for: Option<u64>,
+    /// `IdThread.getCurrentState()`: the state whose successors are being
+    /// generated (None: initial states, or after `setErrState`).
+    current: Option<CurState>,
+}
+
+/// A Java `TLCState` object as far as `TLCStateRandom` is concerned: its
+/// fingerprint (the seed is `fp ^ randomSeed`) and an identity (TLC
+/// re-seeds when the current state is a different *object*, even one with
+/// the same fingerprint, e.g. a state reconstructed for an error trace).
+/// States explored by the model checker use their trace index as identity;
+/// reconstructed states get fresh ones ([`fresh_state_id`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurState {
+    pub fp: u64,
+    pub id: u64,
+}
+
+/// A thread's random generator taken out by [`reset_random_snapshot`]
+/// (`RandomEnumerableValues.reset()`), or the main thread's parked one.
+pub struct RandSnapshot {
+    gen: u64,
+    rng: Option<JavaRandom>,
     initialized_for: Option<u64>,
 }
 
@@ -266,6 +290,12 @@ struct RandState {
 static RANDOM_SEED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// Bumped by `set_random_seed`: threads drop their generators.
 static RANDOM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Identities of reconstructed states (disjoint from trace indices).
+static NEXT_STATE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
+/// The main thread's generator and current state while the model checker's
+/// workers run (see [`park_main_rand`]).
+static MAIN_RAND: std::sync::Mutex<Option<(RandSnapshot, Option<CurState>)>> =
+    std::sync::Mutex::new(None);
 
 thread_local! {
     /// `RandomEnumerableValues.RANDOMS`: one generator per thread (each TLC
@@ -312,25 +342,131 @@ pub fn reset_random() {
     });
 }
 
+/// `TLCStateRandom.initialize()` (`RANDOMS.get()`): create the generator and
+/// re-seed it for the current state if it was not initialized for it.
+fn rand_initialize(st: &mut RandState) {
+    let seed = RANDOM_SEED.load(AtOrd::Relaxed);
+    let rng = st.rng.get_or_insert_with(|| JavaRandom::new(seed));
+    if let Some(c) = st.current {
+        if st.initialized_for != Some(c.id) {
+            rng.set_seed((c.fp as i64) ^ seed);
+            st.initialized_for = Some(c.id);
+        }
+    }
+}
+
+/// `RandomEnumerableValues.reset()` returning the previous generator (after
+/// `get()` initialized it for the current state), for
+/// [`restore_random_snapshot`] (`RandomEnumerableValues.set(snapshot)`):
+/// `TLCTrace.getTrace` reconstructs a trace with a fresh generator.
+pub fn reset_random_snapshot() -> RandSnapshot {
+    with_rand_state(|r| {
+        rand_initialize(r);
+        RandSnapshot {
+            gen: r.gen,
+            rng: r.rng.take(),
+            initialized_for: r.initialized_for.take(),
+        }
+    })
+}
+
+/// `RandomEnumerableValues.set(snapshot)`.
+pub fn restore_random_snapshot(s: RandSnapshot) {
+    with_rand_state(|r| {
+        if s.gen == r.gen {
+            r.rng = s.rng;
+            r.initialized_for = s.initialized_for;
+        }
+    });
+}
+
+/// A fresh identity for a reconstructed state object (see [`CurState`]).
+pub fn fresh_state_id() -> u64 {
+    NEXT_STATE_ID.fetch_add(1, AtOrd::Relaxed)
+}
+
 /// `IdThread.setCurrentState`: in BFS model checking, TLC re-seeds the random
 /// generator with `fp(state) ^ seed` whenever the current state changes, so
 /// that RandomElement & co. are deterministic per state (required to
 /// reconstruct error traces).
+pub fn set_current_state(cur: Option<CurState>) {
+    with_rand_state(|r| r.current = cur);
+}
+
+/// `IdThread.getCurrentState()`.
+pub fn current_state() -> Option<CurState> {
+    with_rand_state(|r| r.current)
+}
+
+/// [`set_current_state`] of a state without a known identity (a fresh one).
 pub fn set_current_state_fp(fp: Option<u64>) {
-    with_rand_state(|r| r.current = fp);
+    set_current_state(fp.map(|fp| CurState {
+        fp,
+        id: fresh_state_id(),
+    }));
+}
+
+/// Swap this thread's generator and current state with `slot`'s.
+fn swap_rand(slot: &mut (RandSnapshot, Option<CurState>)) {
+    with_rand_state(|r| {
+        let gen = r.gen;
+        let mine = RandSnapshot {
+            gen,
+            rng: r.rng.take(),
+            initialized_for: r.initialized_for.take(),
+        };
+        let theirs = std::mem::replace(&mut slot.0, mine);
+        if theirs.gen == gen {
+            r.rng = theirs.rng;
+            r.initialized_for = theirs.initialized_for;
+        }
+        std::mem::swap(&mut r.current, &mut slot.1);
+    });
+}
+
+/// The model checker runs its (first) worker on the main thread: park the
+/// main thread's generator (used for the initial states and by
+/// `ModelChecker`'s call-stack replay, [`with_main_rand`]) and give the
+/// worker a thread's fresh one. Undone by [`unpark_main_rand`].
+pub fn park_main_rand() {
+    let mut slot = (
+        RandSnapshot {
+            gen: RANDOM_GEN.load(AtOrd::Acquire),
+            rng: None,
+            initialized_for: None,
+        },
+        None,
+    );
+    swap_rand(&mut slot);
+    *MAIN_RAND.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot);
+}
+
+/// Restore the main thread's generator parked by [`park_main_rand`].
+pub fn unpark_main_rand() {
+    let slot = MAIN_RAND.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut slot) = slot {
+        swap_rand(&mut slot);
+    }
+}
+
+/// Run `f` with the main thread's generator and current state (Java runs it
+/// on the main thread), if parked.
+pub fn with_main_rand<R>(f: impl FnOnce() -> R) -> R {
+    let slot = MAIN_RAND.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(mut slot) = slot else {
+        return f();
+    };
+    swap_rand(&mut slot);
+    let r = f();
+    swap_rand(&mut slot);
+    *MAIN_RAND.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot);
+    r
 }
 
 pub(crate) fn with_rng<R>(f: impl FnOnce(&mut JavaRandom) -> R) -> R {
-    let seed = RANDOM_SEED.load(AtOrd::Relaxed);
     with_rand_state(|st| {
-        let rng = st.rng.get_or_insert_with(|| JavaRandom::new(seed));
-        if let Some(fp) = st.current {
-            if st.initialized_for != Some(fp) {
-                rng.set_seed((fp as i64) ^ seed);
-                st.initialized_for = Some(fp);
-            }
-        }
-        f(rng)
+        rand_initialize(st);
+        f(st.rng.as_mut().unwrap())
     })
 }
 
@@ -1160,7 +1296,17 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
             v
         }
         Union => eval_builtin_union(&a[0])?,
-        Domain => a[0].domain()?,
+        Domain => {
+            if !a[0].is_fcn_like() {
+                // Tool OPCODE_domain
+                return Err(EvalError::new(format!(
+                    "{}Attempted to apply the operator DOMAIN to a non-function\n({})",
+                    NEEDS_LOCATION,
+                    crate::eval::kind_string(&a[0])
+                )));
+            }
+            a[0].domain()?
+        }
         Cup => {
             if is_reducible(&a[0]) {
                 reducible_cup(&a[0], &a[1])?

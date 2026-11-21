@@ -1,0 +1,26 @@
+Computing initial states...
+<<"init", 731>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"next", 0, 268>>
+<<"next", 1, 570>>
+<<"next", 2, 939>>
+Error: Invariant Inv is violated.
+<<"init", 731>>
+<<"next", 0, 268>>
+Error: The behavior up to this point is:
+<<"alias", 0>>
+State 1: <Initial predicate>
+/\ x = 0
+/\ r = 268
+/\ p = TRUE
+<<"alias", 1>>
+State 2: <Next line 5, col 9 to line 7, col 35 of module L>
+/\ x = 1
+/\ r = 570
+/\ p = TRUE
+<<"next", 1, 272>>
+Error: Failed to recover the initial state from its fingerprint.
+Error: This is probably a TLC bug(4).
+State :
+/\ x = 2
+/\ y = 1

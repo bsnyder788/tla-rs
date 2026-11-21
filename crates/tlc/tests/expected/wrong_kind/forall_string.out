@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 30 of module forall_string failed.
+TLC encountered a non-enumerable quantifier bound
+STRING.
+line 4, col 18 to line 4, col 23 of module forall_string

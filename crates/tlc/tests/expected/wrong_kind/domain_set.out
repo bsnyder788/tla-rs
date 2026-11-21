@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 23 of module domain_set failed.
+Attempted to apply the operator DOMAIN to a non-function
+(a set of the form {e1, ... ,eN})
+line 4, col 9 to line 4, col 18 of module domain_set

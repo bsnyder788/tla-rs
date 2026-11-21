@@ -1903,6 +1903,8 @@ impl<'a> Analyzer<'a> {
         let def_span = named.map(|n| n.3).unwrap_or(i.span);
         let ti = self.info_for(&i.module, &iloc)?;
         let tm = ti.mod_id;
+        // instanceeModule.setInstantiated(true)
+        self.g.mods[tm].instantiated = true;
         // processSubst: the declarations of the instancee in the order of
         // its Context hashtable; the template SubstInNode, then the implicit
         // substitutions `c <- c` for those whose name resolves here.
@@ -3034,6 +3036,86 @@ impl<'a> Analyzer<'a> {
 pub(crate) struct GenOutput {
     pub msgs: Vec<(ErrorDetails, String)>,
     pub level: Vec<(ErrorDetails, String)>,
+    pub const_plan: Vec<ConstPlanEntry>,
+}
+
+/// An item of TLC's `SpecProcessor.processConstantDefns`, in its order:
+/// for each module of `ExternalModuleTable.getModuleNodes()` (SANY's
+/// semantic order) that `processConstantDefns()` (not an instantiated
+/// module with parameters), its constants (`getConstantDecls()`: a
+/// substitution `c <- d` evaluates `d`), then its zero-arity user-defined
+/// operators (`getOpDefs()`, the context's insertion order) whose module of
+/// origin `processConstantDefns()`, then the same for its inner modules.
+/// TLC evaluates the constant-level ones (TLC's own level bound) unless a
+/// value is already known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstPlanEntry {
+    /// The module whose context lists the symbol.
+    pub module: String,
+    /// The symbol's name in that context (`I!Op` for named instances).
+    pub name: String,
+    /// A declared constant (else an operator definition).
+    pub constant: bool,
+    /// Identity of the semantic node (EXTENDS shares nodes, instances copy
+    /// them).
+    pub node: usize,
+}
+
+impl Analyzer<'_> {
+    fn processes_constant_defns(&self, m: ModId) -> bool {
+        !self.g.mods[m].instantiated || self.mod_param_free(m)
+    }
+
+    /// The items of `SpecProcessor.processConstantDefns` (see
+    /// [`ConstPlanEntry`]).
+    pub(crate) fn const_plan(&self) -> Vec<ConstPlanEntry> {
+        let mut out = vec![];
+        for name in crate::semantic_order(self.ms) {
+            let Some(info) = self.infos.get(&name) else {
+                continue;
+            };
+            let m = info.mod_id;
+            if m < self.g.mods.len() && self.processes_constant_defns(m) {
+                self.const_plan_module(m, &mut out);
+            }
+        }
+        out
+    }
+
+    fn const_plan_module(&self, m: ModId, out: &mut Vec<ConstPlanEntry>) {
+        let md = &self.g.mods[m];
+        for &c in &md.java_consts {
+            out.push(ConstPlanEntry {
+                module: md.name.clone(),
+                name: self.g.nodes[c].name.to_string(),
+                constant: true,
+                node: c,
+            });
+        }
+        for &d in &md.op_defs {
+            let n = &self.g.nodes[d];
+            let NK::OpDef(od) = &n.kind else {
+                continue;
+            };
+            if od.kind != LDK::UserDefined || n.arity != 0 {
+                continue;
+            }
+            if let Some(om) = od.module {
+                if om < self.g.mods.len() && !self.processes_constant_defns(om) {
+                    continue;
+                }
+            }
+            out.push(ConstPlanEntry {
+                module: md.name.clone(),
+                name: n.name.to_string(),
+                constant: false,
+                node: d,
+            });
+        }
+        for &i in &md.inner {
+            self.const_plan_module(i, out);
+        }
+    }
 }
 
 impl<'a> Analyzer<'a> {
@@ -3079,6 +3161,7 @@ pub(crate) fn run(ms: &ModuleSet) -> GenOutput {
     GenOutput {
         msgs,
         level: std::mem::take(&mut a.level_msgs),
+        const_plan: a.const_plan(),
     }
 }
 

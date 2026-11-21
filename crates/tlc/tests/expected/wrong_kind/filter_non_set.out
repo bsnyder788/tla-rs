@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 29 of module filter_non_set failed.
+Attempted to enumerate { x \in S : p(x) } when S:
+3
+is not enumerable

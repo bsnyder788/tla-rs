@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 16 of module unbounded_exists failed.
+TLC attempted to evaluate an unbounded \E.
+Make sure that the expression is of form \E x \in S: P(x).
+line 4, col 9 to line 4, col 16 of module unbounded_exists

@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 21 of module domain_non_fcn failed.
+Attempted to apply the operator DOMAIN to a non-function
+(an integer)
+line 4, col 9 to line 4, col 16 of module domain_non_fcn

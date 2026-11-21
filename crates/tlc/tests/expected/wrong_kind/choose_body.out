@@ -1,0 +1,2 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 34 of module choose_body failed.
+TLC expected a boolean value, but did not find one. line 4, col 10 to line 4, col 29 of module choose_body

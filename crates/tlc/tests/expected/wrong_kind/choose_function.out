@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 43 of module choose_function failed.
+Attempted to compute the value of an expression of
+form CHOOSE x \in S: P, but S was not enumerable.
+line 4, col 10 to line 4, col 38 of module choose_function

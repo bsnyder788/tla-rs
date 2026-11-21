@@ -30,6 +30,7 @@ fn spec(modules: &[&str]) -> Arc<Spec> {
         root_values: HashMap::new(),
         assumes: vec![],
         user_ops: vec![],
+        const_plan: vec![],
     })
 }
 

@@ -1,0 +1,35 @@
+<<"init", 731>>
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"next", 0, 731>>
+<<"next", 1, 349>>
+<<"next", 2, 709>>
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+<<"alias", 0>>
+State 1: <Init line 4, col 9 to line 4, col 71 of module L>
+/\ x = 0
+/\ r = 750
+/\ p = TRUE
+<<"alias", 1>>
+State 2: <Next line 5, col 9 to line 7, col 35 of module L>
+/\ x = 1
+/\ r = 349
+/\ p = TRUE
+<<"alias", 2>>
+State 3: <Next line 5, col 9 to line 7, col 35 of module L>
+/\ x = 2
+/\ r = 898
+/\ p = TRUE
+<<"alias", 3>>
+State 4: <Next line 5, col 9 to line 7, col 35 of module L>
+/\ x = 3
+/\ r = 709
+/\ p = TRUE
+The number of states generated: 4
+Simulation using seed 7 and aril 0
+<<"alias", 0>>
+<<"alias", 1>>
+<<"alias", 2>>
+<<"alias", 3>>
+Progress: 4 states checked, 1 traces generated (trace length: mean=0, var(x)=0, sd=0)

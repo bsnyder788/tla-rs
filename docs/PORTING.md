@@ -152,7 +152,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `[M] Foo <- Bar`) to `d`'s `OpDefNode`, and `Tool.evalAppl` evaluates
   `d`'s *body* at every reference to `c`, in the current states and with
   the reference's cost model. `processConstantDefns` evaluates a zero-arity
-  `d` of a constant once at startup (`evalConstantDefn`, in `TLCState.Empty`:
+  `d` of a constant at startup, once for every module whose context lists
+  the constant (`evalConstantDefn`, in `TLCState.Empty`:
   `TLCGet("level")` is 1; a failure is swallowed unless `d` is genuinely
   non-constant, `TLC_CONFIG_SUBSTITUTION_NON_CONSTANT`) and caches that
   deep-normalized value for references to `d` itself only (the
@@ -202,6 +203,99 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `keepCallStack` error whose `CallStackTool` replay does not fail -- e.g. an
   invariant whose evaluation failed (the replay skips the invariants of
   states it has seen).
+
+* **Error traces regenerate states like `TLCTrace.printTrace`.** Java
+  regenerates the prefix of a trace (`getTrace`: the states before s1,
+  with `RandomEnumerableValues.reset()` and the thread's generator restored
+  afterwards) *before* it prints "The behavior up to this point is:", then
+  prints s1's predecessor, regenerates s1 from it (`Tool.getState(fp, s0)`),
+  prints s1, finds s2's action (`Tool.getState(s2, s1)`, also for an
+  incompletely specified s2) and prints s2; a trace to an initial s1 is not
+  regenerated. `Worker.doPostCondition` then regenerates the whole
+  counterexample once more after every violation reported through
+  `doNextSetErr` (invariants, implied actions, deadlock -- also the
+  deadlock a worker finds after a failed next-state evaluation, whose
+  report is suppressed), with or without POSTCONDITIONs, evaluating the
+  ALIAS on every state; if a state cannot be regenerated (different random
+  draws) the postconditions are not checked (Java's NullPointerException).
+  `Print` output and random draws follow from Java's random generators,
+  which the port mirrors exactly (`modules::RandState`): one per thread
+  (`RandomEnumerableValues.RANDOMS`), re-seeded with `fp ^ seed` whenever
+  the *current state object* (`IdThread.getCurrentState`) differs from the
+  one it was initialized for -- objects, not fingerprints: explored states
+  are identified by their trace index, regenerated ones get fresh
+  identities (`modules::CurState`); `setErrState` clears the current state
+  (`-continue` does not), `Tool.getState` and `evalAlias` (with an ALIAS)
+  set it. The main thread's generator (initial states, `processConstantDefns`)
+  is parked while workers run (`park_main_rand`; the single worker runs on
+  the main thread with its own) and used by ModelChecker's and DFID's
+  call-stack replay and the simulator's printing (`with_main_rand`). A
+  state that cannot be regenerated while printing ends TLC like Java
+  (`TLC_FAILED_TO_RECOVER_INIT`, `TLC_BUG`, exit 1). Error paths only: no
+  cost while exploring. Tests: `tests/java_order.rs`.
+* **Constant definitions are evaluated at startup**
+  (`SpecProcessor.processConstantDefns`). SANY's semantic graph
+  (`tla_front::ConstPlanEntry`, from the generator) lists, for each module
+  in `ExternalModuleTable` order (semantic order) that is not an
+  instantiated module with parameters, its constants (a configuration
+  substitution `c <- d` evaluates `d`'s body, again for every module whose
+  context lists `c`), then its zero-arity definitions in `getOpDefs()`
+  order (context insertion order; a named instance's copies in the
+  instancee's `Hashtable` order) whose module of origin qualifies, then its
+  inner modules. Each definition without a value yet that is constant-level
+  for TLC (`getLevelBound`: `TLCGet`, `CounterExample`, `Trace` count as
+  state-level) is evaluated in that order (`evalConstantDefn`: no state, no
+  cost model, not in the debugger) and its deep-normalized value cached;
+  function definitions and constructors over `Reducible` domains are made
+  explicit then (their range evaluated, so `Print`s happen and random
+  values are fixed: `Rr[i \in 1..3] == RandomElement(S)` has one value per
+  element). Failures are swallowed (evaluated again in every later module
+  listing the definition, and where it is used); the definitions of
+  `-dumpTrace`/`-loadTrace` modules are skipped (their file constants are
+  not defined yet, so Java's fail). The compiler resolves the plan after
+  compiling the spec (`Compiler::finish_with_const_plan`), compiling
+  definitions nobody references (a definition that does not compile is
+  skipped; modules with declarations get no new context). Since TLC's
+  `defns` then map such a name to its value, a POSTCONDITION naming one
+  "cannot be a constant" (`TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT` from
+  `Spec.getPostConditionSpecs`: an unexpected exception at the end of model
+  checking, the error itself in simulation, swallowed after a violation).
+  `TLCGet("level")` is 0 in a POSTCONDITION (`EvalControl.Const`).
+  Startup cost: what Java pays as well (measured: no measurable change on
+  the test-model specs and benchmarks). Tests: `tests/java_order.rs`.
+* **Functions keep TLC's domain representation.** A `FcnRcdValue` has an
+  interval domain (`intv`) only if it was built over an `IntervalValue`
+  (`[x \in 1..2 |-> e]`, its EXCEPTs, `[1..2 -> S]`'s elements,
+  `toFcnRcd` of a lambda over an interval); `:>`, `@@`, a constructor over
+  a set (`{1, 2}`), the Bags operators, `Permutations`, `RandomElement`
+  of a set of functions keep an explicit domain array also for
+  consecutive integers (`value::make_fcn`, `make_fcn_over`), so `DOMAIN`
+  prints `{1, 2}` vs `1..2`; both fingerprint, compare and work as
+  sequences alike (`FcnRcdValue.isTuple`/`toTuple` of an explicit
+  `1..n`). Tests: `tests/java_order.rs`.
+* **Wrong-kind errors use Tool's messages**: `P /\ Q` / `P \/ Q`
+  ("Attempted to evaluate an expression of form P /\ Q when P was\n<kind>."),
+  junction lists ("A non-boolean expression (<kind>) was used as a formula
+  in a conjunction."; a two-item list is told from an infix operation by
+  its layout), `~`, `=>`, `<=>` (both sides evaluated first), bounded
+  `\A`/`\E`/CHOOSE bodies (`TLC_EXPECTED_VALUE`), `{x \in S : P}`
+  (eager filter; a lazy `SetPredValue` reports "Evaluating predicate .. /
+  The evaluation of predicate .. yielded non-Boolean value."), quantifier
+  bounds that are not `Enumerable` (`getNonEnumerableErrorMsg`; CHOOSE's
+  own message), tuple patterns (`TLC_ARGUMENT_MISMATCH` for a non-tuple
+  in `\A`/`\E`/`{e : ..}`, CHOOSE's "not a set of N-tuples"), `x \in S`
+  in the initial predicate / next-state relation ("the right side of \IN
+  is not enumerable"), `DOMAIN`, `r.a` on a non-record, EXCEPT on a
+  non-function, `UNION` of a non-set (the enumerator's `Object.toString`),
+  `{x \in S : P}` over a non-set (a lazy `SetPredValue` failing when
+  enumerated), equality of a lambda (`toFcnRcd` first), unbounded `\A`/`\E`
+  (with the location), and an EXCEPT clause whose path leaves the
+  function's domain is skipped with Tool's warning
+  (`TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD`, e.g. at startup for constant
+  definitions). A lambda whose `toFcnRcd` fails while formatting
+  its own application error prints symbolically (Java recurses until a
+  StackOverflowError it swallows). Tests: `tests/java_order.rs`
+  (`wrong_kind`).
 
 ## Status / roadmap
 
@@ -331,10 +425,13 @@ Last updated 2026-11-18.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1336 pass, 0 fail, 109 ignored**, every single-worker test running under
+**1406 pass, 0 fail, 109 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 13 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 47 tests: distributed TLC, see "Distributed TLC";
+`tests/java_order.rs`, 70 tests: error-trace regeneration order, startup
+evaluation of constant definitions, function domains and wrong-kind error
+texts against Java's output, see "Parity rules";
 `tests/lazy_state_values.rs`, 13 tests: lazily represented sets kept in
 states against Java's output, see "Parity rules";
 `tests/max_set_size.rs`, 40 tests: `-maxSetSize` at every growth site and
@@ -1170,27 +1267,20 @@ own test resources are all identical.
   port's queue stays in memory and keeps them lazy. An error trace's last
   states (`s1`, `s2`: the prefix is regenerated) can therefore print
   `SUBSET S` where Java prints the enumeration, for large state spaces only.
-* Error traces with side effects: Java's `TLCTrace.printTrace` reconstructs
-  the prefix of the trace (re-evaluating the next-state relation, so `Print`
-  output appears) *before* printing "The behavior up to this point is:" and
-  the last states while printing, and `Worker.doPostCondition` reconstructs
-  the whole trace once more after it; the port prints the header first and
-  does not reconstruct again. Only `Print`/`PrintT` output (and the random
-  draws of `RandomElement` & co.) in the next-state relation differ.
-* `SpecProcessor.processConstantDefns` evaluates every zero-arity
-  constant-level definition at startup (swallowing errors); the port
-  evaluates (and caches) such a definition at its first use, except for the
-  `d` of a `CONSTANT c <- d`. Side effects (`Print`, random draws) of
-  constant definitions therefore happen at a different time.
-* Some messages of evaluation errors on values of the wrong kind are the
-  port's own: "... should be a boolean, but instead it is" (Java e.g.
-  "Attempted to evaluate an expression of form P \/ Q when P was an
-  integer."), "The bound of a quantifier must be a set" (Java "TLC
-  encountered a non-enumerable quantifier bound"), `{x \in S : P}` over a
-  non-set, and the location of an EXCEPT on a non-function
-  ("ExtendableExpr starting at ..."). The IF and CASE ones are Java's.
-* `DOMAIN` of a function built with `:>`/`@@` over consecutive integers
-  prints as `1..2` (Java `{1, 2}`).
+* Remaining evaluation-timing details: a definition that `LOCAL INSTANCE`
+  (or an instance without substitutions) copies is evaluated again at
+  startup like in Java (its `Print`s and draws), but the port keeps the
+  first value for both copies; `[M] c <- d` substitutions are not part of
+  the startup evaluation; with several workers, the liveness checker's
+  regeneration of a counterexample can print a different number of
+  `Print`s than Java's (its prefix runs on an executor thread
+  concurrently with the cycle); `TLCExt!Trace` evaluated in a state
+  constraint regenerates the explored state once more than Java; DFID's
+  call-stack replay of the initial states does not re-check the states
+  that were not checked before the failure.
+* `x' \in SUBSET 3` (a lazy set whose elements cannot be computed) is
+  reported with the nested expressions where Java reports
+  "TLC was unable to fingerprint" (FingerprintException of the replay).
 * `-simulate -continue`: the state counts in the summary after each violation
   are those at the time it is printed (Java's worker threads race ahead of the
   printing main thread).

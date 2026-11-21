@@ -713,17 +713,38 @@ impl LambdaFcn {
     /// `Values.ppr(FcnLambdaValue.toString())`: the expanded function
     /// (`toFcnRcd`), or the symbolic form if it cannot be computed.
     fn java_string(&self) -> String {
+        thread_local! {
+            static IN_TO_FCN_RCD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        // Formatting the error of an application inside toFcnRcd formats
+        // this function again: Java recurses until a StackOverflowError,
+        // which the innermost toString swallows (the symbolic form).
+        if IN_TO_FCN_RCD.with(|c| c.get()) {
+            return self
+                .terse_string()
+                .unwrap_or_else(|| fcn_desc(&self.domain));
+        }
+        IN_TO_FCN_RCD.with(|c| c.set(true));
         let explicit = (|| -> VResult<Value> {
             let dom = self.domain.elements()?;
             let mut vals = Vec::with_capacity(dom.len());
             for d in dom.iter() {
                 vals.push(self.apply(d)?);
             }
+            if let Value::Interval(lo, hi) = self.domain {
+                if lo <= hi {
+                    return Ok(crate::value::make_interval_fcn(lo, vals));
+                }
+            }
             crate::value::make_fcn(dom.to_vec(), vals)
         })();
+        IN_TO_FCN_RCD.with(|c| c.set(false));
         match explicit {
             Ok(v) => ppr(&v),
-            Err(_) => fcn_desc(&self.domain),
+            // FcnLambdaValue.toString: the symbolic form.
+            Err(_) => self
+                .terse_string()
+                .unwrap_or_else(|| fcn_desc(&self.domain)),
         }
     }
 
@@ -895,6 +916,45 @@ struct FilterPred {
 
 impl PredFn for FilterPred {
     fn test(&self, v: &Value) -> VResult<bool> {
+        self.eval_pred(v, false)
+    }
+    fn test_member(&self, v: &Value) -> VResult<bool> {
+        self.eval_pred(v, true)
+    }
+    fn describe(&self) -> String {
+        "...".into()
+    }
+}
+
+/// SetOfTuplesValue-style membership in a tuple-pattern filter failed.
+#[cold]
+#[inline(never)]
+fn not_tuple_member_err(v: &Value, n: usize) -> EvalError {
+    gen_err(format!(
+        "Attempted to check if the value:\n{}\nis an element of a set of {}-tuples.",
+        ppr(v),
+        n
+    ))
+}
+
+/// The predicate of `{x \in S : P}` yielded a non-boolean.
+#[cold]
+#[inline(never)]
+fn filter_non_bool_err(spec: &Spec, body: &IrRef, member: bool) -> EvalError {
+    gen_err(format!(
+        "{} {} yielded non-Boolean value.",
+        if member {
+            "The evaluation of predicate"
+        } else {
+            "Evaluating predicate"
+        },
+        node_string(spec, body)
+    ))
+}
+
+impl FilterPred {
+    /// `SetPredValue.member` (`member`) / its enumerator: the predicate of `v`.
+    fn eval_pred(&self, v: &Value, member: bool) -> VResult<bool> {
         let s0 = self
             .s0
             .as_ref()
@@ -910,7 +970,10 @@ impl PredFn for FilterPred {
         let env = match self.tuple {
             None => self.env.push(v.clone()),
             Some(n) => {
-                let t = v.as_seq()?.ok_or_else(|| gen_err("Expected tuple"))?;
+                let t = match v.as_seq()? {
+                    Some(t) if t.len() == n => t,
+                    _ => return Err(not_tuple_member_err(v, n)),
+                };
                 let mut e = self.env.clone();
                 for k in 0..n {
                     e = e.push(t[k].clone());
@@ -918,13 +981,15 @@ impl PredFn for FilterPred {
                 e
             }
         };
-        if crate::coverage::on() {
-            return crate::coverage::with_cur(self.cm, || eval_bool(&ctx, &self.body, &env));
+        let r = if crate::coverage::on() {
+            crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env))
+        } else {
+            eval(&ctx, &self.body, &env)
+        }?;
+        match r {
+            Value::Bool(b) => Ok(b),
+            _ => Err(filter_non_bool_err(&self.spec, &self.body, member)),
         }
-        eval_bool(&ctx, &self.body, &env)
-    }
-    fn describe(&self) -> String {
-        "...".into()
     }
 }
 
@@ -938,14 +1003,6 @@ pub fn eval_bool(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<bool> {
             v.type_name(),
             ppr(&v)
         ))),
-    }
-}
-
-#[inline]
-fn expect_bool(v: Value, what: &str) -> VResult<bool> {
-    match v {
-        Value::Bool(b) => Ok(b),
-        v => Err(not_bool_err(v, what)),
     }
 }
 
@@ -988,13 +1045,111 @@ fn node_string(spec: &Spec, ir: &IrRef) -> String {
     crate::checker::location(spec, ir)
 }
 
+/// Is `ir` (an `And`/`Or`) an infix `P /\ Q` / `P \/ Q` (OPCODE_land /
+/// OPCODE_lor) rather than a junction list (OPCODE_cl / OPCODE_dl)? An infix
+/// operation starts where its left operand does, a list at its bullet.
+fn is_infix_junction(ir: &IrRef, items: &[IrRef]) -> bool {
+    if items.len() != 2 {
+        return false;
+    }
+    if (items[0].span.line, items[0].span.col) == (ir.span.line, ir.span.col) {
+        return true;
+    }
+    // A parenthesized left operand: a two-item list has its items aligned
+    // on separate lines.
+    !(items[1].span.line > items[0].span.line && items[1].span.col == items[0].span.col)
+}
+
+/// Tool OPCODE_land / OPCODE_lor / OPCODE_cl / OPCODE_dl: item `i` of the
+/// `And`/`Or` `ir` evaluated to the non-boolean `v`.
 #[cold]
 #[inline(never)]
-fn not_bool_err(v: Value, what: &str) -> EvalError {
+fn junction_err(
+    ctx: &Ctx,
+    ir: &IrRef,
+    items: &[IrRef],
+    i: usize,
+    v: &Value,
+    conj: bool,
+) -> EvalError {
+    if is_infix_junction(ir, items) {
+        gen_err(format!(
+            "Attempted to evaluate an expression of form P {} Q when {} was\n{}.\n{}",
+            if conj { "/\\" } else { "\\/" },
+            if i == 0 { "P" } else { "Q" },
+            kind_string(v),
+            crate::checker::location(ctx.spec, ir)
+        ))
+    } else {
+        gen_err(format!(
+            "A non-boolean expression ({}) was used as a formula in a {}.\n{}",
+            kind_string(v),
+            if conj { "conjunction" } else { "disjunction" },
+            node_string(ctx.spec, &items[i])
+        ))
+    }
+}
+
+/// Tool OPCODE_lnot.
+#[cold]
+#[inline(never)]
+fn not_err(ctx: &Ctx, ir: &IrRef, v: &Value) -> EvalError {
     gen_err(format!(
-        "{} should be a boolean, but instead it is:\n{}",
-        what,
-        ppr(&v)
+        "Attempted to apply the operator ~ to a non-boolean\n({})\n{}",
+        kind_string(v),
+        crate::checker::location(ctx.spec, ir)
+    ))
+}
+
+/// Tool OPCODE_implies: `P` (`left`) or `Q` evaluated to the non-boolean `v`.
+#[cold]
+#[inline(never)]
+fn implies_err(ctx: &Ctx, ir: &IrRef, left: bool, v: &Value) -> EvalError {
+    gen_err(format!(
+        "Attempted to evaluate an expression of form P => Q when {} was\n{}.\n{}",
+        if left { "P" } else { "Q" },
+        kind_string(v),
+        crate::checker::location(ctx.spec, ir)
+    ))
+}
+
+/// Tool OPCODE_be / OPCODE_bf / OPCODE_bc: the body of the quantifier or
+/// CHOOSE `ir` is not a boolean (`TLC_EXPECTED_VALUE`).
+#[cold]
+#[inline(never)]
+fn expected_bool_err(ctx: &Ctx, ir: &IrRef) -> EvalError {
+    EvalError::assert_code(
+        crate::ec::TLC_EXPECTED_VALUE,
+        vec!["boolean".into(), crate::checker::location(ctx.spec, ir)],
+    )
+}
+
+/// OPCODE_equiv: `P <=> Q` with P or Q not a boolean.
+#[cold]
+#[inline(never)]
+fn equiv_err(ctx: &Ctx, ir: &IrRef) -> EvalError {
+    gen_err(format!(
+        "Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.\n{}",
+        crate::checker::location(ctx.spec, ir)
+    ))
+}
+
+#[inline]
+fn quant_body(ctx: &Ctx, ir: &IrRef, v: Value) -> VResult<bool> {
+    match v {
+        Value::Bool(b) => Ok(b),
+        _ => Err(expected_bool_err(ctx, ir)),
+    }
+}
+
+/// Tool OPCODE_sso: the predicate `p` of `{x \in S : P}` is not a boolean.
+#[cold]
+#[inline(never)]
+pub(crate) fn filter_pred_err(spec: &Spec, p: &IrRef, v: &Value) -> EvalError {
+    gen_err(format!(
+        "Attempted to evaluate an expression of form {{x \\in S : P(x)}} when P was {}.\n{}",
+        kind_string(v),
+        node_string(spec, p)
     ))
 }
 
@@ -1091,6 +1246,38 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
 /// The form of `v` stored in a state: TLC stores the value as evaluated and
 /// normalizes in place what `fingerPrint` normalizes (unnormalized
 /// enumerated sets, records); lazy sets stay lazy (see `normalize_deep`).
+/// The value TLC computes for a constant definition: a function
+/// constructor over a `Reducible` domain is an explicit `FcnRcdValue`
+/// (its range evaluated when it is constructed), also inside tuples and
+/// records; the port's lazy functions are made explicit like that.
+pub fn eager_constant_value(v: Value) -> VResult<Value> {
+    Ok(match &v {
+        Value::FcnLambda(f) if !f.keeps_lambda() => eager_constant_value(v.to_explicit_fcn()?)?,
+        Value::Tuple(t) if t.iter().any(has_eager_lambda) => Value::tuple(
+            t.iter()
+                .map(|x| eager_constant_value(x.clone()))
+                .collect::<VResult<Vec<_>>>()?,
+        ),
+        Value::Record(r) if r.values.iter().any(has_eager_lambda) => Value::record(
+            r.names
+                .iter()
+                .zip(r.values.iter())
+                .map(|(n, x)| Ok((*n, eager_constant_value(x.clone())?)))
+                .collect::<VResult<Vec<_>>>()?,
+        ),
+        _ => v,
+    })
+}
+
+fn has_eager_lambda(v: &Value) -> bool {
+    match v {
+        Value::FcnLambda(f) => !f.keeps_lambda(),
+        Value::Tuple(t) => t.iter().any(has_eager_lambda),
+        Value::Record(r) => r.values.iter().any(has_eager_lambda),
+        _ => false,
+    }
+}
+
 pub fn state_value(v: Value) -> VResult<Value> {
     Ok(normalize_deep(&v)?.unwrap_or(v))
 }
@@ -1229,24 +1416,53 @@ infinite number of cases. Note that TLC handles set membership like T \\subseteq
     Some(head + &body)
 }
 
-fn force_set(v: &Value, what: &str) -> VResult<Arc<Vec<Value>>> {
-    if !v.is_set() {
-        return Err(gen_err(format!(
-            "{} must be a set, but instead it is:\n{}",
-            what,
-            ppr(v)
-        )));
+thread_local! {
+    /// The bound of the CHOOSE being evaluated (its address) and the
+    /// CHOOSE's location: a non-enumerable bound is reported with CHOOSE's
+    /// own message.
+    static CHOOSE_BOUND: std::cell::Cell<(usize, tla_front::ast::Span, u32)> =
+        const { std::cell::Cell::new((0, tla_front::ast::Span { line: 0, col: 0, end_line: 0, end_col: 0 }, 0)) };
+}
+
+/// The elements of the quantifier bound `set` (the value of `bound`):
+/// Tool.contexts fails with `getNonEnumerableErrorMsg` (OPCODE_bc: its own
+/// message) if it is not `Enumerable`.
+fn force_set(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<Arc<Vec<Value>>> {
+    if !set.is_set() || !set.is_enumerable() {
+        return Err(non_enumerable_bound_err(ctx, set, bound));
     }
-    v.to_set_vec()
+    set.to_set_vec()
+}
+
+#[cold]
+#[inline(never)]
+fn non_enumerable_bound_err(ctx: &Ctx, set: &Value, bound: &IrRef) -> EvalError {
+    let (b, span, module) = CHOOSE_BOUND.with(|c| c.get());
+    if b == Arc::as_ptr(bound) as usize {
+        let loc = Ir::new(IrKind::Lit(Value::Bool(true)), span, module);
+        return gen_err(format!(
+            "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.\n{}",
+            crate::checker::location(ctx.spec, &loc)
+        ));
+    }
+    if let Some(msg) = non_enumerable_bound_msg(ctx, set, bound) {
+        return gen_err(msg);
+    }
+    // Value.getNonEnumerableErrorMsg
+    gen_err(format!(
+        "TLC encountered a non-enumerable quantifier bound\n{}.\n{}",
+        ppr(set),
+        node_string(ctx.spec, bound)
+    ))
 }
 
 /// [`force_set`] in `elements()` order (`Ordering.UNDEFINED`).
 #[cold]
-fn force_set_undefined(v: &Value) -> VResult<Arc<Vec<Value>>> {
-    if !v.is_set() {
-        return force_set(v, "The bound of a quantifier");
+fn force_set_undefined(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<Arc<Vec<Value>>> {
+    if !set.is_set() || !set.is_enumerable() {
+        return Err(non_enumerable_bound_err(ctx, set, bound));
     }
-    Ok(Arc::new(v.elements()?))
+    Ok(Arc::new(set.elements()?))
 }
 
 /// Enumerate all bindings of `bounds`, calling `f` with the extended env.
@@ -1260,11 +1476,7 @@ pub(crate) fn bound_elems(ctx: &Ctx, b: &BoundIr, env: &Env) -> VResult<Arc<Vec<
 
 /// [`bound_elems`] of an evaluated bound set.
 pub(crate) fn bound_set_elems(ctx: &Ctx, b: &BoundIr, set: &Value) -> VResult<Arc<Vec<Value>>> {
-    let set = set.clone();
-    if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
-        return Err(gen_err(msg));
-    }
-    force_set(&set, "The bound of a quantifier")
+    force_set(ctx, set, b.set())
 }
 
 pub fn for_each_binding(
@@ -1374,13 +1586,10 @@ fn for_each_binding0(
     }
     let b = &bounds[0];
     let set = eval(ctx, b.set(), env)?;
-    if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
-        return Err(gen_err(msg));
-    }
     let elems = if undefined {
-        force_set_undefined(&set)?
+        force_set_undefined(ctx, &set, b.set())?
     } else {
-        force_set(&set, "The bound of a quantifier")?
+        force_set(ctx, &set, b.set())?
     };
     if let Some(sets) = sets {
         crate::coverage::elements_created(&set, &elems);
@@ -1388,21 +1597,9 @@ fn for_each_binding0(
     }
     match b {
         BoundIr::Names(n, _) => bind_names(ctx, *n, &elems, &bounds[1..], env, f),
-        BoundIr::Tuple(n, _) => {
+        BoundIr::Tuple(n, set) => {
             for e in elems.iter() {
-                let t = e.as_seq()?.ok_or_else(|| {
-                    gen_err(format!(
-                        "Attempted to bind a tuple pattern to non-tuple {}",
-                        ppr(e)
-                    ))
-                })?;
-                if t.len() != *n {
-                    return Err(gen_err(format!(
-                        "Tuple pattern of length {} bound to {}",
-                        n,
-                        ppr(e)
-                    )));
-                }
+                let t = tuple_binding(ctx, set, e, *n)?;
                 let mut env2 = env.clone();
                 for v in t.iter() {
                     env2 = env2.push(v.clone());
@@ -1432,13 +1629,10 @@ fn for_each_binding_multi(
     let mut bsets: Vec<Value> = vec![];
     for b in bounds {
         let set = eval(ctx, b.set(), env)?;
-        if let Some(msg) = non_enumerable_bound_msg(ctx, &set, b.set()) {
-            return Err(gen_err(msg));
-        }
         let elems = if undefined {
-            force_set_undefined(&set)?
+            force_set_undefined(ctx, &set, b.set())?
         } else {
-            force_set(&set, "The bound of a quantifier")?
+            force_set(ctx, &set, b.set())?
         };
         match b {
             BoundIr::Names(n, _) => {
@@ -1471,19 +1665,7 @@ fn for_each_binding_multi(
             if *arity == 0 {
                 env2 = env2.push(e.clone());
             } else {
-                let t = e.as_seq()?.ok_or_else(|| {
-                    gen_err(format!(
-                        "Attempted to bind a tuple pattern to non-tuple {}",
-                        ppr(e)
-                    ))
-                })?;
-                if t.len() != *arity {
-                    return Err(gen_err(format!(
-                        "Tuple pattern of length {} bound to {}",
-                        arity,
-                        ppr(e)
-                    )));
-                }
+                let t = tuple_binding(ctx, multi_bound(bounds, k), e, *arity)?;
                 for v in t.iter() {
                     env2 = env2.push(v.clone());
                 }
@@ -1504,6 +1686,63 @@ fn for_each_binding_multi(
                 return Ok(true);
             }
         }
+    }
+}
+
+/// The bound expression of the `k`-th variable slot of `bounds` (a name
+/// of `Names(n, _)` takes one slot each, a tuple pattern one).
+fn multi_bound(bounds: &[BoundIr], k: usize) -> &IrRef {
+    let mut i = 0;
+    for b in bounds {
+        let n = match b {
+            BoundIr::Names(n, _) => *n,
+            BoundIr::Tuple(..) => 1,
+        };
+        if k < i + n {
+            return b.set();
+        }
+        i += n;
+    }
+    bounds[bounds.len() - 1].set()
+}
+
+/// The components of the element `e` of the bound `bound` of a tuple
+/// pattern `<<x1, ..., xN>> \in S`: `ContextEnumerator` requires a
+/// `TupleValue` of N elements (`TLC_ARGUMENT_MISMATCH`), CHOOSE
+/// (OPCODE_bc) anything `toTuple` turns into one.
+#[inline]
+fn tuple_binding(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<Arc<Vec<Value>>> {
+    // A tuple of the pattern's length binds in both cases below.
+    if let Value::Tuple(t) = e {
+        if t.len() == n {
+            return Ok(t.clone());
+        }
+    }
+    tuple_binding_slow(ctx, bound, e, n)
+}
+
+#[cold]
+#[inline(never)]
+fn tuple_binding_slow(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<Arc<Vec<Value>>> {
+    let (b, span, module) = CHOOSE_BOUND.with(|c| c.get());
+    if b == Arc::as_ptr(bound) as usize {
+        if let Some(t) = e.as_seq()? {
+            if t.len() == n {
+                return Ok(t);
+            }
+        }
+        let loc = Ir::new(IrKind::Lit(Value::Bool(true)), span, module);
+        return Err(gen_err(format!(
+            "Attempted to compute the value of an expression of form\nCHOOSE <<x1, ... , xN>> \\in S: P, but S was not a set\nof N-tuples.\n{}",
+            crate::checker::location(ctx.spec, &loc)
+        )));
+    }
+    match e {
+        Value::Tuple(t) if t.len() == n => Ok(t.clone()),
+        _ => Err(EvalError::assert_code(
+            crate::ec::TLC_ARGUMENT_MISMATCH,
+            vec![String::new()],
+        )),
     }
 }
 
@@ -2336,14 +2575,34 @@ fn with_keep_lazy_as<R>(on: bool, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Tool OPCODE_fa (or OPCODE_rs for `r.a`, compiled to an application to a
+/// string literal spanning the whole expression): `fv` is not a function.
+#[cold]
+#[inline(never)]
+fn non_fcn_err(ctx: &Ctx, ir: &IrRef, fv: &Value) -> EvalError {
+    if let IrKind::FunApp(_, a) = &ir.kind {
+        if let IrKind::Lit(f @ Value::Str(_)) = &a.kind {
+            if a.span == ir.span {
+                return gen_err(format!(
+                    "Attempted to select field {} from a non-record value {}\n{}",
+                    ppr(f),
+                    ppr(fv),
+                    crate::checker::location(ctx.spec, ir)
+                ));
+            }
+        }
+    }
+    gen_err(format!(
+        "A non-function ({}) was applied as a function.\n{}",
+        kind_string(fv),
+        crate::checker::location(ctx.spec, ir)
+    ))
+}
+
 /// Tool.evalAppl OPCODE_fa: apply `fv` to `arg`.
 fn apply_value(ctx: &Ctx, ir: &IrRef, fv: Value, arg: &Value) -> VResult<Value> {
     if !fv.is_fcn_like() {
-        return Err(gen_err(format!(
-            "A non-function ({}) was applied as a function.\n{}",
-            kind_string(&fv),
-            crate::checker::location(ctx.spec, ir)
-        )));
+        return Err(non_fcn_err(ctx, ir, &fv));
     }
     fv.apply(arg)
 }
@@ -2429,25 +2688,29 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Call(id, args) => eval_call(ctx, *id, args, env),
         Builtin(b, args) => eval_builtin_ir(ctx, ir, *b, args, env),
         And(items) => {
-            for i in items {
-                if !expect_bool(eval(ctx, i, env)?, "A conjunct of a conjunction")? {
-                    return Ok(FALSE);
+            for (i, it) in items.iter().enumerate() {
+                match eval(ctx, it, env)? {
+                    Value::Bool(true) => {}
+                    Value::Bool(false) => return Ok(FALSE),
+                    v => return Err(junction_err(ctx, ir, items, i, &v, true)),
                 }
             }
             Ok(TRUE)
         }
         Or(items) => {
-            for i in items {
-                if expect_bool(eval(ctx, i, env)?, "A disjunct of a disjunction")? {
-                    return Ok(TRUE);
+            for (i, it) in items.iter().enumerate() {
+                match eval(ctx, it, env)? {
+                    Value::Bool(false) => {}
+                    Value::Bool(true) => return Ok(TRUE),
+                    v => return Err(junction_err(ctx, ir, items, i, &v, false)),
                 }
             }
             Ok(FALSE)
         }
-        Not(a) => Ok(Value::Bool(!expect_bool(
-            eval(ctx, a, env)?,
-            "The argument of ~",
-        )?)),
+        Not(a) => match eval(ctx, a, env)? {
+            Value::Bool(b) => Ok(Value::Bool(!b)),
+            v => Err(not_err(ctx, ir, &v)),
+        },
         Eq(a, b) => Ok(Value::Bool(eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
         Neq(a, b) => Ok(Value::Bool(
             !eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?,
@@ -2588,6 +2851,11 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         RecFcn(id) => {
             let op = &ctx.spec.ops[*id];
+            // A constant function definition evaluated at startup
+            // (SpecProcessor.processConstantDefns).
+            if let Some(v) = op.cached.get() {
+                return Ok(v.clone());
+            }
             let (bounds, body) = op.fcn.as_ref().unwrap();
             make_lambda_fcn(ctx, bounds, body, &Env::empty())
         }
@@ -2644,32 +2912,48 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             s1: ctx.s1.snapshot(),
         }))),
         And(items) => {
-            for i in items {
-                if !expect_bool(eval(ctx, i, env)?, "A conjunct of a conjunction")? {
-                    return Ok(FALSE);
+            for (i, it) in items.iter().enumerate() {
+                match eval(ctx, it, env)? {
+                    Value::Bool(true) => {}
+                    Value::Bool(false) => return Ok(FALSE),
+                    v => return Err(junction_err(ctx, ir, items, i, &v, true)),
                 }
             }
             Ok(TRUE)
         }
         Or(items) => {
-            for i in items {
-                if expect_bool(eval(ctx, i, env)?, "A disjunct of a disjunction")? {
-                    return Ok(TRUE);
+            for (i, it) in items.iter().enumerate() {
+                match eval(ctx, it, env)? {
+                    Value::Bool(false) => {}
+                    Value::Bool(true) => return Ok(TRUE),
+                    v => return Err(junction_err(ctx, ir, items, i, &v, false)),
                 }
             }
             Ok(FALSE)
         }
-        Not(a) => Ok(Value::Bool(!expect_bool(eval(ctx, a, env)?, "The argument of ~")?)),
+        Not(a) => match eval(ctx, a, env)? {
+            Value::Bool(b) => Ok(Value::Bool(!b)),
+            v => Err(not_err(ctx, ir, &v)),
+        },
         Implies(a, b) => {
-            if !expect_bool(eval(ctx, a, env)?, "The left side of =>")? {
-                return Ok(TRUE);
+            match eval(ctx, a, env)? {
+                Value::Bool(false) => return Ok(TRUE),
+                Value::Bool(true) => {}
+                v => return Err(implies_err(ctx, ir, true, &v)),
             }
-            Ok(Value::Bool(expect_bool(eval(ctx, b, env)?, "The right side of =>")?))
+            match eval(ctx, b, env)? {
+                Value::Bool(y) => Ok(Value::Bool(y)),
+                v => Err(implies_err(ctx, ir, false, &v)),
+            }
         }
         Equiv(a, b) => {
-            let x = expect_bool(eval(ctx, a, env)?, "The left side of <=>")?;
-            let y = expect_bool(eval(ctx, b, env)?, "The right side of <=>")?;
-            Ok(Value::Bool(x == y))
+            // OPCODE_equiv: both sides are evaluated before they are checked.
+            let x = eval(ctx, a, env)?;
+            let y = eval(ctx, b, env)?;
+            match (x, y) {
+                (Value::Bool(x), Value::Bool(y)) => Ok(Value::Bool(x == y)),
+                _ => Err(equiv_err(ctx, ir)),
+            }
         }
         Eq(a, b) => Ok(Value::Bool(eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
         Neq(a, b) => Ok(Value::Bool(!eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
@@ -2711,7 +2995,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Forall(bounds, body) => {
             let mut res = true;
             for_each_binding(ctx, bounds, env, &mut |e| {
-                if !expect_bool(eval(ctx, body, e)?, "The body of \\A")? {
+                if !quant_body(ctx, ir, eval(ctx, body, e)?)? {
                     res = false;
                     return Ok(false);
                 }
@@ -2722,7 +3006,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Exists(bounds, body) => {
             let mut res = false;
             for_each_binding(ctx, bounds, env, &mut |e| {
-                if expect_bool(eval(ctx, body, e)?, "The body of \\E")? {
+                if quant_body(ctx, ir, eval(ctx, body, e)?)? {
                     res = true;
                     return Ok(false);
                 }
@@ -2732,8 +3016,9 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Choose(b, body) => {
             let mut found = None;
+            CHOOSE_BOUND.with(|c| c.set((Arc::as_ptr(b.set()) as usize, ir.span, ir.module)));
             for_each_binding_direct(ctx, std::slice::from_ref(b), env, &mut |e| {
-                if expect_bool(eval(ctx, body, e)?, "The body of CHOOSE")? {
+                if quant_body(ctx, ir, eval(ctx, body, e)?)? {
                     // Recover the bound value(s).
                     found = Some(match b {
                         BoundIr::Names(1, _) => lookup(ctx, e, 0)?,
@@ -2769,12 +3054,6 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         SetFilter(b, p) => {
             let set = eval(ctx, b.set(), env)?;
-            if !set.is_set() {
-                return Err(gen_err(format!(
-                    "Attempted to compute the subset of a value that is not a set:\n{}",
-                    ppr(&set)
-                )));
-            }
             // Tool OPCODE_sso: a Reducible S (enumerated set / interval) is
             // filtered eagerly in S's enumeration order; anything else becomes a
             // lazy SetPredValue (membership evaluates P only for that element).
@@ -2808,7 +3087,11 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                             e
                         }
                     };
-                    if expect_bool(eval(ctx, p, &e)?, "The predicate of a set filter")? {
+                    let pv = eval(ctx, p, &e)?;
+                    let Value::Bool(pb) = pv else {
+                        return Err(filter_pred_err(ctx.spec, p, &pv));
+                    };
+                    if pb {
                         crate::value::vv_push(&mut out, x, lim)?;
                     }
                 }
@@ -2859,11 +3142,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             let fv = eval(ctx, f, env)?;
             let arg = eval(ctx, a, env)?;
             if !fv.is_fcn_like() {
-                return Err(gen_err(format!(
-                    "A non-function ({}) was applied as a function.\n{}",
-                    kind_string(&fv),
-                    crate::checker::location(ctx.spec, ir)
-                )));
+                return Err(non_fcn_err(ctx, ir, &fv));
             }
             fv.apply(&arg)
         }
@@ -2871,6 +3150,9 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             let arg = eval(ctx, a, env)?;
             // Fast path for recursive function definitions.
             if let RecFcn(id) = &f.kind {
+                if let Some(fv) = ctx.spec.ops[*id].cached.get() {
+                    return fv.apply(&arg);
+                }
                 let (bounds, body) = ctx.spec.ops[*id].fcn.as_ref().unwrap();
                 let dom = fcn_domain(ctx, bounds, &Env::empty())?;
                 if !dom.member(&arg)? {
@@ -2886,11 +3168,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             let fv = eval(ctx, f, env)?;
             if !fv.is_fcn_like() {
                 // Tool.evalAppl OPCODE_fa
-                return Err(gen_err(format!(
-                    "A non-function ({}) was applied as a function.\n{}",
-                    kind_string(&fv),
-                    crate::checker::location(ctx.spec, ir)
-                )));
+                return Err(non_fcn_err(ctx, ir, &fv));
             }
             fv.apply(&arg)
         }
@@ -2921,7 +3199,11 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                         PathElem::Index(i) => eval(ctx, i, env),
                     })
                     .collect::<VResult<Vec<_>>>()?;
-                cur = except_update(ctx, &cur, &keys, val, env)?;
+                match except_update(ctx, &cur, &keys, val, env)? {
+                    Some(v) => cur = v,
+                    // Tool OPCODE_exc: `result.select(lhs) == null`.
+                    None => except_unknown_field(ctx, f)?,
+                }
             }
             crate::value::terse_except(&base, &cur);
             Ok(cur)
@@ -3210,9 +3492,29 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
     }
 }
 
-fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env) -> VResult<Value> {
+/// `MP.printWarning(TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, args[0])`.
+#[cold]
+#[inline(never)]
+fn except_unknown_field(ctx: &Ctx, f: &IrRef) -> VResult<()> {
+    crate::mp::print_warning(
+        crate::ec::TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD,
+        &[node_string(ctx.spec, f)],
+    )
+    .map_err(|w| EvalError::assert_code(w.code, w.params))
+}
+
+/// One clause `![k1]..[kn] = val` of an EXCEPT on `cur`; None if the path
+/// leaves the functions' domains (`Value.select` is null: TLC skips the
+/// clause with a warning).
+fn except_update(
+    ctx: &Ctx,
+    cur: &Value,
+    keys: &[Value],
+    val: &IrRef,
+    env: &Env,
+) -> VResult<Option<Value>> {
     if keys.is_empty() {
-        return eval(ctx, val, &env.push(cur.clone()));
+        return eval(ctx, val, &env.push(cur.clone())).map(Some);
     }
     let k = &keys[0];
     match cur {
@@ -3221,25 +3523,31 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                 if *i >= 1 && (*i as usize) <= t.len() {
                     let mut v = (**t).clone();
                     let idx = *i as usize - 1;
-                    v[idx] = except_update(ctx, &t[idx], &keys[1..], val, env)?;
-                    return Ok(Value::tuple(v));
+                    let Some(n) = except_update(ctx, &t[idx], &keys[1..], val, env)? else {
+                        return Ok(None);
+                    };
+                    v[idx] = n;
+                    return Ok(Some(Value::tuple(v)));
                 }
             }
-            Ok(cur.clone())
+            Ok(None)
         }
         Value::Record(r) => {
             if let Value::Str(s) = k {
                 if let Some(i) = r.names.iter().position(|n| n == s) {
                     let mut values = r.values.clone();
-                    values[i] = except_update(ctx, &r.values[i], &keys[1..], val, env)?;
-                    return Ok(Value::Record(Arc::new(crate::value::Record {
+                    let Some(n) = except_update(ctx, &r.values[i], &keys[1..], val, env)? else {
+                        return Ok(None);
+                    };
+                    values[i] = n;
+                    return Ok(Some(Value::Record(Arc::new(crate::value::Record {
                         names: r.names.clone(),
                         values,
                         order: r.order.clone(),
-                    })));
+                    }))));
                 }
             }
-            Ok(cur.clone())
+            Ok(None)
         }
         Value::Fcn(f) => {
             let idx = match &f.domain {
@@ -3253,29 +3561,34 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
             match idx {
                 Some(i) => {
                     let mut values = f.values.clone();
-                    values[i] = except_update(ctx, &f.values[i], &keys[1..], val, env)?;
+                    let Some(n) = except_update(ctx, &f.values[i], &keys[1..], val, env)? else {
+                        return Ok(None);
+                    };
+                    values[i] = n;
                     let domain = match &f.domain {
                         FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
                         FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
                     };
-                    Ok(Value::Fcn(Arc::new(Fcn { domain, values })))
+                    Ok(Some(Value::Fcn(Arc::new(Fcn { domain, values }))))
                 }
-                None => Ok(cur.clone()),
+                None => Ok(None),
             }
         }
         Value::FcnLambda(f) => {
             // Finite domain: materialize (TLC normalizes too). Infinite domain:
             // record the override like FcnLambdaValue.excepts.
             if !f.domain().member(k)? {
-                return Ok(cur.clone());
+                return Ok(None);
             }
             let old = f.apply(k)?;
-            let new = except_update(ctx, &old, &keys[1..], val, env)?;
+            let Some(new) = except_update(ctx, &old, &keys[1..], val, env)? else {
+                return Ok(None);
+            };
             match f.as_any().downcast_ref::<LambdaFcn>() {
                 Some(l) => {
                     let mut excepts = l.excepts.clone();
                     excepts.push((k.clone(), new));
-                    Ok(Value::FcnLambda(Arc::new(LambdaFcn {
+                    Ok(Some(Value::FcnLambda(Arc::new(LambdaFcn {
                         spec: l.spec.clone(),
                         domain: l.domain.clone(),
                         bounds: l.bounds.clone(),
@@ -3288,13 +3601,14 @@ fn except_update(ctx: &Ctx, cur: &Value, keys: &[Value], val: &IrRef, env: &Env)
                         cm: l.cm,
                         keep_lazy: l.keep_lazy,
                         memo: l.memo.clone(),
-                    })))
+                    }))))
                 }
                 None => Err(gen_err("EXCEPT on this function value is not supported")),
             }
         }
+        // Value.select / Value.takeExcept of a non-function.
         _ => Err(gen_err(format!(
-            "Attempted to apply EXCEPT to the value\n{}\nwhich is not a function.",
+            "Attempted to apply EXCEPT construct to the value {}.",
             ppr(cur)
         ))),
     }

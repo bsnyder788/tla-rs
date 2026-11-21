@@ -1,0 +1,16 @@
+Computing initial states...
+<<"init", 731>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"next", 0, 268>>
+<<"next", 1, 570>>
+<<"next", 2, 939>>
+<<"next", 3, 414>>
+<<"next", 4, 142>>
+<<"post", 0>>
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+6 states generated, 6 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).

@@ -1,0 +1,42 @@
+Computing initial states...
+<<"init", 731>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"next", 0, 268>>
+<<"next", 1, 570>>
+<<"next", 2, 939>>
+<<"next", 3, 414>>
+<<"next", 4, 142>>
+Error: Deadlock reached.
+<<"init", 731>>
+<<"next", 0, 268>>
+<<"next", 1, 570>>
+<<"next", 2, 939>>
+<<"next", 3, 414>>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+State 2: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 1
+/\ y = 1
+State 3: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 2
+/\ y = 1
+State 4: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 3
+/\ y = 1
+State 5: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 4
+/\ y = 3
+<<"next", 4, 142>>
+State 6: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 5
+/\ y = 1
+<<"init", 142>>
+<<"next", 0, 268>>
+<<"next", 1, 570>>
+<<"next", 2, 939>>
+<<"next", 3, 414>>
+<<"next", 4, 142>>
+6 states generated, 6 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.

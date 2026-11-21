@@ -1,0 +1,3 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 18 of module equiv failed.
+Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.
+line 4, col 9 to line 4, col 18 of module equiv

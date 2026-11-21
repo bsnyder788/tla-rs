@@ -1,0 +1,6 @@
+Error: Evaluating assumption line 4, col 9 to line 4, col 39 of module fcn_tuple_param failed.
+In applying the function
+[<<a, b>> \in {1} |-> <expression line 4, col 31 to line 4, col 31 of module fcn_tuple_param>],
+the first argument is:
+1
+which does not match its formal parameter.

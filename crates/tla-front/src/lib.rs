@@ -19,6 +19,7 @@ pub mod varorder;
 pub mod xml;
 pub mod xsd;
 
+pub use generator::ConstPlanEntry;
 pub use varorder::java_variable_order;
 
 use ast::{Module, Unit};

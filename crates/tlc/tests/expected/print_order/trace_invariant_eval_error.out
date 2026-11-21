@@ -1,0 +1,35 @@
+Computing initial states...
+<<"init", 731>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"next", 0, 268>>
+<<"next", 1, 570>>
+<<"next", 2, 939>>
+Error: Evaluating invariant Bad failed.
+Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.IntValue tlc2.module.Naturals.Plus(tlc2.value.impl.IntValue,tlc2.value.impl.IntValue),
+but it produced the following error:
+Cannot cast tlc2.value.impl.StringValue to tlc2.value.impl.IntValue
+<<"init", 731>>
+<<"next", 0, 268>>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+State 2: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 1
+/\ y = 1
+<<"next", 1, 570>>
+State 3: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 2
+/\ y = 1
+<<"next", 2, 939>>
+State 4: <Next line 5, col 9 to line 8, col 35 of module A>
+/\ x = 3
+/\ y = 1
+<<"next", 2, 750>>
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 13, column 8 to line 13, column 25 in A
+1. Line 13, column 18 to line 13, column 24 in A
+4 states generated, 5 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.

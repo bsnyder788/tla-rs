@@ -1,0 +1,43 @@
+Computing initial states...
+<<"init", 731>>
+Finished computing initial states: 1 distinct state generated at <TIME>.
+<<"next", 0, 38>>
+<<"next", 1, 492>>
+<<"next", 2, 325>>
+<<"next", 3, 667>>
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.IntValue tlc2.module.Naturals.Plus(tlc2.value.impl.IntValue,tlc2.value.impl.IntValue),
+but it produced the following error:
+Cannot cast tlc2.value.impl.StringValue to tlc2.value.impl.IntValue
+<<"init", 731>>
+<<"next", 0, 38>>
+<<"next", 1, 492>>
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 7, col 48 of module B>
+x = 1
+State 3: <Next line 5, col 9 to line 7, col 48 of module B>
+x = 2
+<<"next", 2, 325>>
+State 4: <Next line 5, col 9 to line 7, col 48 of module B>
+x = 3
+<<"init", 325>>
+<<"next", 0, 38>>
+<<"next", 1, 492>>
+<<"next", 2, 325>>
+<<"next", 3, 750>>
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 7, column 48 in B
+1. Line 5, column 12 to line 5, column 16 in B
+2. Line 6, column 12 to line 6, column 56 in B
+3. Line 7, column 12 to line 7, column 48 in B
+4. Line 7, column 17 to line 7, column 48 in B
+5. Line 7, column 31 to line 7, column 37 in B
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
