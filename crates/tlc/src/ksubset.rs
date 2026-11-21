@@ -2,6 +2,7 @@
 //! override `FiniteSetsExt!kSubset(k, S)` returns: the k-element subsets of S,
 //! represented lazily as `LazySet::KSubset(k, S)`.
 
+use crate::varc::VArc;
 use crate::value::*;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -264,7 +265,7 @@ pub fn elements(k: i32, s: &Value) -> VResult<Vec<Value>> {
     let mut out = Vec::with_capacity(cnt as usize);
     let mut idx: Vec<usize> = (0..k).collect();
     for _ in 0..cnt {
-        out.push(Value::Set(Arc::new(
+        out.push(Value::Set(VArc::new(
             idx.iter().map(|&i| base[i].clone()).collect(),
         )));
         // nextIndices

@@ -1,5 +1,6 @@
 //! Breadth-first model checker (port of `tlc2.tool.ModelChecker` / `Worker`).
 
+use crate::varc::VArc;
 use crate::compile::Spec;
 use crate::ec;
 use crate::enumerate::{init_states, next_states};
@@ -907,7 +908,7 @@ impl TraceCtx {
 thread_local! {
     static TRACE_CTX: std::cell::RefCell<Option<TraceCtx>> = const { std::cell::RefCell::new(None) };
     /// Explicit behavior for `Trace` (ALIAS evaluation on a printed trace).
-    static TRACE_OVERRIDE: std::cell::RefCell<Option<Vec<Arc<Vec<Value>>>>> = const { std::cell::RefCell::new(None) };
+    static TRACE_OVERRIDE: std::cell::RefCell<Option<Vec<VArc<Vec<Value>>>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn trace_set_cur(cur: Option<(u64, bool)>) {
@@ -1348,7 +1349,7 @@ pub fn has_post_conditions() -> bool {
 pub fn ce_steps(
     spec: &Arc<Spec>,
     actions: &[Action],
-    states: &[(Arc<Vec<Value>>, String)],
+    states: &[(VArc<Vec<Value>>, String)],
     curs: Option<&[crate::modules::CurState]>,
 ) -> Vec<crate::ce::Step> {
     let n = states.len();
@@ -1360,7 +1361,7 @@ pub fn ce_steps(
             if let (true, Some(c)) = (alias, curs) {
                 crate::modules::set_current_state(Some(c[k]));
             }
-            let prefix: Vec<Arc<Vec<Value>>> = states[..=k].iter().map(|x| x.0.clone()).collect();
+            let prefix: Vec<VArc<Vec<Value>>> = states[..=k].iter().map(|x| x.0.clone()).collect();
             let shown = eval_alias_trace(spec, cur, succ, k + 1, &prefix);
             crate::ce::Step {
                 num: k + 1,
@@ -1493,7 +1494,7 @@ pub fn state_fingerprint(spec: &Arc<Spec>, fp64: &Fp64, s: &[Value]) -> VResult<
 /// A state as printed in an error trace (`TLCStateInfo` after `evalAlias`).
 #[derive(Clone)]
 pub struct Shown {
-    pub state: Arc<Vec<Value>>,
+    pub state: VArc<Vec<Value>>,
     /// The ALIAS record (field order as constructed), if the ALIAS evaluated
     /// to a record (or failed: then the state's variables plus
     /// `_ALIASEvalError`).
@@ -1501,7 +1502,7 @@ pub struct Shown {
 }
 
 impl Shown {
-    pub fn plain(state: Arc<Vec<Value>>) -> Self {
+    pub fn plain(state: VArc<Vec<Value>>) -> Self {
         Shown { state, alias: None }
     }
 
@@ -1524,7 +1525,7 @@ impl Shown {
 const ALIAS_EVAL_ERROR: &str = "_ALIASEvalError";
 
 /// `Tool.evalAlias(current, successor)`. `level` is `TLCGet("level")` of `cur`.
-pub fn eval_alias(spec: &Arc<Spec>, cur: &Arc<Vec<Value>>, succ: &[Value], level: usize) -> Shown {
+pub fn eval_alias(spec: &Arc<Spec>, cur: &VArc<Vec<Value>>, succ: &[Value], level: usize) -> Shown {
     eval_alias_inner(spec, cur, Some(succ), level, None)
 }
 
@@ -1534,7 +1535,7 @@ pub fn state_level_alias_string(spec: &Arc<Spec>, s: &[Value], level: usize) -> 
     if features().alias.is_none() {
         return state_to_string(spec, s);
     }
-    let cur = Arc::new(s.to_vec());
+    let cur = VArc::new(s.to_vec());
     let shown = eval_alias_inner(spec, &cur, None, level, None);
     shown_to_string(spec, &shown, None)
 }
@@ -1542,20 +1543,20 @@ pub fn state_level_alias_string(spec: &Arc<Spec>, s: &[Value], level: usize) -> 
 /// `evalAlias` with `TLCExt!Trace` bound to the given behavior prefix.
 pub fn eval_alias_trace(
     spec: &Arc<Spec>,
-    cur: &Arc<Vec<Value>>,
+    cur: &VArc<Vec<Value>>,
     succ: &[Value],
     level: usize,
-    trace: &[Arc<Vec<Value>>],
+    trace: &[VArc<Vec<Value>>],
 ) -> Shown {
     eval_alias_inner(spec, cur, Some(succ), level, Some(trace))
 }
 
 fn eval_alias_inner(
     spec: &Arc<Spec>,
-    cur: &Arc<Vec<Value>>,
+    cur: &VArc<Vec<Value>>,
     succ: Option<&[Value]>,
     level: usize,
-    trace: Option<&[Arc<Vec<Value>>]>,
+    trace: Option<&[VArc<Vec<Value>>]>,
 ) -> Shown {
     let f = features();
     let alias = match &f.alias {
@@ -2018,7 +2019,9 @@ pub enum Outcome {
 pub(crate) type TraceRec = crate::checkpoint::Rec;
 
 /// A state on the queue: the state, its trace record and its level.
-type QItem = (Arc<Vec<Value>>, u64, u32);
+/// A state to explore: its values, trace index, level and fingerprint (kept so that
+/// exploring it needs no look-up in the trace, which is locked while its worker appends).
+type QItem = (VArc<Vec<Value>>, u64, u32, u64);
 
 /// Per-worker counters published for the other threads.
 #[derive(Default)]
@@ -2126,6 +2129,10 @@ struct Par {
     is_worker: bool,
 }
 
+/// The initial states (the first this many) whose values are made immortal (see
+/// [`crate::varc`]); more would keep too much memory alive.
+const IMMORTAL_INIT_STATES: u64 = 10_000;
+
 /// Maximum number of states a worker takes from (or adds to) the shared
 /// queue at once.
 const DEQUEUE_BATCH: usize = 16;
@@ -2141,7 +2148,7 @@ pub struct Checker {
     pub m: Model,
     seen: FpSet,
     trace: Vec<TraceRec>,
-    queue: VecDeque<(Arc<Vec<Value>>, u64, u32)>,
+    queue: VecDeque<QItem>,
     pub stats: Stats,
     /// Liveness checking (behavior graph), if there are temporal properties.
     pub live: Option<crate::liveness::LiveCheck>,
@@ -2170,9 +2177,12 @@ pub struct Checker {
     pick: Arc<PickSet>,
     /// `m.actions`, shared with the states being explored.
     bfs_actions: Arc<Vec<Action>>,
+    /// The spec and `bfs_actions`, in an `Arc` of this checker's own: `process_state` takes
+    /// a reference per state without updating the counts of the shared ones.
+    bfs_ctx: Arc<(Arc<Spec>, Arc<Vec<Action>>)>,
     /// The initial state that violated an invariant or property
     /// (`DoInitFunctor.errState`).
-    init_err: Option<Arc<Vec<Value>>>,
+    init_err: Option<VArc<Vec<Value>>>,
     /// `-dump`: the states are written (`allStateWriter`).
     dump: bool,
     /// Checkpoints and recovery (`ModelChecker.metadir`, `fromChkpt`); None
@@ -2246,6 +2256,7 @@ impl<'a> Borrowed<'a> {
 
 impl Checker {
     pub fn new(m: Model) -> Self {
+        let bfs_ctx = Arc::new((m.spec.clone(), Arc::default()));
         Checker {
             m,
             seen: FpSet::default(),
@@ -2277,6 +2288,7 @@ impl Checker {
             par: None,
             pick: Arc::default(),
             bfs_actions: Arc::default(),
+            bfs_ctx,
             init_err: None,
             dump: crate::dump::on(),
             ckpt: None,
@@ -2935,8 +2947,17 @@ impl Checker {
                     "",
                 )));
             };
+            // The fingerprint is the state's trace record's (worker in the high bits).
+            let w = (idx >> crate::parallel::TRACE_WORKER_SHIFT) as usize;
+            let i = (idx & crate::parallel::TRACE_INDEX_MASK) as usize;
+            let Some(fp) = recs.get(w).and_then(|t| t.get(i)).map(|r| r.fp) else {
+                return Err(RecoverError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "",
+                )));
+            };
             self.queue
-                .push_back((Arc::new(q.values), idx, q.level.max(0) as u32));
+                .push_back((VArc::new(q.values), idx, q.level.max(0) as u32, fp));
         }
         let mut it = recs.drain(..);
         self.trace = it.next().unwrap_or_default();
@@ -2962,7 +2983,7 @@ impl Checker {
             init_states(&spec, &init, &mut sink).map_err(RecoverError::Eval)?;
             for s in inits {
                 let fp = self.fingerprint(&s).map_err(RecoverError::Eval)?;
-                let s = Arc::new(s);
+                let s = VArc::new(s);
                 let live = self.live.as_mut().expect("liveness");
                 crate::debug::without(|| live.add_init_state(&s, fp))
                     .map_err(RecoverError::Eval)?;
@@ -3200,6 +3221,7 @@ impl Checker {
 
         // ---- BFS
         self.bfs_actions = Arc::new(self.m.actions.clone());
+        self.bfs_ctx = Arc::new((self.m.spec.clone(), self.bfs_actions.clone()));
         self.periodic.next = Some(
             std::time::Instant::now()
                 + std::time::Duration::from_millis(
@@ -3228,19 +3250,19 @@ impl Checker {
                         return Ok(o);
                     }
                 }
-                let Some((cur, cur_idx, level)) = self.queue.pop_front() else {
+                let Some((cur, cur_idx, level, cur_fp)) = self.queue.pop_front() else {
                     break;
                 };
                 if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
                     // TLCSet("exit", TRUE): stop exploring (ModelChecker.stop()).
-                    self.queue.push_front((cur, cur_idx, level));
+                    self.queue.push_front((cur, cur_idx, level, cur_fp));
                     break;
                 }
                 runtime().queue.store(
                     self.queue.len() as i64,
                     std::sync::atomic::Ordering::Relaxed,
                 );
-                if let Some(o) = self.process_state(cur, cur_idx, level)? {
+                if let Some(o) = self.process_state(cur, cur_idx, level, cur_fp)? {
                     return Ok(o);
                 }
             }
@@ -3348,6 +3370,7 @@ impl Checker {
                 let mut wk = Checker::new(self.m.clone());
                 wk.workers = n;
                 wk.bfs_actions = self.bfs_actions.clone();
+                wk.bfs_ctx = Arc::new((wk.m.spec.clone(), wk.bfs_actions.clone()));
                 wk.pick = self.pick.clone();
                 wk.par = Some(view(w, true));
                 let ctx = ctx.clone();
@@ -3487,8 +3510,8 @@ impl Checker {
                 sh.queue.finish_all();
                 break;
             }
-            let (cur, cur_idx, level) = inbox.pop_front().expect("non-empty inbox");
-            let r = self.process_state(cur, cur_idx, level);
+            let (cur, cur_idx, level, cur_fp) = inbox.pop_front().expect("non-empty inbox");
+            let r = self.process_state(cur, cur_idx, level, cur_fp);
             if self
                 .par
                 .as_ref()
@@ -3533,26 +3556,27 @@ impl Checker {
     /// Returns the outcome if exploration stops.
     fn process_state(
         &mut self,
-        cur: Arc<Vec<Value>>,
+        cur: VArc<Vec<Value>>,
         cur_idx: u64,
         level: u32,
+        cur_fp: u64,
     ) -> Result<Option<Outcome>, EvalError> {
-        let spec = self.m.spec.clone();
-        let actions = self.bfs_actions.clone();
-        self.process_state0(&spec, &actions, cur, cur_idx, level)
+        let c = self.bfs_ctx.clone();
+        self.process_state0(&c.0, &c.1, cur, cur_idx, level, cur_fp)
     }
 
     fn process_state0(
         &mut self,
         spec: &Arc<Spec>,
         actions: &[Action],
-        cur: Arc<Vec<Value>>,
+        cur: VArc<Vec<Value>>,
         cur_idx: u64,
         level: u32,
+        cur_fp: u64,
     ) -> Result<Option<Outcome>, EvalError> {
         // Worker.run: setCurrentState(curState) (identity: the trace index).
         crate::modules::set_current_state(Some(crate::modules::CurState {
-            fp: self.trace_rec(cur_idx).fp,
+            fp: cur_fp,
             id: cur_idx,
         }));
         trace_set_cur(Some((cur_idx, true)));
@@ -3835,7 +3859,7 @@ impl Checker {
         };
         let fail = |e: EvalError, s: &Vec<Value>| (e, Some(s.clone()));
         let in_model = self.in_model(&s).map_err(|e| fail(e, &s))?;
-        let s = Arc::new(s);
+        let s = VArc::new(s);
         let mut seen = false;
         if in_model {
             let fp = self.fingerprint(&s).map_err(|e| fail(e, &s))?;
@@ -3856,7 +3880,14 @@ impl Checker {
                     crate::dump::write_init(&spec, &s, fp, 1);
                 }
                 self.stats.depth = self.stats.depth.max(1);
-                self.queue.push_back((s.clone(), idx, 1));
+                if idx < IMMORTAL_INIT_STATES {
+                    // Their values stay in every successor until changed, on all workers.
+                    for v in s.iter() {
+                        v.make_immortal();
+                    }
+                    VArc::make_immortal(&s);
+                }
+                self.queue.push_back((s.clone(), idx, 1, fp));
                 if let Some(live) = self.live.as_mut() {
                     if let Err(e) = crate::debug::without(|| live.add_init_state(&s, fp)) {
                         return Ok(Some(Outcome::Error(crate::liveness::report_error(&e))));
@@ -3914,7 +3945,7 @@ impl Checker {
         &mut self,
         st: &[Option<Value>],
         ai: usize,
-        cur: &Arc<Vec<Value>>,
+        cur: &VArc<Vec<Value>>,
         cur_idx: u64,
         level: u32,
         unseen_succ: &mut u32,
@@ -3940,7 +3971,7 @@ impl Checker {
         &mut self,
         st: &[Option<Value>],
         ai: usize,
-        cur: &Arc<Vec<Value>>,
+        cur: &VArc<Vec<Value>>,
         cur_idx: u64,
         level: u32,
         unseen_succ: &mut u32,
@@ -4024,7 +4055,7 @@ impl Checker {
         let mut unseen = true;
         let mut fp = 0;
         // The successor, copied out of the generator's slots only if it is kept.
-        let mut owned: Option<Arc<Vec<Value>>> = None;
+        let mut owned: Option<VArc<Vec<Value>>> = None;
         if in_model {
             fp = match self.fingerprint(s) {
                 Ok(fp) => fp,
@@ -4037,7 +4068,7 @@ impl Checker {
             // Java's fingerprint set.
             unseen = self.seen_insert(fp) && !self.pick.contains(fp);
             if unseen || live_set.is_some() {
-                owned = Some(Arc::new(s.to_vec()));
+                owned = Some(VArc::new(s.to_vec()));
             }
             if self.dump {
                 self.dump_edge(cur_idx, level, &s, fp, !unseen, ai);
@@ -4186,7 +4217,7 @@ impl Checker {
                     .collect();
                 crate::coverage::count_state(&fps);
             }
-            self.enqueue((owned.expect("a new state is kept"), succ_idx, level + 1));
+            self.enqueue((owned.expect("a new state is kept"), succ_idx, level + 1, fp));
         }
         Ok(None)
     }
@@ -4261,7 +4292,7 @@ impl Checker {
         // ModelChecker not to replay the step (keepCallStack = false).
         if let (Some(mut ls), true) = (live_set, self.has_live()) {
             let cur_fp = self.trace_rec(cur_idx).fp;
-            let cur_st = std::sync::Arc::new(cur.to_vec());
+            let cur_st = VArc::new(cur.to_vec());
             ls.put(cur_fp, cur_st.clone());
             let items = ls.items();
             if self
@@ -4336,6 +4367,7 @@ impl Checker {
                 };
                 let mut unseen = true;
                 let mut succ_idx = u64::MAX;
+                let mut succ_fp = 0;
                 if in_model {
                     // ModelChecker.isSeenState: the replay adds to the
                     // fingerprint set (and the trace) like a regular step.
@@ -4347,6 +4379,7 @@ impl Checker {
                         }
                     };
                     unseen = self.seen_insert(fp);
+                    succ_fp = fp;
                     if unseen {
                         succ_idx = self.trace_add(cur_idx, fp);
                         trace_push(cur_idx, fp);
@@ -4381,7 +4414,7 @@ impl Checker {
                 }
                 if in_model && unseen {
                     let level = runtime().level.load(std::sync::atomic::Ordering::Relaxed);
-                    self.enqueue((Arc::new(s), succ_idx, level as u32 + 1));
+                    self.enqueue((VArc::new(s), succ_idx, level as u32 + 1, succ_fp));
                 }
             }
         }
@@ -4754,7 +4787,7 @@ impl Checker {
                 Ok(l)
             }
         };
-        type Tr = Vec<(Arc<Vec<Value>>, String, crate::modules::CurState)>;
+        type Tr = Vec<(VArc<Vec<Value>>, String, crate::modules::CurState)>;
         let fresh = |fp: u64| crate::modules::CurState {
             fp,
             id: crate::modules::fresh_state_id(),
@@ -4768,7 +4801,7 @@ impl Checker {
                     let s = get_state_init(spec, &m.init, &m.fp, fps[0])?.ok_or_else(|| {
                         EvalError::new("Failed to recover the initial state from its fingerprint.")
                     })?;
-                    all.push((Arc::new(s), init_label(), fresh(fps[0])));
+                    all.push((VArc::new(s), init_label(), fresh(fps[0])));
                     return Ok(());
                 }
                 // getTraceInfo(curState) + tool.getState(curState, last)
@@ -4783,9 +4816,9 @@ impl Checker {
                 )?)?;
                 for (k, r) in prefix.into_iter().enumerate() {
                     let c = r.cur(fps[k]);
-                    all.push((Arc::new(r.vals), r.label, c));
+                    all.push((VArc::new(r.vals), r.label, c));
                 }
-                all.push((Arc::new(cur.to_vec()), label, fresh(fps[n - 1])));
+                all.push((VArc::new(cur.to_vec()), label, fresh(fps[n - 1])));
                 Ok(())
             };
             let succ_fp = |s: &[Value]| state_fingerprint(spec, &m.fp, s).unwrap_or(0);
@@ -4796,17 +4829,17 @@ impl Checker {
                     // constraint).
                     to_cur(&mut all)?;
                     let label = found(step_label_of(m, cur, cur_c, s, n)?)?;
-                    all.push((Arc::new(s.to_vec()), label, fresh(succ_fp(s))));
+                    all.push((VArc::new(s.to_vec()), label, fresh(succ_fp(s))));
                 }
                 Some((s, Some(_))) => {
                     // getTraceInfo(succState): the trace up to curState.
                     let prefix = get_trace(spec, &m.init, &m.actions, &m.fp, &fps)?;
                     for (k, r) in prefix.into_iter().enumerate() {
                         let c = r.cur(fps[k]);
-                        all.push((Arc::new(r.vals), r.label, c));
+                        all.push((VArc::new(r.vals), r.label, c));
                     }
                     let label = found(step_label_of(m, cur, cur_c, s, n)?)?;
-                    all.push((Arc::new(s.to_vec()), label, fresh(succ_fp(s))));
+                    all.push((VArc::new(s.to_vec()), label, fresh(succ_fp(s))));
                 }
             }
             Ok(all)
@@ -4819,7 +4852,7 @@ impl Checker {
             return;
         }
         let curs: Vec<crate::modules::CurState> = all.iter().map(|x| x.2).collect();
-        let all: Vec<(Arc<Vec<Value>>, String)> = all.into_iter().map(|x| (x.0, x.1)).collect();
+        let all: Vec<(VArc<Vec<Value>>, String)> = all.into_iter().map(|x| (x.0, x.1)).collect();
         let steps = ce_steps(spec, &m.actions, &all, Some(&curs));
         if !has_post {
             return;
@@ -4895,7 +4928,7 @@ pub(crate) enum TraceSucc<'a> {
 /// `StatePrinter.printInvariantViolationStateTraceState` calls).
 struct TracePrinter<'a> {
     m: &'a Model,
-    all: Vec<Arc<Vec<Value>>>,
+    all: Vec<VArc<Vec<Value>>>,
     last: Option<Shown>,
     /// No ALIAS evaluation: a lone initial state, or a trace ending in an
     /// incompletely specified state.
@@ -4909,7 +4942,7 @@ impl TracePrinter<'_> {
     /// `cur`: the state object (`Tool.evalAlias` makes it the current state).
     fn print(
         &mut self,
-        vals: Arc<Vec<Value>>,
+        vals: VArc<Vec<Value>>,
         cur: crate::modules::CurState,
         label: &str,
         succ: Option<&[Value]>,
@@ -4979,7 +5012,7 @@ pub(crate) fn print_trace_java(
                         );
                     }
                     let c = fresh(state_fingerprint(spec, &m.fp, s).unwrap_or(0));
-                    p.print(Arc::new(s.to_vec()), c, &label, None, true);
+                    p.print(VArc::new(s.to_vec()), c, &label, None, true);
                 }
                 TraceSucc::Partial(st, info) => {
                     let l = step_label_of_partial(m, prev, cur, st, n)?;
@@ -5005,7 +5038,7 @@ pub(crate) fn print_trace_java(
             }
         };
         mp::print_error(ec::TLC_BEHAVIOR_UP_TO_THIS_POINT, &[]);
-        let s1v = Arc::new(s1v);
+        let s1v = VArc::new(s1v);
         if matches!(s2, TraceSucc::None) {
             p.print(s1v, s1c, &init_label(), None, true);
             return Ok(());
@@ -5025,7 +5058,7 @@ pub(crate) fn print_trace_java(
                 return Ok(());
             }
             let c = fresh(state_fingerprint(spec, &m.fp, s).unwrap_or(0));
-            p.print(Arc::new(s.to_vec()), c, &label, None, true);
+            p.print(VArc::new(s.to_vec()), c, &label, None, true);
             return Ok(());
         }
         return s2_step(&mut p, &s1v, s1c);
@@ -5035,7 +5068,7 @@ pub(crate) fn print_trace_java(
     for k in 0..prefix.len() - 1 {
         let succ = prefix[k + 1].vals.clone();
         p.print(
-            Arc::new(prefix[k].vals.clone()),
+            VArc::new(prefix[k].vals.clone()),
             prefix[k].cur(fps[k]),
             &prefix[k].label,
             Some(&succ),
@@ -5046,7 +5079,7 @@ pub(crate) fn print_trace_java(
     let s0_cur = s0.cur(fps[n - 2]);
     if let Some((s1v, _)) = s1 {
         p.print(
-            Arc::new(s0.vals.clone()),
+            VArc::new(s0.vals.clone()),
             s0_cur,
             &s0.label,
             Some(s1v),
@@ -5066,7 +5099,7 @@ pub(crate) fn print_trace_java(
     };
     if s1.is_none() {
         p.print(
-            Arc::new(s0.vals.clone()),
+            VArc::new(s0.vals.clone()),
             s0_cur,
             &s0.label,
             Some(&s1r),
@@ -5074,7 +5107,7 @@ pub(crate) fn print_trace_java(
         );
     }
     let s1_label = m.actions[ai].location(spec);
-    let s1r = Arc::new(s1r);
+    let s1r = VArc::new(s1r);
     p.print(
         s1r.clone(),
         fresh(fps[n - 1]),

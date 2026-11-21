@@ -13,6 +13,7 @@
 //! [`EvalError::new`]); the argument checks of `(nd)JsonSerialize` throw
 //! `EvalException`s, which pass through.
 
+use crate::varc::VArc;
 use crate::ec;
 use crate::value::*;
 
@@ -476,7 +477,7 @@ fn value_of(j: &Json) -> VResult<Value> {
                 names.push(intern(k));
                 vals.push(value_of(v)?);
             }
-            Value::Record(std::sync::Arc::new(Record::new(names, vals)))
+            Value::Record(VArc::new(Record::new(names, vals)))
         }
         Json::Num(lit) => match parse_java_int(lit) {
             Some(i) => Value::Int(i),

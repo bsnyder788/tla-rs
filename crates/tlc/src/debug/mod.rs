@@ -23,6 +23,7 @@ pub mod expr;
 pub mod frame;
 pub mod var;
 
+use crate::varc::VArc;
 use crate::compile::Spec;
 use crate::eval::{Ctx, Env, StateView};
 use crate::ir::{IrKind, IrRef};
@@ -745,9 +746,9 @@ fn same_value(a: &Value, b: &Value) -> bool {
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Model(x), Value::Model(y)) => x.name == y.name,
         (Value::Interval(a, b), Value::Interval(c, d)) => a == c && b == d,
-        (Value::Set(x), Value::Set(y)) | (Value::Tuple(x), Value::Tuple(y)) => Arc::ptr_eq(x, y),
-        (Value::Record(x), Value::Record(y)) => Arc::ptr_eq(x, y),
-        (Value::Fcn(x), Value::Fcn(y)) => Arc::ptr_eq(x, y),
+        (Value::Set(x), Value::Set(y)) | (Value::Tuple(x), Value::Tuple(y)) => VArc::ptr_eq(x, y),
+        (Value::Record(x), Value::Record(y)) => VArc::ptr_eq(x, y),
+        (Value::Fcn(x), Value::Fcn(y)) => VArc::ptr_eq(x, y),
         (Value::Lazy(x), Value::Lazy(y)) => Arc::ptr_eq(x, y),
         (Value::FcnLambda(x), Value::FcnLambda(y)) => Arc::ptr_eq(x, y),
         (Value::Op(x), Value::Op(y)) => Arc::ptr_eq(x, y),

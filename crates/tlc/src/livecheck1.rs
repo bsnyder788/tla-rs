@@ -4,13 +4,13 @@
 //! product with the tableau), and its SCCs are searched for a "bad" cycle
 //! (Manna/Pnueli). A found cycle is printed as a lasso-shaped counterexample.
 
+use crate::varc::VArc;
 use crate::ec;
 use crate::liveness::tableau::is_fulfilling;
 use crate::liveness::{LiveCheck, OrderOfSolution};
 use crate::mp;
 use crate::value::{VResult, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 const MAX_FIRST: u64 = 0x2000000000000000;
 const MAX_SECOND: u64 = 0x5000000000000000;
@@ -18,7 +18,7 @@ const MSB: u64 = 0x8000000000000000;
 
 /// One state of the behavior to check, as handed over by the simulator.
 pub struct TraceState {
-    pub state: Arc<Vec<Value>>,
+    pub state: VArc<Vec<Value>>,
     pub fp: u64,
 }
 
@@ -676,7 +676,7 @@ impl<'a> LiveCheck1<'a> {
         }
         let n = self.trace.len();
         let idxs: Vec<usize> = idxs.into_iter().map(|i| i.min(n - 1)).collect();
-        let states: Vec<Arc<Vec<Value>>> =
+        let states: Vec<VArc<Vec<Value>>> =
             idxs.iter().map(|&i| self.trace[i].state.clone()).collect();
         let violated = self.lc.violated_properties(&states, cycle_pos - 1);
         mp::print_error(ec::TLC_TEMPORAL_PROPERTY_VIOLATED, &violated);

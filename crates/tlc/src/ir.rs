@@ -22,6 +22,12 @@ pub struct Ir {
 
 impl Ir {
     pub fn new(kind: IrKind, span: Span, module: u32) -> IrRef {
+        // A literal (e.g. a configuration value substituted for a constant) lives as long
+        // as the spec and is cloned at every evaluation. (Literals made while checking are
+        // scalars, which have nothing to make immortal.)
+        if let IrKind::Lit(v) = &kind {
+            v.make_immortal();
+        }
         Arc::new(Ir {
             kind,
             span,

@@ -2,6 +2,7 @@
 //! distributed server and its workers, and the server's command line
 //! (`TLCApp.create`).
 
+use crate::varc::VArc;
 use crate::checker::{eval_pred, state_fingerprint, Model};
 use crate::driver::Options;
 use crate::ec;
@@ -11,14 +12,13 @@ use crate::value::EvalError;
 use crate::value::Value;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
 
 /// A state of distributed TLC (`TLCState`): its values, level and `uid`
 /// (the location of its trace record on the server, or, for a successor a
 /// worker returns, its predecessor's).
 #[derive(Clone, Debug)]
 pub struct TLCState {
-    pub vals: Arc<Vec<Value>>,
+    pub vals: VArc<Vec<Value>>,
     pub level: u32,
     pub uid: u64,
 }
@@ -444,7 +444,7 @@ impl App {
                 ));
             };
             let r = f(TLCState {
-                vals: Arc::new(vals),
+                vals: VArc::new(vals),
                 level: 1,
                 uid: 0,
             });
@@ -479,7 +479,7 @@ impl App {
         for st in next {
             match st.iter().cloned().collect::<Option<Vec<Value>>>() {
                 Some(vals) => res.push(TLCState {
-                    vals: Arc::new(vals),
+                    vals: VArc::new(vals),
                     level: cur.level + 1,
                     uid: cur.uid,
                 }),

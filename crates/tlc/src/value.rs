@@ -7,6 +7,7 @@
 //! * FP64 fingerprints identical to the Java implementation,
 //! * `toString` formatting.
 
+use crate::varc::VArc;
 use crate::fp64::{java_len, Fp64};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -287,7 +288,7 @@ pub enum FcnDomain {
     /// Normalized (sorted, unique) domain elements. Shared: `[f EXCEPT ...]` and the states
     /// derived from a function keep its domain (as a set's elements are shared), so copying a
     /// function never touches the elements' reference counts.
-    Values(Arc<Vec<Value>>),
+    Values(VArc<Vec<Value>>),
 }
 
 #[derive(Debug)]
@@ -396,12 +397,12 @@ pub enum Value {
     Str(IStr),
     Model(Mv),
     /// Normalized finite enumerated set.
-    Set(Arc<Vec<Value>>),
+    Set(VArc<Vec<Value>>),
     /// lo..hi; empty if hi < lo.
     Interval(i32, i32),
-    Tuple(Arc<Vec<Value>>),
-    Record(Arc<Record>),
-    Fcn(Arc<Fcn>),
+    Tuple(VArc<Vec<Value>>),
+    Record(VArc<Record>),
+    Fcn(VArc<Fcn>),
     Lazy(Arc<LazySet>),
     FcnLambda(Arc<dyn FcnFn>),
     Op(Arc<dyn OpFn>),
@@ -453,7 +454,7 @@ impl Value {
     }
 
     pub fn empty_set() -> Value {
-        Value::Set(Arc::new(Vec::new()))
+        Value::Set(VArc::new(Vec::new()))
     }
 
     /// Build a set from arbitrary elements (sorts and dedups by TLC order).
@@ -465,7 +466,7 @@ impl Value {
     pub fn set_from(v: Vec<Value>) -> VResult<Value> {
         let mut w = v.clone();
         match normalize(&mut w) {
-            Ok(()) => Ok(Value::Set(Arc::new(w))),
+            Ok(()) => Ok(Value::Set(VArc::new(w))),
             Err(_) => Ok(Value::Lazy(Arc::new(LazySet::Unnorm(v)))),
         }
     }
@@ -478,7 +479,7 @@ impl Value {
     /// [`Value::deep_normalize`]. `is_norm` asserts that `elems` is sorted.
     pub fn set_enum(elems: Vec<Value>, is_norm: bool) -> Value {
         if is_norm {
-            Value::Set(Arc::new(elems))
+            Value::Set(VArc::new(elems))
         } else {
             Value::Lazy(Arc::new(LazySet::Unnorm(elems)))
         }
@@ -486,11 +487,11 @@ impl Value {
 
     /// Build a set from elements already sorted and unique.
     pub fn set_sorted(v: Vec<Value>) -> Value {
-        Value::Set(Arc::new(v))
+        Value::Set(VArc::new(v))
     }
 
     pub fn tuple(v: Vec<Value>) -> Value {
-        Value::Tuple(Arc::new(v))
+        Value::Tuple(VArc::new(v))
     }
 
     /// Record in the given field order (duplicate names keep the first).
@@ -504,7 +505,7 @@ impl Value {
             }
         }
         let names = seen;
-        Value::Record(Arc::new(Record::new(names, values)))
+        Value::Record(VArc::new(Record::new(names, values)))
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -551,7 +552,7 @@ impl Value {
     // ------------------------------------------------------------ sets
 
     /// Enumerate a finite set in TLC normalized order.
-    pub fn to_set_vec(&self) -> VResult<Arc<Vec<Value>>> {
+    pub fn to_set_vec(&self) -> VResult<VArc<Vec<Value>>> {
         match self {
             Value::Set(v) => Ok(v.clone()),
             Value::Interval(lo, hi) => {
@@ -561,13 +562,13 @@ impl Value {
                     v.push(Value::Int(i as i32));
                     i += 1;
                 }
-                Ok(Arc::new(v))
+                Ok(VArc::new(v))
             }
             Value::Lazy(l) => {
                 if let Some(v) = lazy_cache_get(l, false) {
                     return Ok(v);
                 }
-                let v = Arc::new(enumerate_lazy(l, self)?);
+                let v = VArc::new(enumerate_lazy(l, self)?);
                 lazy_cache_put(l, &v, false);
                 Ok(v)
             }
@@ -1162,16 +1163,16 @@ impl Value {
     }
 
     /// Sequence view (tuple or function with domain 1..n).
-    pub fn as_seq(&self) -> VResult<Option<Arc<Vec<Value>>>> {
+    pub fn as_seq(&self) -> VResult<Option<VArc<Vec<Value>>>> {
         Ok(match self {
             Value::Tuple(t) => Some(t.clone()),
             Value::Fcn(f) => match &f.domain {
-                FcnDomain::Interval(1, _) => Some(Arc::new(f.values.clone())),
-                FcnDomain::Interval(lo, hi) if hi < lo => Some(Arc::new(vec![])),
-                FcnDomain::Values(d) if is_one_to_n(d) => Some(Arc::new(f.values.clone())),
+                FcnDomain::Interval(1, _) => Some(VArc::new(f.values.clone())),
+                FcnDomain::Interval(lo, hi) if hi < lo => Some(VArc::new(vec![])),
+                FcnDomain::Values(d) if is_one_to_n(d) => Some(VArc::new(f.values.clone())),
                 _ => None,
             },
-            Value::Record(r) if r.names.is_empty() => Some(Arc::new(vec![])),
+            Value::Record(r) if r.names.is_empty() => Some(VArc::new(vec![])),
             Value::FcnLambda(_) => self.to_explicit_fcn()?.as_seq()?,
             _ => None,
         })
@@ -1301,7 +1302,7 @@ impl Value {
         }
     }
 
-    fn as_seq_quick(&self) -> Option<&Arc<Vec<Value>>> {
+    fn as_seq_quick(&self) -> Option<&VArc<Vec<Value>>> {
         match self {
             Value::Tuple(t) => Some(t),
             _ => None,
@@ -1416,16 +1417,16 @@ impl Value {
         let key = match self {
             // Low bits tag the kind: a Set and a Tuple may share one Arc<Vec>.
             Value::Set(a) if a.len() >= FP_CACHE_MIN => {
-                Some(Arc::as_ptr(a) as *const u8 as usize | 1)
+                Some(VArc::as_ptr(a) as *const u8 as usize | 1)
             }
             Value::Tuple(a) if a.len() >= FP_CACHE_MIN => {
-                Some(Arc::as_ptr(a) as *const u8 as usize | 2)
+                Some(VArc::as_ptr(a) as *const u8 as usize | 2)
             }
             Value::Record(r) if r.values.len() >= FP_CACHE_MIN => {
-                Some(Arc::as_ptr(r) as *const u8 as usize | 3)
+                Some(VArc::as_ptr(r) as *const u8 as usize | 3)
             }
             Value::Fcn(f) if f.values.len() >= FP_CACHE_MIN => {
-                Some(Arc::as_ptr(f) as *const u8 as usize | 4)
+                Some(VArc::as_ptr(f) as *const u8 as usize | 4)
             }
             // A lazy set kept in a state (e.g. an UNCHANGED `SUBSET S`) is
             // fingerprinted through its enumeration (`convertAndCache`).
@@ -1796,9 +1797,9 @@ impl ThreadPrinting {
 /// `[x \in S |-> <expression ...>]` with `-terse`; the port stores the
 /// explicit function and remembers that form here, by allocation.
 enum TerseKey {
-    Tuple(std::sync::Weak<Vec<Value>>),
-    Fcn(std::sync::Weak<Fcn>),
-    Record(std::sync::Weak<Record>),
+    Tuple(crate::varc::VWeak<Vec<Value>>),
+    Fcn(crate::varc::VWeak<Fcn>),
+    Record(crate::varc::VWeak<Record>),
 }
 
 static TERSE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1807,18 +1808,18 @@ static TERSE: std::sync::Mutex<Option<TerseMap>> = std::sync::Mutex::new(None);
 
 fn terse_key(v: &Value) -> Option<(usize, TerseKey)> {
     Some(match v {
-        Value::Tuple(a) => (Arc::as_ptr(a) as usize, TerseKey::Tuple(Arc::downgrade(a))),
-        Value::Fcn(f) => (Arc::as_ptr(f) as usize, TerseKey::Fcn(Arc::downgrade(f))),
-        Value::Record(r) => (Arc::as_ptr(r) as usize, TerseKey::Record(Arc::downgrade(r))),
+        Value::Tuple(a) => (VArc::as_ptr(a) as usize, TerseKey::Tuple(VArc::downgrade(a))),
+        Value::Fcn(f) => (VArc::as_ptr(f) as usize, TerseKey::Fcn(VArc::downgrade(f))),
+        Value::Record(r) => (VArc::as_ptr(r) as usize, TerseKey::Record(VArc::downgrade(r))),
         _ => return None,
     })
 }
 
 fn terse_alive(k: &TerseKey, ptr: usize) -> bool {
     match k {
-        TerseKey::Tuple(w) => w.upgrade().is_some_and(|a| Arc::as_ptr(&a) as usize == ptr),
-        TerseKey::Fcn(w) => w.upgrade().is_some_and(|a| Arc::as_ptr(&a) as usize == ptr),
-        TerseKey::Record(w) => w.upgrade().is_some_and(|a| Arc::as_ptr(&a) as usize == ptr),
+        TerseKey::Tuple(w) => w.upgrade().is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
+        TerseKey::Fcn(w) => w.upgrade().is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
+        TerseKey::Record(w) => w.upgrade().is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
     }
 }
 
@@ -2318,7 +2319,7 @@ impl Value {
 /// [`Value::take_except`]. `idx` is the current position in `path`.
 #[derive(Clone, Debug)]
 pub struct ValueExcept {
-    pub path: Arc<Vec<Value>>,
+    pub path: VArc<Vec<Value>>,
     pub value: Value,
     pub idx: usize,
 }
@@ -2327,7 +2328,7 @@ impl ValueExcept {
     /// `new ValueExcept(lhs, rhs)`.
     pub fn new(path: Vec<Value>, value: Value) -> ValueExcept {
         ValueExcept {
-            path: Arc::new(path),
+            path: VArc::new(path),
             value,
             idx: 0,
         }
@@ -2426,7 +2427,7 @@ impl Value {
                         let mut elems = (**t).clone();
                         ex.idx += 1;
                         elems[idx] = t[idx].take_except(ex)?;
-                        return Ok(Value::Tuple(Arc::new(elems)));
+                        return Ok(Value::Tuple(VArc::new(elems)));
                     }
                     // Java returns a TupleValue of nulls here; the evaluator
                     // never gets here (it checks the domain first).
@@ -2446,7 +2447,7 @@ impl Value {
                             values[i] = r.values[i].take_except(ex.clone())?;
                         }
                     }
-                    return Ok(Value::Record(Arc::new(Record {
+                    return Ok(Value::Record(VArc::new(Record {
                         names: r.names.clone(),
                         values,
                         order: r.order.clone(),
@@ -2495,7 +2496,7 @@ impl Value {
                     FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
                     FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
                 };
-                Ok(Value::Fcn(Arc::new(Fcn { domain, values })))
+                Ok(Value::Fcn(VArc::new(Fcn { domain, values })))
             }
             Value::FcnLambda(f) => {
                 if let Some(u) = f.as_any().downcast_ref::<UnnormFcn>() {
@@ -2579,7 +2580,7 @@ impl Value {
                                 _ => return Ok(None),
                             }
                         }
-                        Ok(Some(Value::Record(Arc::new(Record::new(
+                        Ok(Some(Value::Record(VArc::new(Record::new(
                             names,
                             f.values.clone(),
                         )))))
@@ -2691,10 +2692,10 @@ impl Value {
             v.iter().map(|x| x.normalize_sets()).collect()
         }
         Ok(match self {
-            Value::Set(v) => Value::Set(Arc::new(all(v)?)),
-            Value::Tuple(v) => Value::Tuple(Arc::new(all(v)?)),
+            Value::Set(v) => Value::Set(VArc::new(all(v)?)),
+            Value::Tuple(v) => Value::Tuple(VArc::new(all(v)?)),
             Value::Record(r) => {
-                Value::Record(Arc::new(Record::new(r.names.clone(), all(&r.values)?)))
+                Value::Record(VArc::new(Record::new(r.names.clone(), all(&r.values)?)))
             }
             Value::Lazy(l) => match &**l {
                 LazySet::Unnorm(v) => Value::set_enum(all(v)?, false)
@@ -2709,7 +2710,7 @@ impl Value {
     /// `convertAndCache()` of a lazy set (done by its `fingerPrint`, `write`
     /// and `permute`): its normalized enumeration, which it keeps and from
     /// then on enumerates (`elements()`). Other values: [`Value::to_set_vec`].
-    pub fn convert_and_cache(&self) -> VResult<Arc<Vec<Value>>> {
+    pub fn convert_and_cache(&self) -> VResult<VArc<Vec<Value>>> {
         let v = self.to_set_vec()?;
         if let Value::Lazy(l) = self {
             if !matches!(&**l, LazySet::Unnorm(_)) {
@@ -2732,6 +2733,62 @@ impl Value {
     /// the normalized value is returned). Lazy sets are not enumerated; only
     /// their operands are normalized. Fails like Java's `normalize` when
     /// elements cannot be compared.
+    /// Make this value and everything in it immortal (see [`crate::varc`]): it is never
+    /// freed, and cloning or dropping it no longer updates reference counts, which workers
+    /// would contend on. For values that live for the whole run: constant definitions,
+    /// literals, the initial states. Stops at parts already immortal.
+    pub fn make_immortal(&self) {
+        fn all(v: &[Value]) {
+            for x in v {
+                x.make_immortal();
+            }
+        }
+        match self {
+            Value::Set(v) | Value::Tuple(v) => {
+                if !VArc::is_immortal_value(v) {
+                    VArc::make_immortal(v);
+                    all(v);
+                }
+            }
+            Value::Record(r) => {
+                if !VArc::is_immortal_value(r) {
+                    VArc::make_immortal(r);
+                    all(&r.values);
+                }
+            }
+            Value::Fcn(f) => {
+                if !VArc::is_immortal_value(f) {
+                    VArc::make_immortal(f);
+                    if let FcnDomain::Values(d) = &f.domain {
+                        if !VArc::is_immortal_value(d) {
+                            VArc::make_immortal(d);
+                            all(d);
+                        }
+                    }
+                    all(&f.values);
+                }
+            }
+            // The lazy set itself stays counted (a std `Arc`); what it is built from not.
+            Value::Lazy(l) => match &**l {
+                LazySet::SetOfFcns(a, b)
+                | LazySet::Cup(a, b)
+                | LazySet::Cap(a, b)
+                | LazySet::Diff(a, b) => {
+                    a.make_immortal();
+                    b.make_immortal();
+                }
+                LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => all(ss),
+                LazySet::Subset(s)
+                | LazySet::KSubset(_, s)
+                | LazySet::Union(s)
+                | LazySet::Seq(s)
+                | LazySet::Pred(s, _) => s.make_immortal(),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
     pub fn deep_normalize(&self) -> VResult<Value> {
         fn all(v: &[Value]) -> VResult<Vec<Value>> {
             v.iter().map(|x| x.deep_normalize()).collect()
@@ -2757,11 +2814,11 @@ impl Value {
         }
         Ok(match self {
             Value::Set(v) => match changed(v)? {
-                Some(w) => Value::Set(Arc::new(w)),
+                Some(w) => Value::Set(VArc::new(w)),
                 None => self.clone(),
             },
             Value::Tuple(v) => match changed(v)? {
-                Some(w) => Value::Tuple(Arc::new(w)),
+                Some(w) => Value::Tuple(VArc::new(w)),
                 None => self.clone(),
             },
             Value::Record(r) => {
@@ -2771,18 +2828,18 @@ impl Value {
                 }
                 let values = values.unwrap_or_else(|| r.values.clone());
                 let rec = Record::new(r.names.clone(), values);
-                Value::Record(Arc::new(rec.sorted().into_owned()))
+                Value::Record(VArc::new(rec.sorted().into_owned()))
             }
             Value::Fcn(f) => {
                 let domain = match &f.domain {
-                    FcnDomain::Values(d) => changed(d)?.map(|w| FcnDomain::Values(Arc::new(w))),
+                    FcnDomain::Values(d) => changed(d)?.map(|w| FcnDomain::Values(VArc::new(w))),
                     FcnDomain::Interval(..) => None,
                 };
                 let values = changed(&f.values)?;
                 if domain.is_none() && values.is_none() {
                     return Ok(self.clone());
                 }
-                Value::Fcn(Arc::new(Fcn {
+                Value::Fcn(VArc::new(Fcn {
                     domain: domain.unwrap_or_else(|| match &f.domain {
                         FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
                         FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
@@ -2803,7 +2860,7 @@ impl Value {
                     LazySet::Unnorm(v) => {
                         let mut w = all(v)?;
                         normalize(&mut w)?;
-                        return Ok(Value::Set(Arc::new(w)));
+                        return Ok(Value::Set(VArc::new(w)));
                     }
                     LazySet::Union(s) => LazySet::Union(n(s)?),
                     LazySet::Subset(s) => LazySet::Subset(n(s)?),
@@ -3464,9 +3521,9 @@ fn same_value(a: &Value, b: &Value) -> bool {
 #[inline]
 fn same_composite(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Tuple(x), Value::Tuple(y)) | (Value::Set(x), Value::Set(y)) => Arc::ptr_eq(x, y),
-        (Value::Record(x), Value::Record(y)) => Arc::ptr_eq(x, y),
-        (Value::Fcn(x), Value::Fcn(y)) => Arc::ptr_eq(x, y),
+        (Value::Tuple(x), Value::Tuple(y)) | (Value::Set(x), Value::Set(y)) => VArc::ptr_eq(x, y),
+        (Value::Record(x), Value::Record(y)) => VArc::ptr_eq(x, y),
+        (Value::Fcn(x), Value::Fcn(y)) => VArc::ptr_eq(x, y),
         _ => false,
     }
 }
@@ -3588,8 +3645,8 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
     if d.is_empty() {
         return Ok(empty_fcn());
     }
-    Ok(Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values(Arc::new(d)),
+    Ok(Value::Fcn(VArc::new(Fcn {
+        domain: FcnDomain::Values(VArc::new(d)),
         values: v,
     })))
 }
@@ -3659,8 +3716,8 @@ pub fn unnormalized_fcn_parts(v: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
 
 /// The empty function (a FcnRcdValue with an empty domain; prints as `<<>>`).
 pub fn empty_fcn() -> Value {
-    Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values(Arc::new(vec![])),
+    Value::Fcn(VArc::new(Fcn {
+        domain: FcnDomain::Values(VArc::new(vec![])),
         values: vec![],
     }))
 }
@@ -3671,7 +3728,7 @@ pub fn make_interval_fcn(lo: i32, values: Vec<Value>) -> Value {
         return empty_fcn();
     }
     let hi = lo + values.len() as i32 - 1;
-    Value::Fcn(Arc::new(Fcn {
+    Value::Fcn(VArc::new(Fcn {
         domain: FcnDomain::Interval(lo, hi),
         values,
     }))
@@ -3680,7 +3737,7 @@ pub fn make_interval_fcn(lo: i32, values: Vec<Value>) -> Value {
 /// Function over the domain `dom`, whose normalized elements are `domain`:
 /// TLC's `FcnRcdValue` over an `IntervalValue` keeps the interval (`intv`),
 /// else the domain array.
-pub fn make_fcn_over(dom: &Value, domain: Arc<Vec<Value>>, values: Vec<Value>) -> Value {
+pub fn make_fcn_over(dom: &Value, domain: VArc<Vec<Value>>, values: Vec<Value>) -> Value {
     match dom {
         Value::Interval(lo, hi) if lo <= hi => make_interval_fcn(*lo, values),
         _ => make_fcn_sorted_domain(domain, values),
@@ -3689,11 +3746,11 @@ pub fn make_fcn_over(dom: &Value, domain: Arc<Vec<Value>>, values: Vec<Value>) -
 
 /// Function over a normalized domain set (an explicit domain array, also
 /// for consecutive integers: see [`make_fcn`]).
-pub fn make_fcn_sorted_domain(domain: Arc<Vec<Value>>, values: Vec<Value>) -> Value {
+pub fn make_fcn_sorted_domain(domain: VArc<Vec<Value>>, values: Vec<Value>) -> Value {
     if domain.is_empty() {
         return empty_fcn();
     }
-    Value::Fcn(Arc::new(Fcn {
+    Value::Fcn(VArc::new(Fcn {
         // Shares the set's (normalized) elements: `[p \in Procs |-> ...]` keeps Procs.
         domain: FcnDomain::Values(domain),
         values,
@@ -3821,7 +3878,7 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
             }
             let dom = d.to_set_vec()?;
             if dom.is_empty() {
-                return Ok(vec![Value::Tuple(Arc::new(vec![]))]);
+                return Ok(vec![Value::Tuple(VArc::new(vec![]))]);
             }
             if !r.is_enumerable() {
                 return Err(EvalError::new(format!(
@@ -3853,7 +3910,7 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
             }
             let ns: Vec<IStr> = pairs.iter().map(|p| p.0).collect();
             odometer(&ss, lim, |values| {
-                Value::Record(Arc::new(Record::new(ns.clone(), values)))
+                Value::Record(VArc::new(Record::new(ns.clone(), values)))
             })
         }
         LazySet::SetOfTuples(sets) => {
@@ -3871,7 +3928,7 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
                 }
                 ss.push(s.elements()?);
             }
-            odometer(&ss, lim, |t| Value::Tuple(Arc::new(t)))
+            odometer(&ss, lim, |t| Value::Tuple(VArc::new(t)))
         }
         LazySet::KSubset(k, s) => crate::ksubset::elements(*k, s),
         LazySet::Subset(s) => {
@@ -3892,11 +3949,11 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
             }
             // SubsetValue#elementsNormalized: by cardinality, then lexicographic.
             let mut out = Vec::with_capacity(1 << n);
-            out.push(Value::Set(Arc::new(vec![])));
+            out.push(Value::Set(VArc::new(vec![])));
             for k in 1..=n {
                 let mut idx: Vec<usize> = (0..k).collect();
                 loop {
-                    out.push(Value::Set(Arc::new(
+                    out.push(Value::Set(VArc::new(
                         idx.iter().map(|&i| base[i].clone()).collect(),
                     )));
                     let mut i = k;
@@ -4028,7 +4085,7 @@ fn elements_lazy_lim(l: &LazySet, whole: &Value, lim: usize) -> VResult<Vec<Valu
 }
 
 /// Java `toTuple()`: tuples, functions with domain 1..n and the empty record.
-fn to_tuple(v: &Value) -> VResult<Option<Arc<Vec<Value>>>> {
+fn to_tuple(v: &Value) -> VResult<Option<VArc<Vec<Value>>>> {
     match v {
         Value::Tuple(t) => Ok(Some(t.clone())),
         Value::Fcn(_) | Value::Record(_) | Value::FcnLambda(_) => v.as_seq(),
@@ -4079,7 +4136,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
             // equal. Its values are read in place.
             if let (Value::Fcn(f), Value::Set(ds)) = (elem, d) {
                 if let FcnDomain::Values(dv) = &f.domain {
-                    if Arc::ptr_eq(ds, dv) {
+                    if VArc::ptr_eq(ds, dv) {
                         for v in f.values.iter() {
                             if !r.member(v)? {
                                 return Ok(false);
@@ -4396,7 +4453,7 @@ const LAZY_CACHE_MIN: usize = 1024;
 struct LazyEntry {
     #[allow(dead_code)]
     owner: std::sync::Weak<LazySet>,
-    elems: Arc<Vec<Value>>,
+    elems: VArc<Vec<Value>>,
     java: bool,
 }
 
@@ -4435,7 +4492,7 @@ fn lock_cache(l: &Arc<LazySet>) -> std::sync::MutexGuard<'static, LazyCache> {
 
 /// The cached enumeration of `l` (`java_only`: only if TLC would have it
 /// cached, see [`Value::convert_and_cache`]).
-fn lazy_cache_get(l: &Arc<LazySet>, java_only: bool) -> Option<Arc<Vec<Value>>> {
+fn lazy_cache_get(l: &Arc<LazySet>, java_only: bool) -> Option<VArc<Vec<Value>>> {
     let c = lock_cache(l);
     let e = c.map.get(&(Arc::as_ptr(l) as usize))?;
     if java_only && !e.java {
@@ -4444,7 +4501,7 @@ fn lazy_cache_get(l: &Arc<LazySet>, java_only: bool) -> Option<Arc<Vec<Value>>> 
     Some(e.elems.clone())
 }
 
-fn lazy_cache_put(l: &Arc<LazySet>, v: &Arc<Vec<Value>>, java: bool) {
+fn lazy_cache_put(l: &Arc<LazySet>, v: &VArc<Vec<Value>>, java: bool) {
     if !java && v.len() < LAZY_CACHE_MIN {
         return;
     }

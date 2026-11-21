@@ -13,11 +13,11 @@
 //! with `.vos` ([`crate::vos::ValueOutputStream::wire`]): their level, trace
 //! location and variable values.
 
+use crate::varc::VArc;
 use crate::distributed::app::{PState, TLCState};
 use crate::value::Value;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::Arc;
 
 pub const MAGIC: &[u8; 4] = b"TLCD";
 pub const VERSION: u32 = 1;
@@ -254,7 +254,7 @@ impl<'a> In<'a> {
                 vals.push(vis.read_external()?);
             }
             out.push(TLCState {
-                vals: Arc::new(vals),
+                vals: VArc::new(vals),
                 level,
                 uid,
             });

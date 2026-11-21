@@ -63,7 +63,7 @@ fn lazy(l: LazySet) -> Value {
 }
 
 fn fcn(domain: FcnDomain, values: Vec<Value>) -> Value {
-    Value::Fcn(Arc::new(Fcn { domain, values }))
+    Value::Fcn(tlc::varc::VArc::new(Fcn { domain, values }))
 }
 
 /// Java `compareTo` result as -1/0/1.
@@ -482,7 +482,7 @@ mod fcn_rcd_value_test {
     }
 
     fn empty_fcn() -> Value {
-        fcn(FcnDomain::Values(std::sync::Arc::new(vec![])), vec![])
+        fcn(FcnDomain::Values(tlc::varc::VArc::new(vec![])), vec![])
     }
 
     /// Java: tlc2.value.impl.FcnRcdValueTest#testSelecEmpty
@@ -526,7 +526,7 @@ mod fcn_rcd_value_test {
                 let rcd = if normalize {
                     make_fcn(dom.clone(), rng).unwrap()
                 } else {
-                    fcn(FcnDomain::Values(std::sync::Arc::new(dom.clone())), rng)
+                    fcn(FcnDomain::Values(tlc::varc::VArc::new(dom.clone())), rng)
                 };
                 let lo = dom[0].as_int().unwrap();
                 let hi = dom[dom.len() - 1].as_int().unwrap();
@@ -627,7 +627,7 @@ mod fcn_rcd_value_test {
             vec![zero.clone(), zero.clone()],
         );
         let explicit_fcn = fcn(
-            FcnDomain::Values(std::sync::Arc::new(vec![int(i32::MAX), int(i32::MIN)])),
+            FcnDomain::Values(tlc::varc::VArc::new(vec![int(i32::MAX), int(i32::MIN)])),
             vec![zero.clone(), zero],
         );
         assert!(!explicit_fcn.equals(&interval_fcn).unwrap());
@@ -649,7 +649,7 @@ mod fcn_rcd_value_test {
         let except = ValueExcept::new(vec![int(i32::MAX)], int(1));
         // assertSame(fcn, fcn.takeExcept(except))
         match (&f, &f.take_except(except).unwrap()) {
-            (Value::Fcn(a), Value::Fcn(b)) => assert!(Arc::ptr_eq(a, b)),
+            (Value::Fcn(a), Value::Fcn(b)) => assert!(tlc::varc::VArc::ptr_eq(a, b)),
             _ => panic!("not a function"),
         }
     }
@@ -826,7 +826,7 @@ mod initialize_value_test {
         let vec = vec![int(42), int(23), int(4711), int(1)];
         let a_val = Value::set_enum(vec.clone(), false);
         let b_val = Value::set_enum(vec, false);
-        let rcdv = Value::Record(Arc::new(Record::new(vec![b, a], vec![b_val, a_val])));
+        let rcdv = Value::Record(tlc::varc::VArc::new(Record::new(vec![b, a], vec![b_val, a_val])));
         let values = |r: &Value| match r {
             Value::Record(r) => r.values.clone(),
             _ => panic!(),
@@ -1614,7 +1614,7 @@ mod record_value_test {
         setup();
         let (a, b) = (intern("a"), intern("b"));
         // new RecordValue([b, a], [bVal, aVal], false)
-        let orig = Value::Record(Arc::new(Record::new(
+        let orig = Value::Record(tlc::varc::VArc::new(Record::new(
             vec![b, a],
             vec![s("bVal"), s("aVal")],
         )));

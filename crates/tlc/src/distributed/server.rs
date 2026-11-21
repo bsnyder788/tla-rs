@@ -2,6 +2,7 @@
 //! `TLCServerThread` with its keep-alive `TLCTimerTask`, the server's state
 //! queue (`StateQueue`/`DiskStateQueue`) and trace (`TLCTrace`).
 
+use crate::varc::VArc;
 use crate::distributed::app::{App, AppArgs, AppError, PState, TLCState};
 use crate::distributed::fp::{
     DynamicFpSetManager, FpSetManager, MemFpSet, NonDistributedFpSetManager, RemoteFpSet,
@@ -640,7 +641,7 @@ impl Server {
             states
                 .into_iter()
                 .map(|q| TLCState {
-                    vals: Arc::new(q.values),
+                    vals: VArc::new(q.values),
                     level: q.level as u32,
                     uid: q.uid as u64,
                 })

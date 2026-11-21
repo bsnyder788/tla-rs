@@ -1,6 +1,7 @@
 //! Command-line driver (port of `tlc2.TLC`): parses the spec and config,
 //! builds the model, runs the model checker, and prints TLC's messages.
 
+use crate::varc::VArc;
 use crate::checker::{location, split_actions, Checker, Model, Outcome};
 use crate::compile::{Compiler, Overrides, Spec};
 use crate::config::{self, CfgValue, ModelConfig};
@@ -1609,6 +1610,7 @@ fn eval_constant_defn(spec: &Arc<Spec>, id: crate::ir::OpId) {
             return;
         }
         let v = v.deep_normalize().unwrap_or(v);
+        v.make_immortal();
         if op.cached.set(v).is_ok() {
             op.startup_value
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1680,6 +1682,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
                         continue;
                     }
                     let v = v.deep_normalize().unwrap_or(v);
+                    v.make_immortal();
                     if op.cached.set(v).is_ok() {
                         op.startup_value
                             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2966,7 +2969,7 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
     mp::print_message(ec::TLC_SANY_END, &[]);
     // The effective deadlock setting includes the cfg's CHECK_DEADLOCK.
     if let Some(Value::Record(r)) = crate::eval::runtime().config.lock().unwrap().as_mut() {
-        let r = std::sync::Arc::make_mut(r);
+        let r = VArc::make_mut(r);
         if let Some(i) = r.names.iter().position(|n| n.as_str() == "deadlock") {
             r.values[i] = Value::Bool(opts.check_deadlock && compiled.cfg.get_check_deadlock());
         }

@@ -2,6 +2,7 @@
 //! `TLCStateStackFrame`, `TLCActionStackFrame`, `TLCInitStatesStackFrame`,
 //! `TLCNextStatesStackFrame` and `TLCSyntheticStateStackFrame`.
 
+use crate::varc::VArc;
 use super::var::{self, DebugVar};
 use super::Rnd;
 use crate::compile::Spec;
@@ -179,7 +180,7 @@ pub fn state_record(spec: &Spec, s: &Snap, fill: Option<&Value>) -> Value {
             (None, None) => {}
         }
     }
-    Value::Record(Arc::new(Record::new(names, vals)))
+    Value::Record(VArc::new(Record::new(names, vals)))
 }
 
 /// `new RecordValue(s, t, fill)` of an action frame: `x` and `x'` fields.
@@ -194,7 +195,7 @@ pub fn action_record(spec: &Spec, s: &Snap, t: &Snap, fill: &Value) -> Value {
         names.push(intern(&format!("{}'", spec.vars[i])));
         vals.push(v.clone().unwrap_or_else(|| fill.clone()));
     }
-    Value::Record(Arc::new(Record::new(names, vals)))
+    Value::Record(VArc::new(Record::new(names, vals)))
 }
 
 /// A value of the Java `Context` (`tlc2.util.Context`) of a frame.

@@ -1,6 +1,7 @@
 //! Expression evaluator (port of `tlc2.tool.impl.Tool.eval*` and the builtin
 //! modules in `tlc2.module`).
 
+use crate::varc::VArc;
 use crate::builtins::Bi;
 use crate::compile::Spec;
 use crate::ec;
@@ -1336,7 +1337,7 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
                     values: changed.unwrap_or_else(|| r.values.clone()),
                     order: r.order.clone(),
                 };
-                Some(Value::Record(Arc::new(base.sorted().into_owned())))
+                Some(Value::Record(VArc::new(base.sorted().into_owned())))
             }
         }
         Value::Fcn(f) => map_changed(&f.values)?.map(|values| {
@@ -1344,7 +1345,7 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
                 FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
                 FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
             };
-            Value::Fcn(Arc::new(Fcn { domain, values }))
+            Value::Fcn(VArc::new(Fcn { domain, values }))
         }),
     })
 }
@@ -1427,7 +1428,7 @@ thread_local! {
 /// The elements of the quantifier bound `set` (the value of `bound`):
 /// Tool.contexts fails with `getNonEnumerableErrorMsg` (OPCODE_bc: its own
 /// message) if it is not `Enumerable`.
-fn force_set(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<Arc<Vec<Value>>> {
+fn force_set(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<VArc<Vec<Value>>> {
     if !set.is_set() || !set.is_enumerable() {
         return Err(non_enumerable_bound_err(ctx, set, bound));
     }
@@ -1458,24 +1459,24 @@ fn non_enumerable_bound_err(ctx: &Ctx, set: &Value, bound: &IrRef) -> EvalError 
 
 /// [`force_set`] in `elements()` order (`Ordering.UNDEFINED`).
 #[cold]
-fn force_set_undefined(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<Arc<Vec<Value>>> {
+fn force_set_undefined(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<VArc<Vec<Value>>> {
     if !set.is_set() || !set.is_enumerable() {
         return Err(non_enumerable_bound_err(ctx, set, bound));
     }
-    Ok(Arc::new(set.elements()?))
+    Ok(VArc::new(set.elements()?))
 }
 
 /// Enumerate all bindings of `bounds`, calling `f` with the extended env.
 /// `f` returns Ok(true) to continue, Ok(false) to stop. Returns false if stopped.
 /// Elements of a single bound's set, with the same checks as
 /// `for_each_binding` (non-enumerable bounds, non-set bounds).
-pub(crate) fn bound_elems(ctx: &Ctx, b: &BoundIr, env: &Env) -> VResult<Arc<Vec<Value>>> {
+pub(crate) fn bound_elems(ctx: &Ctx, b: &BoundIr, env: &Env) -> VResult<VArc<Vec<Value>>> {
     let set = eval(ctx, b.set(), env)?;
     bound_set_elems(ctx, b, &set)
 }
 
 /// [`bound_elems`] of an evaluated bound set.
-pub(crate) fn bound_set_elems(ctx: &Ctx, b: &BoundIr, set: &Value) -> VResult<Arc<Vec<Value>>> {
+pub(crate) fn bound_set_elems(ctx: &Ctx, b: &BoundIr, set: &Value) -> VResult<VArc<Vec<Value>>> {
     force_set(ctx, set, b.set())
 }
 
@@ -1625,7 +1626,7 @@ fn for_each_binding_multi(
     undefined: bool,
 ) -> VResult<bool> {
     // (domain, tuple arity or 0 for a plain name)
-    let mut doms: Vec<(Arc<Vec<Value>>, usize)> = vec![];
+    let mut doms: Vec<(VArc<Vec<Value>>, usize)> = vec![];
     let mut bsets: Vec<Value> = vec![];
     for b in bounds {
         let set = eval(ctx, b.set(), env)?;
@@ -1711,7 +1712,7 @@ fn multi_bound(bounds: &[BoundIr], k: usize) -> &IrRef {
 /// `TupleValue` of N elements (`TLC_ARGUMENT_MISMATCH`), CHOOSE
 /// (OPCODE_bc) anything `toTuple` turns into one.
 #[inline]
-fn tuple_binding(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<Arc<Vec<Value>>> {
+fn tuple_binding(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<VArc<Vec<Value>>> {
     // A tuple of the pattern's length binds in both cases below.
     if let Value::Tuple(t) = e {
         if t.len() == n {
@@ -1723,7 +1724,7 @@ fn tuple_binding(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<Arc<V
 
 #[cold]
 #[inline(never)]
-fn tuple_binding_slow(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<Arc<Vec<Value>>> {
+fn tuple_binding_slow(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<VArc<Vec<Value>>> {
     let (b, span, module) = CHOOSE_BOUND.with(|c| c.get());
     if b == Arc::as_ptr(bound) as usize {
         if let Some(t) = e.as_seq()? {
@@ -1749,7 +1750,7 @@ fn tuple_binding_slow(ctx: &Ctx, bound: &IrRef, e: &Value, n: usize) -> VResult<
 fn bind_names(
     ctx: &Ctx,
     n: usize,
-    elems: &Arc<Vec<Value>>,
+    elems: &VArc<Vec<Value>>,
     rest: &[BoundIr],
     env: &Env,
     f: &mut dyn FnMut(&Env) -> VResult<bool>,
@@ -2026,6 +2027,7 @@ pub mod callstack {
 /// a value that has a source becomes a `FingerprintException` whose trace
 /// lists the sources of the values it propagated through.
 pub mod fpsrc {
+    use crate::varc::VArc;
     use super::{IrKind, IrRef, Value};
     use crate::builtins::Bi;
     use std::cell::RefCell;
@@ -2043,9 +2045,9 @@ pub mod fpsrc {
 
     fn key(v: &Value) -> Option<usize> {
         Some(match v {
-            Value::Set(a) | Value::Tuple(a) => std::sync::Arc::as_ptr(a) as *const u8 as usize,
-            Value::Record(r) => std::sync::Arc::as_ptr(r) as *const u8 as usize,
-            Value::Fcn(f) => std::sync::Arc::as_ptr(f) as *const u8 as usize,
+            Value::Set(a) | Value::Tuple(a) => VArc::as_ptr(a) as *const u8 as usize,
+            Value::Record(r) => VArc::as_ptr(r) as *const u8 as usize,
+            Value::Fcn(f) => VArc::as_ptr(f) as *const u8 as usize,
             Value::Lazy(l) => std::sync::Arc::as_ptr(l) as *const u8 as usize,
             Value::FcnLambda(f) => std::sync::Arc::as_ptr(f) as *const u8 as usize,
             _ => return None,
@@ -2750,6 +2752,8 @@ fn eval_call(ctx: &Ctx, id: OpId, args: &[IrRef], env: &Env) -> VResult<Value> {
         let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
         // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
         let v = v.deep_normalize().unwrap_or(v);
+        // Evaluated once and used by every worker for the rest of the run.
+        v.make_immortal();
         let _ = op.cached.set(v.clone());
         return Ok(v);
     }
@@ -2777,6 +2781,7 @@ fn eval_subst_alias(
             // (Its sets normalized: an unnormalized one would be sorted again
             // at every use.)
             let c = v.normalize_sets()?;
+            c.make_immortal();
             let _ = op.cached.set(c);
         } else {
             sa.no_cache.store(true, Relaxed);
@@ -2840,6 +2845,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
                 // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
                 let v = v.deep_normalize().unwrap_or(v);
+                v.make_immortal();
                 let _ = op.cached.set(v.clone());
                 return Ok(v);
             }
@@ -3540,7 +3546,7 @@ fn except_update(
                         return Ok(None);
                     };
                     values[i] = n;
-                    return Ok(Some(Value::Record(Arc::new(crate::value::Record {
+                    return Ok(Some(Value::Record(VArc::new(crate::value::Record {
                         names: r.names.clone(),
                         values,
                         order: r.order.clone(),
@@ -3569,7 +3575,7 @@ fn except_update(
                         FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
                         FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
                     };
-                    Ok(Some(Value::Fcn(Arc::new(Fcn { domain, values }))))
+                    Ok(Some(Value::Fcn(VArc::new(Fcn { domain, values }))))
                 }
                 None => Ok(None),
             }

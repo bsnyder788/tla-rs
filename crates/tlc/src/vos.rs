@@ -19,6 +19,7 @@
 //!   `GZIPOutputStream`): it uses a single fixed-Huffman block with greedy
 //!   LZ77 matching. Reading accepts any gzip stream.
 
+use crate::varc::VArc;
 use crate::value::{intern, Fcn, FcnDomain, IStr, LazySet, Record, Value};
 use std::collections::HashMap;
 use std::io;
@@ -332,7 +333,7 @@ impl ValueOutputStream {
                 self.write_int(*hi);
             }
             Value::Record(r) => {
-                let index = self.put(Key::Ptr(Arc::as_ptr(r) as usize));
+                let index = self.put(Key::Ptr(VArc::as_ptr(r) as usize));
                 if index != -1 {
                     return self.dummy(index);
                 }
@@ -353,7 +354,7 @@ impl ValueOutputStream {
                 }
             }
             Value::Tuple(t) => {
-                let index = self.put(Key::Ptr(Arc::as_ptr(t) as usize));
+                let index = self.put(Key::Ptr(VArc::as_ptr(t) as usize));
                 if index != -1 {
                     return self.dummy(index);
                 }
@@ -365,7 +366,7 @@ impl ValueOutputStream {
                 }
             }
             Value::Set(s) => {
-                let index = self.put(Key::Ptr(Arc::as_ptr(s) as usize));
+                let index = self.put(Key::Ptr(VArc::as_ptr(s) as usize));
                 if index != -1 {
                     return self.dummy(index);
                 }
@@ -373,7 +374,7 @@ impl ValueOutputStream {
                 self.write_set(s, true)?;
             }
             Value::Fcn(f) => {
-                let index = self.put(Key::Ptr(Arc::as_ptr(f) as usize));
+                let index = self.put(Key::Ptr(VArc::as_ptr(f) as usize));
                 if index != -1 {
                     return self.dummy(index);
                 }
@@ -808,7 +809,7 @@ impl ValueInputStream {
                     }
                     vals.push(self.read_value(ext)?);
                 }
-                let res = Value::Record(Arc::new(Record::new(names, vals)));
+                let res = Value::Record(VArc::new(Record::new(names, vals)));
                 self.assign(Handle::Val(res.clone()), index);
                 Ok(res)
             }
@@ -823,7 +824,7 @@ impl ValueInputStream {
                     for _ in 0..len {
                         vals.push(self.read_value(ext)?);
                     }
-                    Value::Fcn(Arc::new(Fcn {
+                    Value::Fcn(VArc::new(Fcn {
                         domain: FcnDomain::Interval(lo, hi),
                         values: vals,
                     }))
@@ -835,8 +836,8 @@ impl ValueInputStream {
                         vals.push(self.read_value(ext)?);
                     }
                     if info == 1 {
-                        Value::Fcn(Arc::new(Fcn {
-                            domain: FcnDomain::Values(Arc::new(dom)),
+                        Value::Fcn(VArc::new(Fcn {
+                            domain: FcnDomain::Values(VArc::new(dom)),
                             values: vals,
                         }))
                     } else {
@@ -1402,7 +1403,7 @@ mod tests {
     fn value_layout_matches_java() {
         let (a, b) = (intern("a"), intern("b"));
         let s = Value::Str(a);
-        let r = Value::Record(Arc::new(Record::new(
+        let r = Value::Record(VArc::new(Record::new(
             vec![b, a],
             vec![Value::Int(1), s.clone()],
         )));

@@ -5,6 +5,7 @@
 //! of the main generator, exactly like Java, so a single-worker run with a
 //! given `-seed` reproduces Java's behaviors.
 
+use crate::varc::VArc;
 use crate::checker::{error_text, eval_alias, location, print_shown, Action, Model, Shown};
 use crate::compile::Spec;
 use crate::ec;
@@ -63,7 +64,7 @@ struct Shared {
     action: Option<Value>,
     /// The behavior up to s0 (states and indices into `action_recs`) for
     /// `TLCExt!Trace`.
-    trace: Vec<(Arc<Vec<Value>>, usize)>,
+    trace: Vec<(VArc<Vec<Value>>, usize)>,
     action_recs: Vec<Value>,
     vars: Vec<crate::value::IStr>,
 }
@@ -367,7 +368,7 @@ fn java_round(x: f64) -> i64 {
 /// predecessor link flattened into the path vector).
 #[derive(Clone)]
 struct Node {
-    state: Arc<Vec<Value>>,
+    state: VArc<Vec<Value>>,
     level: i32,
     /// Index into `Model.actions`; None for initial states.
     action: Option<usize>,
@@ -515,7 +516,7 @@ impl<'m> Sim<'m> {
     }
 
     /// `Tool.evalAlias(current, successor)`.
-    fn shown(&self, s: &Arc<Vec<Value>>, level: i32, succ: Option<&[Value]>) -> Shown {
+    fn shown(&self, s: &VArc<Vec<Value>>, level: i32, succ: Option<&[Value]>) -> Shown {
         if crate::checker::features().alias.is_none() {
             return Shown::plain(s.clone());
         }
@@ -531,7 +532,7 @@ impl<'m> Sim<'m> {
             let su = succ(i).map(|k| nodes[k].state.clone());
             self.set_action(n);
             // Trace in the ALIAS: the behavior up to the printed state.
-            let prefix: Vec<(Arc<Vec<Value>>, usize)> = nodes[..=i]
+            let prefix: Vec<(VArc<Vec<Value>>, usize)> = nodes[..=i]
                 .iter()
                 .map(|x| (x.state.clone(), x.action.map(|a| a + 1).unwrap_or(0)))
                 .collect();
@@ -748,7 +749,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                 });
             }
         };
-        let t = Arc::new(t);
+        let t = VArc::new(t);
         let tnode = Node {
             state: t.clone(),
             level: tlevel,
@@ -932,7 +933,7 @@ impl<'a, 'm> Worker<'a, 'm> {
     /// `-debugger`): instead of one random subaction, all successors of the
     /// current state are generated (through the debugger's next-states
     /// frame) and one of them is chosen at random.
-    fn explore_random_trace(&mut self, inits: &mut Vec<Arc<Vec<Value>>>) -> TraceOutcome {
+    fn explore_random_trace(&mut self, inits: &mut Vec<VArc<Vec<Value>>>) -> TraceOutcome {
         let sim = self.sim;
         let spec = sim.spec.clone();
         crate::debug::set_current(None);
@@ -959,7 +960,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                                 pred: None,
                             }));
                         }
-                        inits.push(Arc::new(s));
+                        inits.push(VArc::new(s));
                     }
                 }
                 Ok(true)
@@ -983,7 +984,7 @@ impl<'a, 'm> Worker<'a, 'm> {
             if let Some(st) = SET_ELEMENT.with(|e| e.borrow_mut().take()) {
                 if let Some(full) = st.full() {
                     inits.clear();
-                    inits.push(Arc::new(full));
+                    inits.push(VArc::new(full));
                 }
             }
         }
@@ -1086,7 +1087,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                             .map(|k| next[k].clone_node())
                     };
                     let node = found.unwrap_or_else(|| Node {
-                        state: Arc::new(full),
+                        state: VArc::new(full),
                         level: st.level as i32,
                         action: path
                             .iter()
@@ -1119,7 +1120,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                 // The behavior (TLCExt!Trace, the debugger's trace) is the path.
                 let sim = self.sim;
                 let names: Vec<String> = path[1..].iter().map(|n| sim.action_name(n)).collect();
-                let tr: Vec<(Arc<Vec<Value>>, usize)> = path
+                let tr: Vec<(VArc<Vec<Value>>, usize)> = path
                     .iter()
                     .map(|n| (n.state.clone(), n.action.map(|a| a + 1).unwrap_or(0)))
                     .collect();
@@ -1166,7 +1167,7 @@ impl<'a, 'm> Worker<'a, 'm> {
     }
 
     /// `SimulationWorker.simulateRandomTrace`.
-    fn simulate_random_trace(&mut self, inits: &[Arc<Vec<Value>>]) -> TraceOutcome {
+    fn simulate_random_trace(&mut self, inits: &[VArc<Vec<Value>>]) -> TraceOutcome {
         let sim = self.sim;
         let i = self.random_index(inits.len());
         let mut path: Vec<Node> = vec![Node {
@@ -1359,7 +1360,7 @@ impl<'a, 'm> Worker<'a, 'm> {
     /// violation) ends the worker without an OK result.
     fn run_reporting(
         &mut self,
-        inits: &mut Vec<Arc<Vec<Value>>>,
+        inits: &mut Vec<VArc<Vec<Value>>>,
         report: &mut dyn FnMut(Option<SimErr>) -> bool,
     ) {
         loop {
@@ -1404,7 +1405,7 @@ impl<'a, 'm> Worker<'a, 'm> {
     }
 
     /// `SimulationWorker.run`: returns the first error (if any).
-    fn run(&mut self, inits: &mut Vec<Arc<Vec<Value>>>) -> Option<SimErr> {
+    fn run(&mut self, inits: &mut Vec<VArc<Vec<Value>>>) -> Option<SimErr> {
         let mut first: Option<SimErr> = None;
         let mut deadline: Option<std::time::Instant> = None;
         loop {
@@ -1599,7 +1600,7 @@ pub fn simulate(
             .and_then(|i| i.init_action)
             .unwrap_or_else(|| crate::debug::frame::Node::at("", Default::default()));
         let mut labels = vec![sim.info(&Node {
-            state: Arc::new(vec![]),
+            state: VArc::new(vec![]),
             level: 1,
             action: None,
         })];
@@ -1660,7 +1661,7 @@ pub fn simulate(
     }
     with_shared(|s| s.gen_states += raw.len() as i64);
     mp::print_message(ec::TLC_COMPUTING_INIT_PROGRESS, &[raw.len().to_string()]);
-    let mut inits: Vec<Arc<Vec<Value>>> = vec![];
+    let mut inits: Vec<VArc<Vec<Value>>> = vec![];
     for st in &raw {
         let s = match st.iter().cloned().collect::<Option<Vec<Value>>>() {
             Some(s) => s,
@@ -1684,7 +1685,7 @@ pub fn simulate(
         };
         runtime().level.store(1, Relaxed);
         sim.set_action(&Node {
-            state: Arc::new(vec![]),
+            state: VArc::new(vec![]),
             level: 1,
             action: None,
         });
@@ -1692,7 +1693,7 @@ pub fn simulate(
             match sim.holds(inv, ienv, &s, None) {
                 Ok(true) => {}
                 Ok(false) => {
-                    let s = Arc::new(s);
+                    let s = VArc::new(s);
                     let text =
                         crate::checker::shown_to_string(&spec, &sim.shown(&s, 1, None), None);
                     let err =
@@ -1747,7 +1748,7 @@ pub fn simulate(
                 summary(0);
                 return code;
             }
-            inits.push(Arc::new(s));
+            inits.push(VArc::new(s));
         }
     }
     if raw.is_empty() {
@@ -2037,7 +2038,7 @@ pub fn run_simulation_worker(
     install_shared(&sim, &cfg, 1, max_trace_depth);
     *crate::modules::TLCGET_HOOK.write().unwrap() = Some(sim_tlcget);
     let _guard = HookGuard;
-    let mut inits: Vec<Arc<Vec<Value>>> = init_states.iter().cloned().map(Arc::new).collect();
+    let mut inits: Vec<VArc<Vec<Value>>> = init_states.iter().cloned().map(VArc::new).collect();
     let mut progress = Progress {
         last: std::time::Instant::now(),
     };
@@ -2101,7 +2102,7 @@ pub fn print_behavior_with_exception(
         .iter()
         .enumerate()
         .map(|(i, s)| Node {
-            state: Arc::new(s.clone()),
+            state: VArc::new(s.clone()),
             level: i as i32 + 1,
             action: None,
         })

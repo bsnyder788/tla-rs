@@ -13,6 +13,7 @@
 //! the edge that closes the lasso. Both sets are empty if TLC found no
 //! violation.
 
+use crate::varc::VArc;
 use crate::checker::{features, Action, Shown};
 use crate::compile::Spec;
 use crate::ec;
@@ -95,7 +96,7 @@ pub fn with_counter_example<R>(ce: Value, f: impl FnOnce() -> R) -> R {
 
 fn is_counter_example(v: &Value) -> bool {
     let Value::Record(r) = v else { return false };
-    let same = |c: &Value| matches!(c, Value::Record(x) if std::sync::Arc::ptr_eq(x, r));
+    let same = |c: &Value| matches!(c, Value::Record(x) if VArc::ptr_eq(x, r));
     CURRENT.with(|c| c.borrow().as_ref().is_some_and(same)) || EMPTY.with(same)
 }
 

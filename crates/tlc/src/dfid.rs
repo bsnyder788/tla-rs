@@ -2,6 +2,7 @@
 //! `DFIDWorker` and `tlc2.tool.fp.dfid.MemFPIntSet`). Single worker only,
 //! no liveness checking (like TLC).
 
+use crate::varc::VArc;
 use crate::checker::{
     error_text, probability_to_string, state_to_string, trace_state_string, Model,
 };
@@ -14,9 +15,8 @@ use crate::mp;
 use crate::value::{EvalError, VResult, Value};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
 
-type State = Arc<Vec<Value>>;
+type State = VArc<Vec<Value>>;
 
 const NEW: i32 = 0;
 const DONE: i32 = 1;
@@ -299,7 +299,7 @@ impl<'m> Dfid<'m> {
         self.gen = raw.len() as i64;
         for st in raw {
             let s = match complete(&st) {
-                Some(s) => Arc::new(s),
+                Some(s) => VArc::new(s),
                 None => {
                     let text: String = spec
                         .vars
@@ -594,7 +594,7 @@ impl<'m> Dfid<'m> {
             dead = dead && succs.is_empty();
             for st in succs {
                 let succ = match complete(&st) {
-                    Some(s) => Arc::new(s),
+                    Some(s) => VArc::new(s),
                     None => {
                         if self.set_err_k(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, false, cur) {
                             let missing: Vec<String> = st
@@ -828,7 +828,7 @@ impl<'m> Dfid<'m> {
         let s = rng.next_long();
         rng.set_seed(s);
         // Every slot starts out sharing one empty placeholder; slots are replaced, never mutated.
-        let empty = Arc::new(vec![]);
+        let empty = VArc::new(vec![]);
         self.state_stack = vec![empty; max.max(1)];
         self.fp_stack = vec![0; max.max(1)];
         self.succ_states = vec![vec![]; max.max(1)];

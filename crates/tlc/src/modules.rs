@@ -8,6 +8,7 @@
 //! into `EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE` with the Java method
 //! signature.
 
+use crate::varc::VArc;
 use crate::builtins::Bi;
 use crate::ec;
 use crate::eval::{runtime, Ctx};
@@ -676,7 +677,7 @@ fn random_subset_product(k: i32, s: &Value) -> VResult<Option<Value>> {
         return Ok(Some(Value::empty_set()));
     }
     // (constituents, element builder)
-    let (consts, build): (Vec<Arc<Vec<Value>>>, ElemBuilder) = match &**l {
+    let (consts, build): (Vec<VArc<Vec<Value>>>, ElemBuilder) = match &**l {
         LazySet::SetOfTuples(sets) => {
             let c = sets
                 .iter()
@@ -693,7 +694,7 @@ fn random_subset_product(k: i32, s: &Value) -> VResult<Option<Value>> {
             (
                 c,
                 Box::new(move |v| {
-                    Value::Record(Arc::new(crate::value::Record::new(names.clone(), v)))
+                    Value::Record(VArc::new(crate::value::Record::new(names.clone(), v)))
                 }),
             )
         }
@@ -972,7 +973,7 @@ pub fn fp_index() -> usize {
 // ------------------------------------------------------------------- helpers
 
 /// Java `toSetEnum()` (None if the value is not an enumerable set).
-fn to_set_enum(v: &Value) -> VResult<Option<Arc<Vec<Value>>>> {
+fn to_set_enum(v: &Value) -> VResult<Option<VArc<Vec<Value>>>> {
     if v.is_enumerable() {
         Ok(Some(v.to_set_vec()?))
     } else {
@@ -981,7 +982,7 @@ fn to_set_enum(v: &Value) -> VResult<Option<Arc<Vec<Value>>>> {
 }
 
 /// Java `toTuple()`.
-fn to_tuple(v: &Value) -> VResult<Option<Arc<Vec<Value>>>> {
+fn to_tuple(v: &Value) -> VResult<Option<VArc<Vec<Value>>>> {
     match v {
         Value::Tuple(_) | Value::Fcn(_) | Value::Record(_) | Value::FcnLambda(_) => v.as_seq(),
         _ => Ok(None),
@@ -2618,7 +2619,7 @@ fn to_graph(op: &str, pos: &str, v: &Value) -> VResult<Value> {
 }
 
 /// `AbstractGraphs.nodes` / `edges`: the normalized field set.
-fn graph_set(g: &Value, field: &str) -> VResult<Arc<Vec<Value>>> {
+fn graph_set(g: &Value, field: &str) -> VResult<VArc<Vec<Value>>> {
     rcd_field(g, field)
         .expect("checked by to_graph")
         .to_set_vec()
