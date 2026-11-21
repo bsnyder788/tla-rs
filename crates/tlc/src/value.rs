@@ -1183,6 +1183,9 @@ impl Value {
     /// `FingerprintException` when this value has a source.
     #[inline]
     pub fn equals(&self, other: &Value) -> VResult<bool> {
+        if let Some(b) = simple_eq(self, other) {
+            return Ok(b);
+        }
         match self.equals_inner(other) {
             Ok(b) => Ok(b),
             Err(e) => self.equals_failed(e),
@@ -3375,7 +3378,54 @@ pub fn normalize(v: &mut Vec<Value>) -> VResult<()> {
     Ok(())
 }
 
+/// `a.equals(b)` for the values whose equality can neither fail nor depend on anything but
+/// their contents: booleans, integers, strings and tuples of these (process ids such as
+/// `<<"worker", 1>>`). `None`: some other pair; ask [`Value::equals`].
+#[inline]
+fn simple_eq(a: &Value, b: &Value) -> Option<bool> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Some(x == y),
+        (Value::Str(x), Value::Str(y)) => Some(x == y),
+        (Value::Bool(x), Value::Bool(y)) => Some(x == y),
+        (Value::Tuple(x), Value::Tuple(y)) => {
+            if x.len() != y.len() {
+                return Some(false);
+            }
+            let mut eq = true;
+            for (p, q) in x.iter().zip(y.iter()) {
+                eq &= match (p, q) {
+                    (Value::Int(x), Value::Int(y)) => x == y,
+                    (Value::Str(x), Value::Str(y)) => x == y,
+                    (Value::Bool(x), Value::Bool(y)) => x == y,
+                    _ => return None,
+                };
+            }
+            Some(eq)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `a` and `b` are the same composite value (one `Arc`).
+#[inline]
+fn same_composite(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Tuple(x), Value::Tuple(y)) | (Value::Set(x), Value::Set(y)) => Arc::ptr_eq(x, y),
+        (Value::Record(x), Value::Record(y)) => Arc::ptr_eq(x, y),
+        (Value::Fcn(x), Value::Fcn(y)) => Arc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
 pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
+    // The argument is often one of the domain's own elements (`pc[self]` with `self` drawn
+    // from the set the domain was built from): found by identity, without reading its
+    // contents. A normalized domain's elements are distinct and mutually comparable, so
+    // the identical element is the one `equals` finds, and comparing with the others first
+    // could not have failed.
+    if let Some(i) = d.iter().position(|x| same_composite(x, arg)) {
+        return Ok(Some(i));
+    }
     // FcnRcdValue.selectBinarySearch: normalized domains with at least
     // LINEAR_SEARCH_THRESHOLD (32) elements use Arrays.binarySearch with
     // `domain[mid].compareTo(arg)`, smaller ones a linear `equals` scan.
@@ -3426,9 +3476,10 @@ pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
             (Value::Model(a), Value::Model(b)) if a.typ == b.typ || a.typ == 0 || b.typ == 0 => {
                 std::ptr::eq(a.name.0, b.name.0)
             }
-            (Value::Int(a), Value::Int(b)) => a == b,
-            (Value::Str(a), Value::Str(b)) => a == b,
-            _ => x.equals(arg)?,
+            _ => match simple_eq(x, arg) {
+                Some(b) => b,
+                None => x.equals(arg)?,
+            },
         };
         if eq {
             return Ok(Some(i));
