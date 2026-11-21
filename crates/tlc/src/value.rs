@@ -284,8 +284,10 @@ impl Clone for Record {
 pub enum FcnDomain {
     /// Integer interval lo..hi (non-empty).
     Interval(i32, i32),
-    /// Normalized (sorted, unique) domain elements.
-    Values(Vec<Value>),
+    /// Normalized (sorted, unique) domain elements. Shared: `[f EXCEPT ...]` and the states
+    /// derived from a function keep its domain (as a set's elements are shared), so copying a
+    /// function never touches the elements' reference counts.
+    Values(Arc<Vec<Value>>),
 }
 
 #[derive(Debug)]
@@ -1013,7 +1015,8 @@ impl Value {
             }
             Value::Fcn(f) => Ok(match &f.domain {
                 FcnDomain::Interval(lo, hi) => Value::Interval(*lo, *hi),
-                FcnDomain::Values(v) => Value::Set(Arc::new(v.clone())),
+                // The domain is stored normalized, as a set's elements: share them.
+                FcnDomain::Values(v) => Value::Set(v.clone()),
             }),
             // DOMAIN normalizes a lazy function with a finite domain (toFcnRcd).
             // DOMAIN of a lazy function normalizes its domain set (which errors
@@ -1122,7 +1125,7 @@ impl Value {
                         .collect(),
                     f.values.clone(),
                 ),
-                FcnDomain::Values(d) => (d.clone(), f.values.clone()),
+                FcnDomain::Values(d) => ((**d).clone(), f.values.clone()),
             }),
             Value::FcnLambda(f) => {
                 // FcnLambdaValue.toFcnRcd sizes the domain first.
@@ -1180,6 +1183,9 @@ impl Value {
     /// `FingerprintException` when this value has a source.
     #[inline]
     pub fn equals(&self, other: &Value) -> VResult<bool> {
+        if let Some(b) = simple_eq(self, other) {
+            return Ok(b);
+        }
         match self.equals_inner(other) {
             Ok(b) => Ok(b),
             Err(e) => self.equals_failed(e),
@@ -1721,7 +1727,7 @@ fn write_fcn(out: &mut String, f: &Fcn) {
                 FcnDomain::Interval(lo, _) => (0..f.values.len() as i64)
                     .map(|i| Value::Int((*lo as i64 + i) as i32))
                     .collect(),
-                FcnDomain::Values(d) => d.clone(),
+                FcnDomain::Values(d) => (**d).clone(),
             };
             for (i, (k, v)) in keys.iter().zip(f.values.iter()).enumerate() {
                 if i > 0 {
@@ -2567,7 +2573,7 @@ impl Value {
                     FcnDomain::Interval(..) => Ok(None),
                     FcnDomain::Values(d) => {
                         let mut names = Vec::with_capacity(d.len());
-                        for x in d {
+                        for x in d.iter() {
                             match x {
                                 Value::Str(s) => names.push(*s),
                                 _ => return Ok(None),
@@ -2730,21 +2736,60 @@ impl Value {
         fn all(v: &[Value]) -> VResult<Vec<Value>> {
             v.iter().map(|x| x.deep_normalize()).collect()
         }
+        /// The deep-normalized elements, or `None` if each is the element itself: like Java's
+        /// in-place `deepNormalize`, an already normalized value is kept (the same `Arc`s), so
+        /// constants and the states built from them share their elements (e.g. the process
+        /// ids that `pc[self]` finds by identity, see `find_in_sorted`).
+        fn changed(v: &[Value]) -> VResult<Option<Vec<Value>>> {
+            for (i, x) in v.iter().enumerate() {
+                let n = x.deep_normalize()?;
+                if !same_value(x, &n) {
+                    let mut out = Vec::with_capacity(v.len());
+                    out.extend(v[..i].iter().cloned());
+                    out.push(n);
+                    for y in &v[i + 1..] {
+                        out.push(y.deep_normalize()?);
+                    }
+                    return Ok(Some(out));
+                }
+            }
+            Ok(None)
+        }
         Ok(match self {
-            Value::Set(v) => Value::Set(Arc::new(all(v)?)),
-            Value::Tuple(v) => Value::Tuple(Arc::new(all(v)?)),
+            Value::Set(v) => match changed(v)? {
+                Some(w) => Value::Set(Arc::new(w)),
+                None => self.clone(),
+            },
+            Value::Tuple(v) => match changed(v)? {
+                Some(w) => Value::Tuple(Arc::new(w)),
+                None => self.clone(),
+            },
             Value::Record(r) => {
-                let values = all(&r.values)?;
+                let values = changed(&r.values)?;
+                if values.is_none() && matches!(r.sorted(), std::borrow::Cow::Borrowed(_)) {
+                    return Ok(self.clone());
+                }
+                let values = values.unwrap_or_else(|| r.values.clone());
                 let rec = Record::new(r.names.clone(), values);
                 Value::Record(Arc::new(rec.sorted().into_owned()))
             }
-            Value::Fcn(f) => Value::Fcn(Arc::new(Fcn {
-                domain: match &f.domain {
-                    FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
-                    FcnDomain::Values(d) => FcnDomain::Values(all(d)?),
-                },
-                values: all(&f.values)?,
-            })),
+            Value::Fcn(f) => {
+                let domain = match &f.domain {
+                    FcnDomain::Values(d) => changed(d)?.map(|w| FcnDomain::Values(Arc::new(w))),
+                    FcnDomain::Interval(..) => None,
+                };
+                let values = changed(&f.values)?;
+                if domain.is_none() && values.is_none() {
+                    return Ok(self.clone());
+                }
+                Value::Fcn(Arc::new(Fcn {
+                    domain: domain.unwrap_or_else(|| match &f.domain {
+                        FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
+                        FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
+                    }),
+                    values: values.unwrap_or_else(|| f.values.clone()),
+                }))
+            }
             Value::FcnLambda(f) => match f.as_any().downcast_ref::<UnnormFcn>() {
                 Some(u) => {
                     let (d, v) = sort_fcn(all(&u.keys)?, all(&u.values)?)?;
@@ -3372,7 +3417,69 @@ pub fn normalize(v: &mut Vec<Value>) -> VResult<()> {
     Ok(())
 }
 
+/// `a.equals(b)` for the values whose equality can neither fail nor depend on anything but
+/// their contents: booleans, integers, strings and tuples of these (process ids such as
+/// `<<"worker", 1>>`). `None`: some other pair; ask [`Value::equals`].
+#[inline]
+fn simple_eq(a: &Value, b: &Value) -> Option<bool> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Some(x == y),
+        (Value::Str(x), Value::Str(y)) => Some(x == y),
+        (Value::Bool(x), Value::Bool(y)) => Some(x == y),
+        (Value::Tuple(x), Value::Tuple(y)) => {
+            if x.len() != y.len() {
+                return Some(false);
+            }
+            let mut eq = true;
+            for (p, q) in x.iter().zip(y.iter()) {
+                eq &= match (p, q) {
+                    (Value::Int(x), Value::Int(y)) => x == y,
+                    (Value::Str(x), Value::Str(y)) => x == y,
+                    (Value::Bool(x), Value::Bool(y)) => x == y,
+                    _ => return None,
+                };
+            }
+            Some(eq)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `b` is `a` itself: the same composite (one `Arc`) or the same scalar.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Model(x), Value::Model(y)) => std::ptr::eq(x.0, y.0),
+        (Value::Interval(a, b), Value::Interval(c, d)) => a == c && b == d,
+        (Value::Lazy(x), Value::Lazy(y)) => Arc::ptr_eq(x, y),
+        (Value::FcnLambda(x), Value::FcnLambda(y)) => Arc::ptr_eq(x, y),
+        (Value::Op(x), Value::Op(y)) => Arc::ptr_eq(x, y),
+        _ => same_composite(a, b),
+    }
+}
+
+/// Whether `a` and `b` are the same composite value (one `Arc`).
+#[inline]
+fn same_composite(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Tuple(x), Value::Tuple(y)) | (Value::Set(x), Value::Set(y)) => Arc::ptr_eq(x, y),
+        (Value::Record(x), Value::Record(y)) => Arc::ptr_eq(x, y),
+        (Value::Fcn(x), Value::Fcn(y)) => Arc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
 pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
+    // The argument is often one of the domain's own elements (`pc[self]` with `self` drawn
+    // from the set the domain was built from): found by identity, without reading its
+    // contents. A normalized domain's elements are distinct and mutually comparable, so
+    // the identical element is the one `equals` finds, and comparing with the others first
+    // could not have failed.
+    if let Some(i) = d.iter().position(|x| same_composite(x, arg)) {
+        return Ok(Some(i));
+    }
     // FcnRcdValue.selectBinarySearch: normalized domains with at least
     // LINEAR_SEARCH_THRESHOLD (32) elements use Arrays.binarySearch with
     // `domain[mid].compareTo(arg)`, smaller ones a linear `equals` scan.
@@ -3423,9 +3530,10 @@ pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
             (Value::Model(a), Value::Model(b)) if a.typ == b.typ || a.typ == 0 || b.typ == 0 => {
                 std::ptr::eq(a.name.0, b.name.0)
             }
-            (Value::Int(a), Value::Int(b)) => a == b,
-            (Value::Str(a), Value::Str(b)) => a == b,
-            _ => x.equals(arg)?,
+            _ => match simple_eq(x, arg) {
+                Some(b) => b,
+                None => x.equals(arg)?,
+            },
         };
         if eq {
             return Ok(Some(i));
@@ -3481,7 +3589,7 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
         return Ok(empty_fcn());
     }
     Ok(Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values(d),
+        domain: FcnDomain::Values(Arc::new(d)),
         values: v,
     })))
 }
@@ -3552,7 +3660,7 @@ pub fn unnormalized_fcn_parts(v: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
 /// The empty function (a FcnRcdValue with an empty domain; prints as `<<>>`).
 pub fn empty_fcn() -> Value {
     Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values(vec![]),
+        domain: FcnDomain::Values(Arc::new(vec![])),
         values: vec![],
     }))
 }
@@ -3586,7 +3694,8 @@ pub fn make_fcn_sorted_domain(domain: Arc<Vec<Value>>, values: Vec<Value>) -> Va
         return empty_fcn();
     }
     Value::Fcn(Arc::new(Fcn {
-        domain: FcnDomain::Values((*domain).clone()),
+        // Shares the set's (normalized) elements: `[p \in Procs |-> ...]` keeps Procs.
+        domain: FcnDomain::Values(domain),
         values,
     }))
 }
@@ -3965,6 +4074,21 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                     ppr(whole)
                 )));
             }
+            // An explicit function whose domain is this very set (`[p \in S |-> ...]` keeps
+            // S's elements; so do EXCEPT and the states derived from it): the domains are
+            // equal. Its values are read in place.
+            if let (Value::Fcn(f), Value::Set(ds)) = (elem, d) {
+                if let FcnDomain::Values(dv) = &f.domain {
+                    if Arc::ptr_eq(ds, dv) {
+                        for v in f.values.iter() {
+                            if !r.member(v)? {
+                                return Ok(false);
+                            }
+                        }
+                        return Ok(true);
+                    }
+                }
+            }
             // FcnRcdValue with an interval domain: intv.equals(domain);
             // otherwise domain.equals(DOMAIN fcn).
             let fd = elem.domain()?;
@@ -3976,7 +4100,15 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
             if !same {
                 return Ok(false);
             }
-            let (_, vals) = elem.to_fcn_parts()?.unwrap();
+            // An explicit function's values in place; other function-like values converted.
+            let converted;
+            let vals: &[Value] = match elem {
+                Value::Fcn(f) => &f.values,
+                _ => {
+                    converted = elem.to_fcn_parts()?.unwrap().1;
+                    &converted
+                }
+            };
             for v in vals.iter() {
                 if !r.member(v)? {
                     return Ok(false);

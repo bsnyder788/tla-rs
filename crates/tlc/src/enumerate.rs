@@ -87,6 +87,21 @@ pub struct Gen<'a, 's> {
     /// The node whose call-stack frame [`Self::gen_nodebug`] pushed before
     /// processing it with coverage (not pushed again by `gen_nocov`).
     cs_top: *const Ir,
+    /// Slots of `st` holding a borrowed copy of the variable's value in `s0` (see
+    /// [`Self::borrow_unchanged`]), which must be forgotten, never dropped. Empty until
+    /// the first one (most generators, e.g. for ENABLED, never borrow).
+    borrowed: Vec<bool>,
+}
+
+impl Drop for Gen<'_, '_> {
+    fn drop(&mut self) {
+        // Normally every borrowed slot has been released; this covers unwinding.
+        for i in 0..self.borrowed.len().min(self.st.len()) {
+            if self.borrowed[i] {
+                std::mem::forget(self.st[i].take());
+            }
+        }
+    }
 }
 
 /// `x \in S` in Init/Next with `S` not enumerable (kept out of line so
@@ -120,7 +135,31 @@ impl<'a, 's> Gen<'a, 's> {
             no_byname: false,
             emitted: 0,
             cs_top: std::ptr::null(),
+            borrowed: Vec::new(),
         }
+    }
+
+    /// `UNCHANGED x` sets the (unassigned) slot of `x` to its current value. That value is
+    /// usually shared by many states (and workers): instead of a clone, which would update its
+    /// reference counts for every successor of every state, the slot gets a bitwise copy that
+    /// is never dropped ([`Self::release_unchanged`]). `s0` outlives the generator.
+    fn borrow_unchanged(&mut self, i: usize) {
+        debug_assert!(self.st[i].is_none());
+        // SAFETY: the copy shares `s0[i]`'s (immutable, reference-counted) data, which
+        // outlives `self`; it is never dropped: `release_unchanged` (or `Drop`, if unwinding)
+        // forgets it. Slots are only ever written while empty (`assign`, `borrow_unchanged`),
+        // so it is not overwritten in between; clones of it are ordinary clones.
+        self.st[i] = Some(unsafe { std::ptr::read(&self.s0[i]) });
+        if self.borrowed.len() <= i {
+            self.borrowed.resize(self.st.len(), false);
+        }
+        self.borrowed[i] = true;
+    }
+
+    fn release_unchanged(&mut self, i: usize) {
+        debug_assert!(self.borrowed[i]);
+        self.borrowed[i] = false;
+        std::mem::forget(self.st[i].take());
     }
 
     fn eval_v(&self, ir: &IrRef, env: &Env) -> VResult<Value> {
@@ -1068,15 +1107,36 @@ impl<'a, 's> Gen<'a, 's> {
         let mut byname = vec![];
         self.collect_unchanged(e, env, &mut vars, &mut other, &mut byname)?;
         let mut assigned = vec![];
-        for (i, vexpr) in vars {
+        let r = self.unchanged_vars(e, env, &vars, &other, &byname, cont, &mut assigned);
+        for a in assigned {
+            self.release_unchanged(a);
+        }
+        r
+    }
+
+    /// [`Self::unchanged`] once the variables are collected; the slots it fills are added
+    /// to `assigned` (released by the caller on every outcome).
+    #[allow(clippy::too_many_arguments)]
+    fn unchanged_vars(
+        &mut self,
+        e: &IrRef,
+        env: &Env,
+        vars: &[usize],
+        other: &[(IrRef, Env)],
+        byname: &[(String, IrRef, Env)],
+        cont: Option<&Cont>,
+        assigned: &mut Vec<usize>,
+    ) -> VResult<()> {
+        for &i in vars {
             match &self.st[i] {
                 None => {
-                    self.st[i] = Some(self.s0[i].clone());
+                    self.borrow_unchanged(i);
                     assigned.push(i);
                 }
                 Some(v) => {
                     if !v.equals(&self.s0[i])? {
                         // Tool.processUnchangedImplVar
+                        let vexpr = self.unchanged_var_expr(e, env, i).unwrap_or_else(|| e.clone());
                         let _ = crate::mp::print_warning(
                             crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
                             &[
@@ -1084,32 +1144,38 @@ impl<'a, 's> Gen<'a, 's> {
                                 crate::checker::location(self.spec, &vexpr),
                             ],
                         );
-                        for a in assigned {
-                            self.st[a] = None;
-                        }
                         return Ok(());
                     }
                 }
             }
         }
-        let mut ok = true;
         for (x, xenv) in other {
             let u = Ir::new(IrKind::Unchanged(x.clone()), x.span, x.module);
             let _g = crate::eval::PrimedControl::set(self.enabled_mode);
-            if !self.eval_b(&u, &xenv)? {
-                ok = false;
-                break;
+            if !self.eval_b(&u, xenv)? {
+                return Ok(());
             }
         }
-        let r = if ok {
-            self.unchanged_byname(&byname, cont)
-        } else {
-            Ok(())
-        };
-        for a in assigned {
-            self.st[a] = None;
+        self.unchanged_byname(byname, cont)
+    }
+
+    /// The expression naming variable `i` in `UNCHANGED e` (for the warning that it changed),
+    /// found by decomposing `e` again as [`Self::collect_unchanged`] does.
+    fn unchanged_var_expr(&self, e: &IrRef, env: &Env, i: usize) -> Option<IrRef> {
+        match &e.kind {
+            IrKind::Var(j) if *j == i => Some(e.clone()),
+            IrKind::SubstRef(_, inner) => self.unchanged_var_expr(inner, env, i),
+            IrKind::Tuple(items) => items.iter().find_map(|it| self.unchanged_var_expr(it, env, i)),
+            IrKind::Call(id, args) if args.is_empty() => {
+                let b = self.spec.ops[*id].body.as_ref()?;
+                self.unchanged_var_expr(b, &Env::empty(), i)
+            }
+            IrKind::Local(k) => match env.resolved(*k) {
+                Slot::Thunk(t) => self.unchanged_var_expr(&t.ir.clone(), &t.env.clone(), i),
+                _ => None,
+            },
+            _ => None,
         }
-        r
     }
 
     /// Tool.enabledUnchanged for a substituted instance variable whose
@@ -1160,12 +1226,15 @@ impl<'a, 's> Gen<'a, 's> {
         &self,
         e: &IrRef,
         env: &Env,
-        vars: &mut Vec<(usize, IrRef)>,
+        vars: &mut Vec<usize>,
         other: &mut Vec<(IrRef, Env)>,
         byname: &mut Vec<(String, IrRef, Env)>,
     ) -> VResult<()> {
         match &e.kind {
-            IrKind::Var(i) => vars.push((*i, e.clone())),
+            // Only the index: cloning the IR node per evaluation would update the reference
+            // count of a node shared by all workers. (Its location is found again for the
+            // rare warning, by `unchanged_var_expr`.)
+            IrKind::Var(i) => vars.push(*i),
             // A substituted variable (its substitution is a state-level
             // expression; constants are substituted by constant expressions).
             IrKind::SubstRef(name, inner)
@@ -1399,7 +1468,7 @@ impl<'a, 's> Gen<'a, 's> {
             match var {
                 Some(i) => match &self.st[*i] {
                     None => {
-                        self.st[*i] = Some(self.s0[*i].clone());
+                        self.borrow_unchanged(*i);
                         assigned.push(*i);
                     }
                     Some(v) => {
@@ -1451,7 +1520,7 @@ impl<'a, 's> Gen<'a, 's> {
             }
         }
         for a in assigned {
-            self.st[a] = None;
+            self.release_unchanged(a);
         }
         r
     }
@@ -1762,6 +1831,8 @@ fn enabled0(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VResul
     };
     let mut g = Gen::new(spec, Mode::Next, s0, &mut sink);
     g.enabled_mode = true;
-    g.gen(action, env, None)?;
+    let r = g.gen(action, env, None);
+    drop(g);
+    r?;
     Ok(found)
 }

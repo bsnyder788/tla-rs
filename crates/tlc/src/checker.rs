@@ -1421,7 +1421,7 @@ pub fn permute(v: &Value, perm: &[(Value, Value)]) -> VResult<Value> {
                 FcnDomain::Interval(lo, _) => make_interval_fcn(*lo, vals),
                 FcnDomain::Values(d) => {
                     let mut dom = Vec::with_capacity(d.len());
-                    for x in d {
+                    for x in d.iter() {
                         dom.push(permute(x, perm)?);
                     }
                     make_fcn(dom, vals)?
@@ -2212,6 +2212,36 @@ struct Periodic {
 
 fn complete(st: &[Option<Value>]) -> Option<Vec<Value>> {
     st.iter().cloned().collect()
+}
+
+/// A successor's values, borrowed from the generator's slots as a `&[Value]` without touching
+/// their reference counts. Most generated successors are already seen and are dropped right
+/// away; cloning every variable for them (and dropping the clones) is an atomic increment and
+/// decrement per variable on `Arc`s that many states, on all workers, share, which made the
+/// workers contend. A successor is copied ([`Borrowed::get`]`.to_vec()`) only to be kept.
+struct Borrowed<'a> {
+    vals: Vec<std::mem::ManuallyDrop<Value>>,
+    _st: std::marker::PhantomData<&'a [Option<Value>]>,
+}
+
+impl<'a> Borrowed<'a> {
+    /// `None` if a variable is unassigned.
+    fn new(st: &'a [Option<Value>]) -> Option<Self> {
+        let mut vals = Vec::with_capacity(st.len());
+        for v in st {
+            // SAFETY: a bitwise copy that is never dropped (ManuallyDrop) and lives no longer
+            // than the borrow of `st`: it points to the same (immutable, reference-counted)
+            // data as the original, which outlives it. `Value` keeps no interior mutability
+            // inline, only behind its pointers, which the copy shares.
+            vals.push(std::mem::ManuallyDrop::new(unsafe { std::ptr::read(v.as_ref()?) }));
+        }
+        Some(Self { vals, _st: std::marker::PhantomData })
+    }
+
+    fn get(&self) -> &[Value] {
+        // SAFETY: `ManuallyDrop<Value>` is `repr(transparent)` over `Value`.
+        unsafe { std::slice::from_raw_parts(self.vals.as_ptr().cast::<Value>(), self.vals.len()) }
+    }
 }
 
 impl Checker {
@@ -3923,8 +3953,8 @@ impl Checker {
             crate::coverage::inc(r);
         }
         self.stats.generated += 1;
-        let s = match complete(st) {
-            Some(s) => s,
+        let borrowed = match Borrowed::new(st) {
+            Some(b) => b,
             None => {
                 if !self.claim_error() {
                     return Ok(Some(LOST));
@@ -3965,6 +3995,7 @@ impl Checker {
                 )));
             }
         };
+        let s: &[Value] = borrowed.get();
         if crate::debug::need_states() {
             // Worker.addElement: succState.setPredecessor(curState).setAction(action).
             crate::debug::set_successor(Some(Arc::new(crate::debug::Snap {
@@ -3980,21 +4011,22 @@ impl Checker {
         }) {
             Ok(b) => b,
             Err(e) => {
-                self.err_succ = Some(s.clone());
+                self.err_succ = Some(s.to_vec());
                 return Err(e);
             }
         };
         if !in_model && self.dump && crate::dump::constrained() {
-            if let Err(e) = self.dump_not_in_model(cur, cur_idx, level, &s, ai) {
-                self.err_succ = Some(s.clone());
+            if let Err(e) = self.dump_not_in_model(cur, cur_idx, level, s, ai) {
+                self.err_succ = Some(s.to_vec());
                 return Err(e);
             }
         }
         let mut unseen = true;
         let mut fp = 0;
-        let s = Arc::new(s);
+        // The successor, copied out of the generator's slots only if it is kept.
+        let mut owned: Option<Arc<Vec<Value>>> = None;
         if in_model {
-            fp = match self.fingerprint(&s) {
+            fp = match self.fingerprint(s) {
                 Ok(fp) => fp,
                 Err(e) => {
                     self.fp_failed = true;
@@ -4004,6 +4036,9 @@ impl Checker {
             // A state marked explored by TLCExt!PickSuccessor is already in
             // Java's fingerprint set.
             unseen = self.seen_insert(fp) && !self.pick.contains(fp);
+            if unseen || live_set.is_some() {
+                owned = Some(Arc::new(s.to_vec()));
+            }
             if self.dump {
                 self.dump_edge(cur_idx, level, &s, fp, !unseen, ai);
             }
@@ -4012,8 +4047,8 @@ impl Checker {
                     crate::coverage::inc_secondary(r, 1);
                 }
             }
-            if let Some(ls) = live_set.as_mut() {
-                ls.put(fp, s.clone());
+            if let (Some(ls), Some(o)) = (live_set.as_mut(), owned.as_ref()) {
+                ls.put(fp, o.clone());
             }
             // Worker.isSeenState under MC_DEBUG: setOfStates.put(fp, succState),
             // the successors the debugger's next-states frame shows.
@@ -4151,7 +4186,7 @@ impl Checker {
                     .collect();
                 crate::coverage::count_state(&fps);
             }
-            self.enqueue((s, succ_idx, level + 1));
+            self.enqueue((owned.expect("a new state is kept"), succ_idx, level + 1));
         }
         Ok(None)
     }
