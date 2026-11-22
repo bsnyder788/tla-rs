@@ -32,9 +32,12 @@ impl IStr {
 }
 
 impl PartialEq for IStr {
+    /// Each string is interned once (one `IStrData`, one token), so equal strings are the
+    /// same object: comparing the pointers needs no access to the data (whose token,
+    /// for a string in a large set, is likely not in the cache).
     #[inline]
     fn eq(&self, o: &Self) -> bool {
-        self.0.tok == o.0.tok
+        std::ptr::eq(self.0, o.0)
     }
 }
 impl Eq for IStr {}

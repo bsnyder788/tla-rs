@@ -2717,22 +2717,8 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Neq(a, b) => Ok(Value::Bool(
             !eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?,
         )),
-        In(a, b) => {
-            let x = eval(ctx, a, env)?;
-            if let Some(s) = b.literal_set() {
-                return Ok(Value::Bool(s.member(&x)?));
-            }
-            let s = eval(ctx, b, env)?;
-            Ok(Value::Bool(s.member(&x)?))
-        }
-        NotIn(a, b) => {
-            let x = eval(ctx, a, env)?;
-            if let Some(s) = b.literal_set() {
-                return Ok(Value::Bool(!s.member(&x)?));
-            }
-            let s = eval(ctx, b, env)?;
-            Ok(Value::Bool(!s.member(&x)?))
-        }
+        In(a, b) => Ok(Value::Bool(eval_in(ctx, a, b, env)?)),
+        NotIn(a, b) => Ok(Value::Bool(!eval_in(ctx, a, b, env)?)),
         If(c, a, b) => {
             if if_cond(ctx, ir, eval(ctx, c, env)?)? {
                 eval(ctx, a, env)
@@ -2742,6 +2728,31 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         _ => eval_cold(ctx, ir, env),
     }
+}
+
+/// `a \in b`, without building `b` when it need not exist: a set of literals is built once
+/// (see `Ir::literal_set`), and `x \in [D -> R]` is tested on D and R (evaluated as
+/// building `[D -> R]` would, in the same order) instead of allocating the set of functions
+/// for each test (TypeOK's conjuncts, for every new state).
+#[inline]
+fn eval_in(ctx: &Ctx, a: &IrRef, b: &IrRef, env: &Env) -> VResult<bool> {
+    let x = eval(ctx, a, env)?;
+    if let Some(s) = b.literal_set() {
+        return s.member(&x);
+    }
+    if let IrKind::FunSet(da, ra) = &b.kind {
+        if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+            let d = eval(ctx, da, env)?;
+            let r = eval(ctx, ra, env)?;
+            let whole = || Value::Lazy(Arc::new(LazySet::SetOfFcns(d.clone(), r.clone())));
+            return match crate::value::fcn_set_member(&x, &d, &r, whole) {
+                Ok(b) => Ok(b),
+                // As `Value::member` reports it: with the set of functions as the source.
+                Err(e) => fpsrc::wrap(&whole(), Err(e)),
+            };
+        }
+    }
+    eval(ctx, b, env)?.member(&x)
 }
 
 /// User-defined operator application.
@@ -2969,22 +2980,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Eq(a, b) => Ok(Value::Bool(eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
         Neq(a, b) => Ok(Value::Bool(!eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
-        In(a, b) => {
-            let x = eval(ctx, a, env)?;
-            if let Some(s) = b.literal_set() {
-                return Ok(Value::Bool(s.member(&x)?));
-            }
-            let s = eval(ctx, b, env)?;
-            Ok(Value::Bool(s.member(&x)?))
-        }
-        NotIn(a, b) => {
-            let x = eval(ctx, a, env)?;
-            if let Some(s) = b.literal_set() {
-                return Ok(Value::Bool(!s.member(&x)?));
-            }
-            let s = eval(ctx, b, env)?;
-            Ok(Value::Bool(!s.member(&x)?))
-        }
+        In(a, b) => Ok(Value::Bool(eval_in(ctx, a, b, env)?)),
+        NotIn(a, b) => Ok(Value::Bool(!eval_in(ctx, a, b, env)?)),
         If(c, a, b) => {
             if if_cond(ctx, ir, eval(ctx, c, env)?)? {
                 eval(ctx, a, env)
