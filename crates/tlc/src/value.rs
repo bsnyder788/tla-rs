@@ -1132,14 +1132,7 @@ impl Value {
                 FcnDomain::Values(d) => ((**d).clone(), f.values.clone()),
             }),
             Value::FcnLambda(f) => {
-                // FcnLambdaValue.toFcnRcd sizes the domain first.
-                f.domain().set_size()?;
-                let d = f.domain().to_set_vec()?;
-                let mut vals = Vec::with_capacity(d.len());
-                for x in d.iter() {
-                    vals.push(f.apply(x)?);
-                }
-                Some(((*d).clone(), vals))
+                Some(lambda_parts(&**f)?)
             }
             _ => None,
         })
@@ -1153,7 +1146,7 @@ impl Value {
                     Value::Interval(lo, hi) if lo <= hi => Some(*lo),
                     _ => None,
                 };
-                let (d, v) = self.to_fcn_parts()?.unwrap();
+                let (d, v) = lambda_parts(&**fl)?;
                 // FcnLambdaValue.toFcnRcd: over an IntervalValue, the
                 // FcnRcdValue keeps the interval.
                 match interval {
@@ -3512,7 +3505,8 @@ fn simple_eq(a: &Value, b: &Value) -> Option<bool> {
 }
 
 /// Membership in a small normalized set without ordering comparisons, when it cannot fail:
-/// a string among strings (equal iff the same interned string), or a value identical to an
+/// a string among strings (equal iff the same interned string), a boolean among booleans,
+/// an integer among integers, or a value identical to an
 /// element or equal to it as booleans, integers, strings and tuples of these are (see
 /// [`simple_eq`]). `None`: anything else (e.g. an element TLC cannot compare `elem` with,
 /// which is an error); ask the binary search.
@@ -3527,6 +3521,26 @@ fn member_simple(v: &[Value], elem: &Value) -> Option<bool> {
                 match x {
                     Value::Str(t) if t == s => return Some(true),
                     Value::Str(_) => {}
+                    _ => return None,
+                }
+            }
+            Some(false)
+        }
+        Value::Bool(b) => {
+            for x in v {
+                match x {
+                    Value::Bool(c) if c == b => return Some(true),
+                    Value::Bool(_) => {}
+                    _ => return None,
+                }
+            }
+            Some(false)
+        }
+        Value::Int(i) => {
+            for x in v {
+                match x {
+                    Value::Int(j) if j == i => return Some(true),
+                    Value::Int(_) => {}
                     _ => return None,
                 }
             }
@@ -4138,6 +4152,77 @@ fn to_tuple(v: &Value) -> VResult<Option<VArc<Vec<Value>>>> {
     }
 }
 
+/// A lazy function's domain and values (`FcnLambdaValue.toFcnRcd`), evaluated.
+fn lambda_parts(f: &dyn FcnFn) -> VResult<(Vec<Value>, Vec<Value>)> {
+    // FcnLambdaValue.toFcnRcd sizes the domain first.
+    f.domain().set_size()?;
+    let d = f.domain().to_set_vec()?;
+    let mut vals = Vec::with_capacity(d.len());
+    for x in d.iter() {
+        vals.push(f.apply(x)?);
+    }
+    Ok(((*d).clone(), vals))
+}
+
+/// `elem \in [d -> r]` (`SetOfFcnsValue.member`); `whole` makes `[d -> r]` itself, needed
+/// only for error messages: `x \in [D -> R]` is tested without building the set (see
+/// `eval::eval_in`).
+pub(crate) fn fcn_set_member(elem: &Value, d: &Value, r: &Value, whole: impl FnOnce() -> Value) -> VResult<bool> {
+    if !elem.is_fcn_like() {
+        if let Value::Model(m) = elem {
+            return model_member(m, &whole());
+        }
+        let whole = whole();
+        whole.check_to_string_swallow()?;
+        return Err(EvalError::new(format!(
+            "Attempted to check if \n{}\nwhich is not a TLC function value, is in the set of functions:\n{}",
+            elem,
+            ppr(&whole)
+        )));
+    }
+    // An explicit function whose domain is this very set (`[p \in S |-> ...]` keeps
+    // S's elements; so do EXCEPT and the states derived from it): the domains are
+    // equal. Its values are read in place.
+    if let (Value::Fcn(f), Value::Set(ds)) = (elem, d) {
+        if let FcnDomain::Values(dv) = &f.domain {
+            if VArc::ptr_eq(ds, dv) {
+                for v in f.values.iter() {
+                    if !r.member(v)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+        }
+    }
+    // FcnRcdValue with an interval domain: intv.equals(domain);
+    // otherwise domain.equals(DOMAIN fcn).
+    let fd = elem.domain()?;
+    let same = if matches!(fd, Value::Interval(..)) {
+        fd.equals(d)?
+    } else {
+        d.equals(&fd)?
+    };
+    if !same {
+        return Ok(false);
+    }
+    // An explicit function's values in place; other function-like values converted.
+    let converted;
+    let vals: &[Value] = match elem {
+        Value::Fcn(f) => &f.values,
+        _ => {
+            converted = elem.to_fcn_parts()?.unwrap().1;
+            &converted
+        }
+    };
+    for v in vals.iter() {
+        if !r.member(v)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
     let check_member_of = |name: String| {
         EvalError::code(crate::ec::TLC_MODULE_CHECK_MEMBER_OF, vec![ppr(elem), name])
@@ -4164,60 +4249,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
             Value::Model(m) => model_member(m, whole),
             _ => Err(check_member_of("STRING".into())),
         },
-        LazySet::SetOfFcns(d, r) => {
-            if !elem.is_fcn_like() {
-                if let Value::Model(m) = elem {
-                    return model_member(m, whole);
-                }
-                whole.check_to_string_swallow()?;
-                return Err(EvalError::new(format!(
-                    "Attempted to check if \n{}\nwhich is not a TLC function value, is in the set of functions:\n{}",
-                    elem,
-                    ppr(whole)
-                )));
-            }
-            // An explicit function whose domain is this very set (`[p \in S |-> ...]` keeps
-            // S's elements; so do EXCEPT and the states derived from it): the domains are
-            // equal. Its values are read in place.
-            if let (Value::Fcn(f), Value::Set(ds)) = (elem, d) {
-                if let FcnDomain::Values(dv) = &f.domain {
-                    if VArc::ptr_eq(ds, dv) {
-                        for v in f.values.iter() {
-                            if !r.member(v)? {
-                                return Ok(false);
-                            }
-                        }
-                        return Ok(true);
-                    }
-                }
-            }
-            // FcnRcdValue with an interval domain: intv.equals(domain);
-            // otherwise domain.equals(DOMAIN fcn).
-            let fd = elem.domain()?;
-            let same = if matches!(fd, Value::Interval(..)) {
-                fd.equals(d)?
-            } else {
-                d.equals(&fd)?
-            };
-            if !same {
-                return Ok(false);
-            }
-            // An explicit function's values in place; other function-like values converted.
-            let converted;
-            let vals: &[Value] = match elem {
-                Value::Fcn(f) => &f.values,
-                _ => {
-                    converted = elem.to_fcn_parts()?.unwrap().1;
-                    &converted
-                }
-            };
-            for v in vals.iter() {
-                if !r.member(v)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
+        LazySet::SetOfFcns(d, r) => fcn_set_member(elem, d, r, || whole.clone()),
         LazySet::SetOfRcds(names, sets) => {
             let parts = match elem {
                 v if v.is_fcn_like() => {
