@@ -1,12 +1,11 @@
 //! Shared structures of breadth-first model checking with several workers:
 //! the state queue (`tlc2.tool.queue.StateQueue`), the concurrent
-//! fingerprint set (`tlc2.tool.fp.FPSet`) and the per-worker trace files
+//! fingerprint set (`tlc2.tool.fp.FPSet`, see [`crate::fpset`]) and the per-worker trace files
 //! (`ConcurrentTLCTrace` / `Worker.writeState`).
 //!
 //! With a single worker the checker keeps using its plain (unsynchronized)
 //! structures; these are only built when `-workers` is greater than one.
 
-use crate::checker::FpSet;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -22,58 +21,7 @@ pub(crate) struct Padded<T>(pub T);
 
 // ------------------------------------------------------------ fingerprints
 
-/// log2 of the number of fingerprint-set shards.
-const SHARD_BITS: u32 = 8;
-
-/// The set of seen fingerprints, sharded by fingerprint bits that the hash
-/// tables do not use for bucket selection (low bits) or their control bytes
-/// (top 7 bits).
-pub(crate) struct FpShards {
-    shards: Vec<Padded<Mutex<FpSet>>>,
-}
-
-impl FpShards {
-    /// Distribute the fingerprints of `set` over the shards.
-    pub fn from_set(set: FpSet) -> FpShards {
-        let mut shards: Vec<FpSet> = (0..1usize << SHARD_BITS)
-            .map(|_| FpSet::with_capacity_and_hasher(set.len() >> SHARD_BITS, Default::default()))
-            .collect();
-        for fp in set {
-            shards[Self::shard(fp)].insert(fp);
-        }
-        FpShards {
-            shards: shards.into_iter().map(|s| Padded(Mutex::new(s))).collect(),
-        }
-    }
-
-    #[inline]
-    fn shard(fp: u64) -> usize {
-        ((fp >> 40) & ((1 << SHARD_BITS) - 1)) as usize
-    }
-
-    /// `FPSet.put`: true if `fp` was not in the set.
-    #[inline]
-    pub fn insert(&self, fp: u64) -> bool {
-        lock(&self.shards[Self::shard(fp)].0).insert(fp)
-    }
-
-    pub fn contains(&self, fp: u64) -> bool {
-        lock(&self.shards[Self::shard(fp)].0).contains(&fp)
-    }
-
-    pub fn len(&self) -> usize {
-        self.shards.iter().map(|s| lock(&s.0).len()).sum()
-    }
-
-    /// All fingerprints (for `FPSet.checkFPs`).
-    pub fn all(&self) -> Vec<u64> {
-        let mut out = Vec::with_capacity(self.len());
-        for s in &self.shards {
-            out.extend(lock(&s.0).iter().copied());
-        }
-        out
-    }
-}
+pub(crate) use crate::fpset::FpShards;
 
 // ------------------------------------------------------------ state queue
 
@@ -281,15 +229,5 @@ mod tests {
         q.finish_all();
         let n = t.join().unwrap();
         assert_eq!(n + m, 1 + 2 + 3 + 4 + 5);
-    }
-
-    #[test]
-    fn shards_insert() {
-        let s = FpShards::from_set(FpSet::default());
-        assert!(s.insert(1 << 45));
-        assert!(!s.insert(1 << 45));
-        assert!(s.insert(7));
-        assert_eq!(s.len(), 2);
-        assert!(s.contains(7));
     }
 }

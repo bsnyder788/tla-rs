@@ -18,6 +18,7 @@ pub mod enumerable;
 pub mod enumerate;
 pub mod eval;
 pub mod fp64;
+pub mod fpset;
 pub mod ir;
 pub mod jrandom;
 pub mod json;
