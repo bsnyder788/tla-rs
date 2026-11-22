@@ -297,6 +297,25 @@ pub struct Fcn {
     pub values: Vec<Value>,
 }
 
+/// A set's elements, borrowed when possible (see [`Value::set_elems`]).
+pub enum SetElems<'a> {
+    Ref(&'a [Value]),
+    Shared(VArc<Vec<Value>>),
+    Owned(Vec<Value>),
+}
+
+impl std::ops::Deref for SetElems<'_> {
+    type Target = [Value];
+    #[inline]
+    fn deref(&self) -> &[Value] {
+        match self {
+            SetElems::Ref(v) => v,
+            SetElems::Shared(v) => v,
+            SetElems::Owned(v) => v,
+        }
+    }
+}
+
 /// Lazily represented (possibly infinite) sets.
 #[derive(Debug)]
 pub enum LazySet {
@@ -949,6 +968,38 @@ impl Value {
                     | LazySet::Seq(_)
             ),
             _ => false,
+        }
+    }
+
+    /// [`Value::to_set_vec`] for reading: an enumerated set's elements are
+    /// borrowed, not shared. Cloning the `VArc` would update its count, a
+    /// write to a cache line that (for state values) usually belongs to the
+    /// core of the worker that built the state.
+    pub fn set_elems(&self) -> VResult<SetElems<'_>> {
+        match self {
+            Value::Set(v) => Ok(SetElems::Ref(v)),
+            // At most one element: already normalized (`{}`, `{x}` literals).
+            Value::Lazy(l) => match &**l {
+                LazySet::Unnorm(v) if v.len() <= 1 => Ok(SetElems::Ref(v)),
+                _ => Ok(SetElems::Shared(self.to_set_vec()?)),
+            },
+            _ => Ok(SetElems::Shared(self.to_set_vec()?)),
+        }
+    }
+
+    /// [`Value::elements`] for reading (see [`Value::set_elems`]).
+    pub fn elements_ref(&self) -> VResult<SetElems<'_>> {
+        match self {
+            Value::Lazy(l) => match &**l {
+                // Never converted (see `convert_and_cache`); `elements_lazy`
+                // normalizes, which leaves at most one element as it is.
+                LazySet::Unnorm(v) if v.len() <= 1 => Ok(SetElems::Ref(v)),
+                _ => match lazy_cache_get(l, true) {
+                    Some(v) => Ok(SetElems::Shared(v)),
+                    None => Ok(SetElems::Owned(elements_lazy(l, self)?)),
+                },
+            },
+            _ => self.set_elems(),
         }
     }
 
@@ -3263,8 +3314,8 @@ fn set_equals(a: &Value, b: &Value) -> VResult<bool> {
     if !b.is_set() || !to_set_enum_ok(b)? {
         return Err(non_eq_err(a, b));
     }
-    let x = a.to_set_vec()?;
-    let y = b.to_set_vec()?;
+    let x = a.set_elems()?;
+    let y = b.set_elems()?;
     if x.len() != y.len() {
         return Ok(false);
     }
@@ -3351,8 +3402,8 @@ fn set_compare(a: &Value, b: &Value) -> VResult<Ordering> {
     if !b.is_set() || !to_set_enum_ok(b)? {
         return Err(non_cmp_err(a, b));
     }
-    let x = a.to_set_vec()?;
-    let y = b.to_set_vec()?;
+    let x = a.set_elems()?;
+    let y = b.set_elems()?;
     if x.len() != y.len() {
         return Ok(x.len().cmp(&y.len()));
     }
@@ -4351,7 +4402,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
             if crate::coverage::on() {
                 crate::covcost::subset_member(s, elem);
             }
-            for x in elem.elements()?.iter() {
+            for x in elem.elements_ref()?.iter() {
                 if !s.member(x)? {
                     return Ok(false);
                 }
@@ -4366,7 +4417,7 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                     ppr(whole)
                 )));
             }
-            for x in s.elements()?.iter() {
+            for x in s.elements_ref()?.iter() {
                 if x.member(elem)? {
                     return Ok(true);
                 }

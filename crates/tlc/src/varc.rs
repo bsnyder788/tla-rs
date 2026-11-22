@@ -17,7 +17,7 @@
 //! `make_mut`.
 
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 struct Imm<T> {
@@ -97,7 +97,31 @@ impl<T> Clone for VArc<T> {
             // `make_immortal` leaked a counted reference to it.
             VArc(ManuallyDrop::new(unsafe { std::ptr::read(&*self.0) }))
         } else {
+            if Arc::strong_count(&self.0) >= PROMOTE_AT {
+                Self::promote(self);
+            }
             VArc(ManuallyDrop::new(Arc::clone(&self.0)))
+        }
+    }
+}
+
+/// Reference count at which a clone makes the object immortal (see [`VArc::promote`]).
+const PROMOTE_AT: usize = 1 << 12;
+/// At most this many objects are made immortal by [`VArc::promote`].
+const PROMOTE_MAX: usize = 1 << 16;
+static PROMOTED: AtomicUsize = AtomicUsize::new(0);
+
+impl<T> VArc<T> {
+    /// Make a widely shared object immortal. A value that many states share unchanged
+    /// (a variable's value that later steps keep) is cloned and dropped by all the
+    /// workers, and its count becomes the hottest cache line of the run. With
+    /// `PROMOTE_AT` live references the leaked object is small next to the memory that
+    /// refers to it; `PROMOTE_MAX` bounds what is leaked in all.
+    #[cold]
+    #[inline(never)]
+    fn promote(this: &Self) {
+        if PROMOTED.fetch_add(1, Ordering::Relaxed) < PROMOTE_MAX {
+            Self::make_immortal(this);
         }
     }
 }

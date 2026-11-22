@@ -1247,9 +1247,16 @@ fn reducible_filter0(r: &Value, other: &Value, keep_members: bool) -> VResult<Va
     let mut v = vec![];
     // new ValueVec()
     let lim = vv_limit(VV_DEFAULT);
-    for x in raw_elems(r)? {
-        if other.member(&x)? == keep_members {
-            vv_push(&mut v, x, lim)?;
+    let elems = match r {
+        Value::Lazy(l) => match &**l {
+            LazySet::Unnorm(e) => SetElems::Ref(e),
+            _ => r.set_elems()?,
+        },
+        _ => r.set_elems()?,
+    };
+    for x in elems.iter() {
+        if other.member(x)? == keep_members {
+            vv_push(&mut v, x.clone(), lim)?;
         }
     }
     Value::set_from(v)
@@ -1270,8 +1277,8 @@ pub fn is_subset_eq(a: &Value, b: &Value) -> VResult<bool> {
             }
         }
     }
-    for x in a.elements()? {
-        if !b.member(&x)? {
+    for x in a.elements_ref()?.iter() {
+        if !b.member(x)? {
             return Ok(false);
         }
     }
