@@ -2719,11 +2719,17 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         )),
         In(a, b) => {
             let x = eval(ctx, a, env)?;
+            if let Some(s) = b.literal_set() {
+                return Ok(Value::Bool(s.member(&x)?));
+            }
             let s = eval(ctx, b, env)?;
             Ok(Value::Bool(s.member(&x)?))
         }
         NotIn(a, b) => {
             let x = eval(ctx, a, env)?;
+            if let Some(s) = b.literal_set() {
+                return Ok(Value::Bool(!s.member(&x)?));
+            }
             let s = eval(ctx, b, env)?;
             Ok(Value::Bool(!s.member(&x)?))
         }
@@ -2965,11 +2971,17 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Neq(a, b) => Ok(Value::Bool(!eval(ctx, a, env)?.equals(&eval(ctx, b, env)?)?)),
         In(a, b) => {
             let x = eval(ctx, a, env)?;
+            if let Some(s) = b.literal_set() {
+                return Ok(Value::Bool(s.member(&x)?));
+            }
             let s = eval(ctx, b, env)?;
             Ok(Value::Bool(s.member(&x)?))
         }
         NotIn(a, b) => {
             let x = eval(ctx, a, env)?;
+            if let Some(s) = b.literal_set() {
+                return Ok(Value::Bool(!s.member(&x)?));
+            }
             let s = eval(ctx, b, env)?;
             Ok(Value::Bool(!s.member(&x)?))
         }
@@ -3054,6 +3066,9 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             crate::checker::location(ctx.spec, ir)
         ))),
         SetEnum(items) => {
+            if let Some(v) = ir.literal_set() {
+                return Ok(v.clone());
+            }
             let v = items.iter().map(|i| eval(ctx, i, env)).collect::<VResult<Vec<_>>>()?;
             // Tool OPCODE_se: new SetEnumValue(vals, false).
             Ok(Value::set_enum(v, false))

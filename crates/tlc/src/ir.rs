@@ -18,6 +18,9 @@ pub struct Ir {
     pub primed: AtomicBool,
     /// May (transitively) reference state variables; set by a post-pass.
     pub state: AtomicBool,
+    /// The value of a set of literals (`{"Done", "idle"}`), built on its first
+    /// evaluation and reused (see [`Ir::literal_set`]).
+    pub folded: std::sync::OnceLock<Value>,
 }
 
 impl Ir {
@@ -34,7 +37,34 @@ impl Ir {
             module,
             primed: AtomicBool::new(true),
             state: AtomicBool::new(true),
+            folded: std::sync::OnceLock::new(),
         })
+    }
+
+    /// For `{a, b, ...}` whose elements are all literals: its value, the same as evaluating
+    /// it gives (TLC's unnormalized `SetEnumValue`), built once. Evaluating it again
+    /// allocated a set every time (e.g. `pc[p] \notin {"Done", "idle"}` in every state).
+    /// Only while nothing observes evaluation (coverage, the debugger: they see the
+    /// elements evaluated).
+    #[inline]
+    pub fn literal_set(&self) -> Option<&Value> {
+        let IrKind::SetEnum(items) = &self.kind else { return None };
+        if crate::eval::HOOKS.load(Ordering::Relaxed) != 0 || crate::coverage::on() {
+            return None;
+        }
+        if let Some(v) = self.folded.get() {
+            return Some(v);
+        }
+        let mut elems = Vec::with_capacity(items.len());
+        for i in items {
+            match &i.kind {
+                IrKind::Lit(v) => elems.push(v.clone()),
+                _ => return None,
+            }
+        }
+        let v = Value::set_enum(elems, false);
+        v.make_immortal();
+        Some(self.folded.get_or_init(|| v))
     }
     #[inline]
     pub fn is_primed(&self) -> bool {
