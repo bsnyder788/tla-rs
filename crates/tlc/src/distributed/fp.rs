@@ -147,7 +147,7 @@ impl Default for MemFpSet {
 impl MemFpSet {
     pub fn new(fpbits: u32, metadir: Option<PathBuf>) -> MemFpSet {
         MemFpSet {
-            shards: crate::parallel::FpShards::from_set(Default::default()),
+            shards: crate::parallel::FpShards::new(),
             size: AtomicU64::new(0),
             states_seen: AtomicU64::new(0),
             fpbits,
