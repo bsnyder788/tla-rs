@@ -2129,6 +2129,62 @@ struct Par {
     is_worker: bool,
 }
 
+/// An action whose first conjunct is `f[k] = "L"`, `f` a state variable and `k`, `"L"`
+/// constants: the label guard of a PlusCal-like process step (`pc[self] = "L"`). In a state
+/// where `f[k]` is another string, the conjunct is false (without error), so the action has
+/// no successor and is skipped without being evaluated (see [`guard_false`]).
+struct LabelGuard {
+    var: usize,
+    key: Value,
+    label: IStr,
+}
+
+fn label_guard(spec: &Arc<Spec>, a: &Action) -> Option<LabelGuard> {
+    let IrKind::And(items) = &a.ir.kind else { return None };
+    let IrKind::Eq(app, lit) = &items.first()?.kind else { return None };
+    let IrKind::FunApp(f, x) = &app.kind else { return None };
+    let IrKind::Var(var) = f.kind else { return None };
+    let IrKind::Lit(Value::Str(label)) = &lit.kind else { return None };
+    if x.uses_state() || x.is_primed() {
+        return None;
+    }
+    let ctx = Ctx::new(spec, StateView::None, StateView::None);
+    let key = crate::debug::without(|| eval(&ctx, x, &a.env)).ok()?;
+    key.make_immortal();
+    Some(LabelGuard { var, key, label: *label })
+}
+
+/// Whether the action of `g` certainly has no successor from `s`: `f[k]` is a string other
+/// than the label. `false` whenever that is not certain (another kind of value, `k` not in
+/// the domain, ...): the action is then evaluated, with TLC's errors.
+#[inline]
+fn guard_false(g: &LabelGuard, s: &[Value]) -> bool {
+    let v = match s.get(g.var) {
+        Some(Value::Fcn(f)) => match &f.domain {
+            FcnDomain::Values(d) => match find_in_sorted(d, &g.key) {
+                Ok(Some(i)) => &f.values[i],
+                _ => return false,
+            },
+            FcnDomain::Interval(lo, _) => match g.key {
+                Value::Int(k) if k >= *lo => match f.values.get((k as i64 - *lo as i64) as usize) {
+                    Some(v) => v,
+                    None => return false,
+                },
+                _ => return false,
+            },
+        },
+        Some(Value::Tuple(t)) => match g.key {
+            Value::Int(k) if k >= 1 => match t.get(k as usize - 1) {
+                Some(v) => v,
+                None => return false,
+            },
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(v, Value::Str(t) if *t != g.label)
+}
+
 /// The initial states (the first this many) whose values are made immortal (see
 /// [`crate::varc`]); more would keep too much memory alive.
 const IMMORTAL_INIT_STATES: u64 = 10_000;
@@ -2179,7 +2235,7 @@ pub struct Checker {
     bfs_actions: Arc<Vec<Action>>,
     /// The spec and `bfs_actions`, in an `Arc` of this checker's own: `process_state` takes
     /// a reference per state without updating the counts of the shared ones.
-    bfs_ctx: Arc<(Arc<Spec>, Arc<Vec<Action>>)>,
+    bfs_ctx: Arc<(Arc<Spec>, Arc<Vec<Action>>, Arc<Vec<Option<LabelGuard>>>)>,
     /// The initial state that violated an invariant or property
     /// (`DoInitFunctor.errState`).
     init_err: Option<VArc<Vec<Value>>>,
@@ -2256,7 +2312,7 @@ impl<'a> Borrowed<'a> {
 
 impl Checker {
     pub fn new(m: Model) -> Self {
-        let bfs_ctx = Arc::new((m.spec.clone(), Arc::default()));
+        let bfs_ctx = Arc::new((m.spec.clone(), Arc::default(), Arc::default()));
         Checker {
             m,
             seen: FpSet::default(),
@@ -3221,7 +3277,8 @@ impl Checker {
 
         // ---- BFS
         self.bfs_actions = Arc::new(self.m.actions.clone());
-        self.bfs_ctx = Arc::new((self.m.spec.clone(), self.bfs_actions.clone()));
+        let guards: Vec<Option<LabelGuard>> = self.bfs_actions.iter().map(|a| label_guard(&self.m.spec, a)).collect();
+        self.bfs_ctx = Arc::new((self.m.spec.clone(), self.bfs_actions.clone(), Arc::new(guards)));
         self.periodic.next = Some(
             std::time::Instant::now()
                 + std::time::Duration::from_millis(
@@ -3370,7 +3427,7 @@ impl Checker {
                 let mut wk = Checker::new(self.m.clone());
                 wk.workers = n;
                 wk.bfs_actions = self.bfs_actions.clone();
-                wk.bfs_ctx = Arc::new((wk.m.spec.clone(), wk.bfs_actions.clone()));
+                wk.bfs_ctx = Arc::new((wk.m.spec.clone(), wk.bfs_actions.clone(), self.bfs_ctx.2.clone()));
                 wk.pick = self.pick.clone();
                 wk.par = Some(view(w, true));
                 let ctx = ctx.clone();
@@ -3562,13 +3619,14 @@ impl Checker {
         cur_fp: u64,
     ) -> Result<Option<Outcome>, EvalError> {
         let c = self.bfs_ctx.clone();
-        self.process_state0(&c.0, &c.1, cur, cur_idx, level, cur_fp)
+        self.process_state0(&c.0, &c.1, &c.2, cur, cur_idx, level, cur_fp)
     }
 
     fn process_state0(
         &mut self,
         spec: &Arc<Spec>,
         actions: &[Action],
+        guards: &[Option<LabelGuard>],
         cur: VArc<Vec<Value>>,
         cur_idx: u64,
         level: u32,
@@ -3612,7 +3670,19 @@ impl Checker {
         } else {
             None
         };
+        // Label guards skip actions only when nothing observes their evaluation.
+        let prefilter = HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0
+            && !crate::coverage::on()
+            && !self.dump
+            && !crate::debug::attached();
         for (ai, action) in actions.iter().enumerate() {
+            if prefilter {
+                if let Some(Some(g)) = guards.get(ai) {
+                    if guard_false(g, &cur) {
+                        continue;
+                    }
+                }
+            }
             if crate::debug::attached() {
                 // DebugTool.getNextStates(functor, state, action): mode
                 // Action, the successor's action set eagerly.

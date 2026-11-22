@@ -3154,6 +3154,15 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         FunApp(f, a) => {
             let arg = eval(ctx, a, env)?;
+            // A state variable (`pc[self]`) is applied where it is, not cloned (which would
+            // update its reference count) and dropped again.
+            if let Var(i) = &f.kind {
+                if let Some(fv) = ctx.s0.get(*i) {
+                    if fv.is_fcn_like() {
+                        return fv.apply(&arg);
+                    }
+                }
+            }
             // Fast path for recursive function definitions.
             if let RecFcn(id) = &f.kind {
                 if let Some(fv) = ctx.spec.ops[*id].cached.get() {

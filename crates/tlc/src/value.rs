@@ -866,6 +866,9 @@ impl Value {
             // true), a binary search calling `elem.compareTo(elems[mid])`
             // (unnormalized sets are `LazySet::Unnorm`: linear `equals`).
             Value::Set(v) => {
+                if let Some(b) = member_simple(v, elem) {
+                    return Ok(b);
+                }
                 let (mut low, mut high) = (0usize, v.len());
                 while low < high {
                     let mid = low + ((high - low) >> 1);
@@ -3503,6 +3506,42 @@ fn simple_eq(a: &Value, b: &Value) -> Option<bool> {
                 };
             }
             Some(eq)
+        }
+        _ => None,
+    }
+}
+
+/// Membership in a small normalized set without ordering comparisons, when it cannot fail:
+/// a string among strings (equal iff the same interned string), or a value identical to an
+/// element or equal to it as booleans, integers, strings and tuples of these are (see
+/// [`simple_eq`]). `None`: anything else (e.g. an element TLC cannot compare `elem` with,
+/// which is an error); ask the binary search.
+#[inline]
+fn member_simple(v: &[Value], elem: &Value) -> Option<bool> {
+    if v.len() > 64 {
+        return None;
+    }
+    match elem {
+        Value::Str(s) => {
+            for x in v {
+                match x {
+                    Value::Str(t) if t == s => return Some(true),
+                    Value::Str(_) => {}
+                    _ => return None,
+                }
+            }
+            Some(false)
+        }
+        Value::Tuple(_) => {
+            if v.iter().any(|x| same_composite(x, elem)) {
+                return Some(true);
+            }
+            for x in v {
+                if simple_eq(x, elem)? {
+                    return Some(true);
+                }
+            }
+            Some(false)
         }
         _ => None,
     }
