@@ -1457,6 +1457,101 @@ impl Value {
         self.fp_acc(fp64, fp, &mut n)
     }
 
+    /// [`Value::fingerprint`] and the number of bytes it absorbed.
+    pub fn fingerprint_len(&self, fp64: &Fp64, fp: u64) -> VResult<(u64, u64)> {
+        let mut n = 0;
+        let fp = self.fp_acc(fp64, fp, &mut n)?;
+        Ok((fp, n))
+    }
+
+    /// Entries of an explicit function or tuple, for fingerprinting it entry
+    /// by entry: `Some(count)` if `self` and `old` have the same domain (the
+    /// same allocation or interval), so that their fingerprints have the same
+    /// header and differ only in the entries [`Value::fp_entry_same`] tells
+    /// apart.
+    pub fn fp_entries_like(&self, old: &Value) -> Option<usize> {
+        match (self, old) {
+            (Value::Fcn(f), Value::Fcn(g)) if f.values.len() == g.values.len() => {
+                match (&f.domain, &g.domain) {
+                    (FcnDomain::Interval(a, _), FcnDomain::Interval(b, _)) if a == b => {
+                        Some(f.values.len())
+                    }
+                    (FcnDomain::Values(d), FcnDomain::Values(e)) if VArc::ptr_eq(d, e) => {
+                        Some(f.values.len())
+                    }
+                    _ => None,
+                }
+            }
+            (Value::Tuple(a), Value::Tuple(b)) if a.len() == b.len() => Some(a.len()),
+            _ => None,
+        }
+    }
+
+    /// Whether entry `i` (see [`Value::fp_entries_like`]) is the same object.
+    #[inline]
+    pub fn fp_entry_same(&self, old: &Value, i: usize) -> bool {
+        match (self, old) {
+            (Value::Fcn(f), Value::Fcn(g)) => f.values[i].same_object(&g.values[i]),
+            (Value::Tuple(a), Value::Tuple(b)) => a[i].same_object(&b[i]),
+            _ => false,
+        }
+    }
+
+    /// The fingerprint header of an explicit function or tuple (what
+    /// [`Value::fp_raw`] absorbs before the entries), and its byte count.
+    pub fn fp_header(&self, fp64: &Fp64, fp: u64) -> (u64, u64) {
+        let len = match self {
+            Value::Fcn(f) => f.values.len(),
+            Value::Tuple(t) => t.len(),
+            _ => unreachable!("fp_header of a non-function"),
+        };
+        (fp64.extend_int(fp64.extend_byte(fp, FCNRCDVALUE), len as i32), 5)
+    }
+
+    /// Absorb entry `i` (its key and value) onto `fp`; adds its bytes to `n`.
+    pub fn fp_entry(&self, i: usize, fp64: &Fp64, fp: u64, n: &mut u64) -> VResult<u64> {
+        match self {
+            Value::Fcn(f) => match &f.domain {
+                FcnDomain::Interval(lo, _) => {
+                    *n += 5;
+                    let fp = fp64.extend_byte(fp, INTVALUE);
+                    let fp = fp64.extend_int(fp, lo.wrapping_add(i as i32));
+                    f.values[i].fp_acc(fp64, fp, n)
+                }
+                FcnDomain::Values(d) => {
+                    let fp = d[i].fp_acc(fp64, fp, n)?;
+                    f.values[i].fp_acc(fp64, fp, n)
+                }
+            },
+            Value::Tuple(t) => {
+                *n += 5;
+                let fp = fp64.extend_byte(fp, INTVALUE);
+                let fp = fp64.extend_int(fp, i as i32 + 1);
+                t[i].fp_acc(fp64, fp, n)
+            }
+            _ => unreachable!("fp_entry of a non-function"),
+        }
+    }
+
+    /// The same value object: an equal scalar or the same allocation (cheap;
+    /// false for equal values built separately).
+    #[inline]
+    pub fn same_object(&self, o: &Value) -> bool {
+        match (self, o) {
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Interval(a, b), Value::Interval(c, d)) => a == c && b == d,
+            (Value::Set(a), Value::Set(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
+                VArc::ptr_eq(a, b)
+            }
+            (Value::Record(a), Value::Record(b)) => VArc::ptr_eq(a, b),
+            (Value::Fcn(a), Value::Fcn(b)) => VArc::ptr_eq(a, b),
+            (Value::Lazy(a), Value::Lazy(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     /// Fingerprint `self` onto `fp`, adding the number of bytes absorbed to
     /// `n`. Large explicit composites are served from a per-thread cache of
     /// `(F(0, v), len)` keyed by their `Arc` (see `Fp64::shift`).

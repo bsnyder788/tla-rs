@@ -150,9 +150,78 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+/// Carry-less multiplication is available: shifts (multiplications by
+/// `x^(8n)` modulo the polynomial) use it instead of per-length tables.
+const HAS_CLMUL: bool = cfg!(all(target_arch = "aarch64", target_feature = "aes"))
+    || cfg!(all(target_arch = "x86_64", target_feature = "pclmulqdq"));
+
+/// The 128-bit carry-less product of `a` and `b` as `(low, high)`.
+#[inline(always)]
+fn clmul(a: u64, b: u64) -> (u64, u64) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+    {
+        // SAFETY: the `aes` target feature (PMULL) is enabled at compile time.
+        let r: u128 = unsafe { std::arch::aarch64::vmull_p64(a, b) };
+        (r as u64, (r >> 64) as u64)
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: the `pclmulqdq` target feature is enabled at compile time.
+        unsafe {
+            let r = _mm_clmulepi64_si128(
+                _mm_set_epi64x(0, a as i64),
+                _mm_set_epi64x(0, b as i64),
+                0,
+            );
+            (_mm_cvtsi128_si64(r) as u64, _mm_extract_epi64(r, 1) as u64)
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "aes"),
+        all(target_arch = "x86_64", target_feature = "pclmulqdq")
+    )))]
+    {
+        let mut r: u128 = 0;
+        for i in 0..64 {
+            if b >> i & 1 == 1 {
+                r ^= (a as u128) << i;
+            }
+        }
+        (r as u64, (r >> 64) as u64)
+    }
+}
+
+/// Shift constants `x^(8n) mod P` are cached for `n` below this.
+const XPOW_CACHE: usize = 1 << 16;
+
+/// The shift-constant cache of polynomial `poly`, shared by its `Fp64`s.
+fn xpow_cache(poly: u64) -> std::sync::Arc<[std::sync::atomic::AtomicU64]> {
+    type Caches = Vec<(u64, std::sync::Arc<[std::sync::atomic::AtomicU64]>)>;
+    static CACHES: std::sync::Mutex<Caches> = std::sync::Mutex::new(Vec::new());
+    if !HAS_CLMUL {
+        return std::sync::Arc::from(Vec::new());
+    }
+    let mut c = CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, a)) = c.iter().find(|(p, _)| *p == poly) {
+        return a.clone();
+    }
+    let a: std::sync::Arc<[std::sync::atomic::AtomicU64]> =
+        (0..XPOW_CACHE).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+    c.push((poly, a.clone()));
+    a
+}
+
 #[derive(Clone)]
 pub struct Fp64 {
     pub irred_poly: u64,
+    /// The polynomial without its `x^64` term in the usual bit order (bit `i`
+    /// is the coefficient of `x^i`; FP64's own order is reversed).
+    p_norm: u64,
+    /// Barrett constant: `x^128 div P` without its `x^64` term.
+    mu: u64,
+    /// `x^(8n) mod P` (usual bit order) by `n`, 0 if not computed yet.
+    xpow: std::sync::Arc<[std::sync::atomic::AtomicU64]>,
     table: [u64; 256],
     /// Slicing tables: `slice[k][i]` is `table[i]` extended by `k` further
     /// zero bytes. They let `extend_int`/`extend_long`/`extend_str` absorb
@@ -192,11 +261,69 @@ impl Fp64 {
                 slice[k][i] = (prev >> 8) ^ table[(prev & 0xff) as usize];
             }
         }
+        let p_norm = poly.reverse_bits();
+        // x^128 div P by long division: x^128 - x^64 * P = x^64 * p_norm.
+        let mut r: u128 = (p_norm as u128) << 64;
+        let mut mu = 0u64;
+        for d in (64..128).rev() {
+            if r >> d & 1 == 1 {
+                mu |= 1 << (d - 64);
+                r ^= (1u128 << d) ^ ((p_norm as u128) << (d - 64));
+            }
+        }
+        let xpow = xpow_cache(poly);
         Fp64 {
             irred_poly: poly,
+            p_norm,
+            mu,
+            xpow,
             table,
             slice,
         }
+    }
+
+    /// `a * b mod P` in the usual bit order (Barrett reduction).
+    #[inline(always)]
+    fn mulmod(&self, a: u64, b: u64) -> u64 {
+        let (lo, hi) = clmul(a, b);
+        let q = hi ^ clmul(hi, self.mu).1;
+        lo ^ clmul(q, self.p_norm).0
+    }
+
+    /// `x^(8n) mod P` in the usual bit order.
+    #[inline]
+    fn xpow8(&self, n: u64) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(c) = self.xpow.get(n as usize) {
+            let v = c.load(Relaxed);
+            if v != 0 {
+                return v;
+            }
+            let v = self.xpow8_slow(n);
+            c.store(v, Relaxed);
+            return v;
+        }
+        self.xpow8_slow(n)
+    }
+
+    #[cold]
+    fn xpow8_slow(&self, n: u64) -> u64 {
+        // Square-and-multiply from x^8.
+        let (mut r, mut b, mut k) = (1u64, 1u64 << 8, n);
+        while k > 0 {
+            if k & 1 == 1 {
+                r = self.mulmod(r, b);
+            }
+            b = self.mulmod(b, b);
+            k >>= 1;
+        }
+        r
+    }
+
+    /// [`Fp64::shift`] by carry-less multiplication.
+    #[inline]
+    fn shift_clmul(&self, fp: u64, n: u64) -> u64 {
+        self.mulmod(fp.reverse_bits(), self.xpow8(n)).reverse_bits()
     }
 
     /// Absorb the 4 bytes of `x` (lowest first), i.e. 4 × `extend_byte`.
@@ -230,6 +357,9 @@ impl Fp64 {
     /// `F(fp, bytes) = shift(fp, len(bytes)) ^ F(0, bytes)`, which lets the
     /// fingerprint contribution of an immutable value be cached.
     pub fn shift(&self, fp: u64, n: u64) -> u64 {
+        if HAS_CLMUL {
+            return self.shift_clmul(fp, n);
+        }
         match self.shift_table(n) {
             Some(t) => Self::apply_shift(&t, fp),
             None => self.shift_steps(fp, n),
@@ -239,7 +369,7 @@ impl Fp64 {
     /// Precomputed table for `shift(_, n)` (None when stepping is as cheap or
     /// the table cache is full).
     pub fn shift_table(&self, n: u64) -> Option<ShiftTable> {
-        if n <= 32 {
+        if n <= 32 || HAS_CLMUL {
             return None;
         }
         SHIFT_TABLES.with(|c| {
@@ -322,6 +452,9 @@ impl Fp64 {
     }
 
     pub fn shift_steps(&self, fp: u64, n: u64) -> u64 {
+        if HAS_CLMUL {
+            return self.shift_clmul(fp, n);
+        }
         if n > 4096 {
             let basis = self.shift_basis(n);
             let mut r = 0;
@@ -473,6 +606,31 @@ mod tests {
             for fp in [f.new_fp(), 0x0123_4567_89ab_cdef, u64::MAX] {
                 assert_eq!(f.shift_steps(fp, n), f.shift_steps_small(fp, n), "n {}", n);
                 assert_eq!(f.shift(fp, n), f.shift_steps_small(fp, n), "n {}", n);
+            }
+        }
+    }
+
+    /// Shifts by carry-less multiplication agree with stepping byte by byte.
+    #[test]
+    fn shift_clmul_matches_steps() {
+        for idx in [0usize, 3, 64, 130] {
+            let f = Fp64::new(idx);
+            let mut seed = 0x2545_f491_4f6c_dd1du64 ^ idx as u64;
+            for n in (0u64..300).chain([1000, 4095, 4096, 4097, 65_535, 65_536, 70_001, 1_000_003]) {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                for fp in [seed, f.new_fp(), u64::MAX, 1, 1 << 63] {
+                    let mut want = fp;
+                    if n <= 4096 {
+                        for _ in 0..n {
+                            want = f.extend_byte(want, 0);
+                        }
+                    } else {
+                        want = f.shift_steps_small(fp, n);
+                    }
+                    assert_eq!(f.shift_clmul(fp, n), want, "poly {} n {}", idx, n);
+                }
             }
         }
     }
