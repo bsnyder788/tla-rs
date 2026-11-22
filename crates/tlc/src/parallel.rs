@@ -8,11 +8,31 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, TryLockError};
 
+/// Lock `m` (ignoring poisoning). The workers' critical sections are short,
+/// so spin briefly before blocking: a blocked thread goes to sleep in the
+/// kernel (macOS's mutexes barely spin), and waking it costs far more than
+/// the wait.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    let mut backoff = 1u32;
+    while backoff <= LOCK_SPIN_MAX {
+        match m.try_lock() {
+            Ok(g) => return g,
+            Err(TryLockError::Poisoned(e)) => return e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                for _ in 0..backoff {
+                    std::hint::spin_loop();
+                }
+                backoff *= 2;
+            }
+        }
+    }
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// Spin iterations of [`lock`]'s last attempt (about 2 * LOCK_SPIN_MAX in all).
+const LOCK_SPIN_MAX: u32 = 256;
 
 /// A value on its own cache line (avoids false sharing of per-worker data).
 #[repr(align(128))]

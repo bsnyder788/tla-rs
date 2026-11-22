@@ -4552,6 +4552,8 @@ struct LazyCache {
 
 const LAZY_CACHE_SWEEP_ELEMS: usize = 1 << 12;
 const LAZY_CACHE_SHARDS: usize = 32;
+/// Entries in all shards (lets lookups skip the lock while nothing is cached).
+static LAZY_CACHE_ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn lazy_cache(l: &Arc<LazySet>) -> &'static std::sync::Mutex<LazyCache> {
     static C: std::sync::OnceLock<Vec<std::sync::Mutex<LazyCache>>> = std::sync::OnceLock::new();
@@ -4564,12 +4566,24 @@ fn lazy_cache(l: &Arc<LazySet>) -> &'static std::sync::Mutex<LazyCache> {
 }
 
 fn lock_cache(l: &Arc<LazySet>) -> std::sync::MutexGuard<'static, LazyCache> {
-    lazy_cache(l).lock().unwrap_or_else(|e| e.into_inner())
+    crate::parallel::lock(lazy_cache(l))
 }
 
 /// The cached enumeration of `l` (`java_only`: only if TLC would have it
 /// cached, see [`Value::convert_and_cache`]).
 fn lazy_cache_get(l: &Arc<LazySet>, java_only: bool) -> Option<VArc<Vec<Value>>> {
+    // Without taking the lock (all workers evaluate the same set
+    // expressions): sets that are never cached, and an empty cache.
+    if let LazySet::Unnorm(v) = &**l {
+        // Unnormalized sets are not converted (see `convert_and_cache`) and
+        // enumerate to at most their elements.
+        if java_only || v.len() < LAZY_CACHE_MIN {
+            return None;
+        }
+    }
+    if LAZY_CACHE_ENTRIES.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return None;
+    }
     let c = lock_cache(l);
     let e = c.map.get(&(Arc::as_ptr(l) as usize))?;
     if java_only && !e.java {
@@ -4590,12 +4604,15 @@ fn lazy_cache_put(l: &Arc<LazySet>, v: &VArc<Vec<Value>>, java: bool) {
     }
     // Drop entries whose LazySet has been freed.
     if c.map.len() > c.sweep_at.max(64) || c.added > c.live.max(LAZY_CACHE_SWEEP_ELEMS) {
+        let before = c.map.len();
         c.map.retain(|_, e| e.owner.strong_count() > 0);
+        LAZY_CACHE_ENTRIES.fetch_sub(before - c.map.len(), std::sync::atomic::Ordering::Release);
         c.sweep_at = 2 * c.map.len();
         c.added = 0;
         c.live = c.map.values().map(|e| e.elems.len()).sum();
     }
     c.added += v.len().max(1);
+    LAZY_CACHE_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Release);
     c.map.insert(
         key,
         LazyEntry {
