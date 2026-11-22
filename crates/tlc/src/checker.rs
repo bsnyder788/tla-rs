@@ -2200,8 +2200,47 @@ const WORKER_STACK: usize = 512 << 20;
 /// had reported one (Java's `setErrState` returns false; nothing is printed).
 const LOST: Outcome = Outcome::Error(ec::GENERAL);
 
+/// See [`Checker::succ_fingerprint`].
+#[derive(Default)]
+struct ParentFp {
+    /// `prefix`/`ends` belong to the state being explored.
+    valid: bool,
+    /// `prefix[i]`: the fingerprint after the state's first `i` variables.
+    prefix: Vec<u64>,
+    /// `ends[i]`: the bytes absorbed by then.
+    ends: Vec<u64>,
+    /// Per variable: the same over its entries (see
+    /// [`Checker::entry_fingerprint`]), starting at `prefix[j]`; filled on
+    /// demand.
+    entries: Vec<EntryFp>,
+    /// The variables whose `entries` are valid.
+    entries_used: Vec<usize>,
+}
+
+#[derive(Default)]
+struct EntryFp {
+    valid: bool,
+    /// `prefix[0]`: after the header; `prefix[i + 1]`: after entry `i`.
+    prefix: Vec<u64>,
+    /// Bytes absorbed within the variable, matching `prefix`.
+    ends: Vec<u64>,
+}
+
+impl ParentFp {
+    /// A new state is explored.
+    fn reset(&mut self) {
+        self.valid = false;
+        for j in self.entries_used.drain(..) {
+            self.entries[j].valid = false;
+        }
+    }
+}
+
 pub struct Checker {
     pub m: Model,
+    /// The fingerprint prefixes of the state being explored (see
+    /// [`Checker::succ_fingerprint`]).
+    parent_fp: ParentFp,
     seen: FpSet,
     trace: Vec<TraceRec>,
     queue: VecDeque<QItem>,
@@ -2314,6 +2353,7 @@ impl Checker {
     pub fn new(m: Model) -> Self {
         let bfs_ctx = Arc::new((m.spec.clone(), Arc::default(), Arc::default()));
         Checker {
+            parent_fp: ParentFp::default(),
             m,
             seen: FpSet::default(),
             trace: vec![],
@@ -2765,6 +2805,109 @@ impl Checker {
 
     fn fingerprint(&self, s: &[Value]) -> VResult<u64> {
         state_fingerprint(&self.m.spec, &self.m.fp, s)
+    }
+
+    /// The fingerprint of `s`, a successor of `cur`, without fingerprinting
+    /// what it shares with `cur` (most successors change one or two
+    /// variables, often one entry of a function such as `pc`).
+    ///
+    /// A state's fingerprint is FP64 over its variables' bytes in order, and
+    /// FP64 is linear: `F(x, b) = shift(x, |b|) ^ F(0, b)`. For the explored
+    /// state `cur` we keep `p(Q)`, the fingerprint after its first `Q` bytes,
+    /// at the boundaries of its variables (and, on demand, of the entries of
+    /// its functions and tuples). The successor is fingerprinted by walking
+    /// both states: changed parts are fingerprinted, and an unchanged stretch
+    /// of `cur` from `Q` to `R` is absorbed in one step,
+    /// `F(x, cur[Q..R]) = shift(x ^ p(Q), R - Q) ^ p(R)` (just `p(R)` while
+    /// nothing has changed yet).
+    fn succ_fingerprint(&mut self, cur: &[Value], s: &[Value]) -> VResult<u64> {
+        if !PLAIN_FP.load(std::sync::atomic::Ordering::Relaxed) || cur.len() != s.len() {
+            return self.fingerprint(s);
+        }
+        let fp64 = &self.m.fp;
+        let pf = &mut self.parent_fp;
+        let n = s.len();
+        if !pf.valid {
+            pf.prefix.clear();
+            pf.ends.clear();
+            let (mut fp, mut end) = (fp64.new_fp(), 0u64);
+            pf.prefix.push(fp);
+            pf.ends.push(end);
+            for v in cur {
+                match v.fingerprint_len(fp64, fp) {
+                    Ok((f, len)) => {
+                        fp = f;
+                        end += len;
+                    }
+                    // (Not expected: `cur` was fingerprinted when it was found.)
+                    Err(_) => return state_fingerprint(&self.m.spec, fp64, s),
+                }
+                pf.prefix.push(fp);
+                pf.ends.push(end);
+            }
+            if pf.entries.len() != n {
+                pf.entries.resize_with(n, Default::default);
+            }
+            pf.valid = true;
+        }
+        // `x` is the successor's fingerprint so far; the parent's position
+        // `(fp, offset)` at which the next unchanged stretch starts, `None`
+        // while nothing has changed (then `x` is the parent's fingerprint).
+        let mut x = 0u64;
+        let mut from: Option<(u64, u64)> = None;
+        let skip_to = |x: u64, from: Option<(u64, u64)>, to: (u64, u64)| -> u64 {
+            match from {
+                None => to.0,
+                Some((q, at)) if to.1 == at => {
+                    debug_assert_eq!(q, to.0);
+                    x
+                }
+                Some((q, at)) => fp64.shift(x ^ q, to.1 - at) ^ to.0,
+            }
+        };
+        for i in 0..n {
+            if s[i].same_object(&cur[i]) {
+                continue;
+            }
+            let start = (pf.prefix[i], pf.ends[i]);
+            let Some(m) = s[i].fp_entries_like(&cur[i]) else {
+                x = skip_to(x, from, start);
+                x = s[i].fingerprint(fp64, x)?;
+                from = Some((pf.prefix[i + 1], pf.ends[i + 1]));
+                continue;
+            };
+            let e = &mut pf.entries[i];
+            if !e.valid {
+                e.prefix.clear();
+                e.ends.clear();
+                let (mut fp, mut end) = cur[i].fp_header(fp64, pf.prefix[i]);
+                e.prefix.push(fp);
+                e.ends.push(end);
+                for t in 0..m {
+                    fp = match cur[i].fp_entry(t, fp64, fp, &mut end) {
+                        Ok(fp) => fp,
+                        Err(_) => return state_fingerprint(&self.m.spec, fp64, s),
+                    };
+                    e.prefix.push(fp);
+                    e.ends.push(end);
+                }
+                e.valid = true;
+                pf.entries_used.push(i);
+            }
+            let base = pf.ends[i];
+            for t in 0..m {
+                if s[i].fp_entry_same(&cur[i], t) {
+                    continue;
+                }
+                x = skip_to(x, from, (e.prefix[t], base + e.ends[t]));
+                let mut len = 0;
+                x = s[i].fp_entry(t, fp64, x, &mut len)?;
+                from = Some((e.prefix[t + 1], base + e.ends[t + 1]));
+            }
+        }
+        let fp = skip_to(x, from, (pf.prefix[n], pf.ends[n]));
+        debug_assert_eq!(Ok(fp), state_fingerprint(&self.m.spec, fp64, s).map_err(|_| ()));
+        Ok(fp)
     }
 
     fn holds(&self, ir: &IrRef, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
@@ -3632,6 +3775,7 @@ impl Checker {
         level: u32,
         cur_fp: u64,
     ) -> Result<Option<Outcome>, EvalError> {
+        self.parent_fp.reset();
         // Worker.run: setCurrentState(curState) (identity: the trace index).
         crate::modules::set_current_state(Some(crate::modules::CurState {
             fp: cur_fp,
@@ -4127,7 +4271,7 @@ impl Checker {
         // The successor, copied out of the generator's slots only if it is kept.
         let mut owned: Option<VArc<Vec<Value>>> = None;
         if in_model {
-            fp = match self.fingerprint(s) {
+            fp = match self.succ_fingerprint(cur, s) {
                 Ok(fp) => fp,
                 Err(e) => {
                     self.fp_failed = true;
