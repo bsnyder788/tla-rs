@@ -2590,22 +2590,33 @@ pub mod fpsrc {
     }
 }
 
-/// Evaluation hooks: [`HOOK_CALLSTACK`] (`CallStackTool`, takes precedence)
-/// and [`HOOK_DEBUG`] (`DebugTool`). Zero without `-debugger` and outside of
-/// call-stack replays, so the evaluator pays one relaxed load and branch.
+/// Evaluation hooks: [`HOOK_CALLSTACK`] (`CallStackTool`, takes precedence),
+/// [`HOOK_DEBUG`] (`DebugTool`), and [`HOOK_COVERAGE`] (`-coverage`). Zero in
+/// normal model checking, so the evaluator pays one relaxed load and branch.
 pub static HOOKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub const HOOK_CALLSTACK: u8 = 1;
 pub const HOOK_DEBUG: u8 = 2;
+pub const HOOK_COVERAGE: u8 = 4;
 
+#[inline]
 pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
     if hooks != 0 {
-        if hooks & HOOK_CALLSTACK != 0 {
-            return eval_callstack(ctx, ir, env);
-        }
+        return eval_hooked(ctx, ir, env, hooks);
+    }
+    eval_inner(ctx, ir, env)
+}
+
+#[cold]
+#[inline(never)]
+fn eval_hooked(ctx: &Ctx, ir: &IrRef, env: &Env, hooks: u8) -> VResult<Value> {
+    if hooks & HOOK_CALLSTACK != 0 {
+        return eval_callstack(ctx, ir, env);
+    }
+    if hooks & HOOK_DEBUG != 0 {
         return crate::debug::eval(ctx, ir, env);
     }
-    if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
+    if crate::coverage::cur() != crate::coverage::NONE {
         return eval_cov(ctx, ir, env);
     }
     eval_inner(ctx, ir, env)
@@ -2794,7 +2805,10 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         // OPCODE_fa: the function is evaluated with EvalControl.KeepLazy.
         FunApp(f, a) if !matches!(f.kind, RecFcn(_)) => {
-            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == HOOK_DEBUG {
+            if (HOOKS.load(std::sync::atomic::Ordering::Relaxed)
+                & (HOOK_CALLSTACK | HOOK_DEBUG))
+                == HOOK_DEBUG
+            {
                 // Tool.evalAppl OPCODE_fa: the function first, then the argument.
                 let fv = with_keep_lazy(|| eval(ctx, f, env))?;
                 let arg = eval(ctx, a, env)?;
@@ -3139,7 +3153,7 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
 #[inline(never)]
 fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResult<Value> {
     use IrKind::*;
-    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         // Fast path: borrow `f` when it's a state variable (`pc[self]`, `rmState[rm]`)
         // or a value local (`m.type`, `m.rm`, `f[x]`), and borrow `a` when it's a
         // literal or value local.
@@ -3211,7 +3225,7 @@ fn eval_in(ctx: &Ctx, a: &IrRef, b: &IrRef, env: &Env) -> VResult<bool> {
         return s.member(&x);
     }
     if let IrKind::FunSet(da, ra) = &b.kind {
-        if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+        if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             let d = eval(ctx, da, env)?;
             let r = eval(ctx, ra, env)?;
             let whole = || Value::lazy(LazySet::SetOfFcns(d.clone(), r.clone()));
@@ -3280,7 +3294,7 @@ fn eval_subst_alias(
 #[inline(never)]
 fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     use IrKind::*;
-    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         if let Some(v) = ir.folded.get() {
             return Ok(v.clone());
         }
@@ -3639,7 +3653,11 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             let r = eval(ctx, b, env)?;
             Ok(Value::lazy(LazySet::SetOfFcns(d, r)))
         }
-        FunApp(f, a) if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == HOOK_DEBUG => {
+        FunApp(f, a)
+            if (HOOKS.load(std::sync::atomic::Ordering::Relaxed)
+                & (HOOK_CALLSTACK | HOOK_DEBUG))
+                == HOOK_DEBUG =>
+        {
             // Tool.evalAppl OPCODE_fa: the function first, then the argument.
             let fv = eval(ctx, f, env)?;
             let arg = eval(ctx, a, env)?;
@@ -4035,7 +4053,7 @@ fn except_unknown_field(ctx: &Ctx, f: &IrRef) -> VResult<()> {
 /// and coverage are off.
 #[inline]
 fn eval_except_rhs(ctx: &Ctx, cur: &Value, val: &IrRef, env: &Env) -> VResult<Value> {
-    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         match &val.kind {
             IrKind::Lit(v) => return Ok(v.clone()),
             IrKind::Var(i) => {
@@ -4689,7 +4707,7 @@ fn eval_builtin_slice(ctx: &Ctx, ir: &IrRef, b: Bi, vals: &[Value]) -> VResult<V
 
 #[inline(never)]
 fn eval_builtin_general(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
-    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         if let Some(v) = ir.folded.get() {
             return Ok(v.clone());
         }

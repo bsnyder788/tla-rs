@@ -2001,6 +2001,27 @@ pub struct Stats {
     pub left: u64,
     pub depth: u64,
     pub outdegree: std::collections::BTreeMap<u32, u64>,
+    outdegree_small: [u64; 64],
+}
+
+impl Stats {
+    #[inline]
+    fn record_outdegree(&mut self, k: u32) {
+        if (k as usize) < self.outdegree_small.len() {
+            self.outdegree_small[k as usize] += 1;
+        } else {
+            *self.outdegree.entry(k).or_insert(0) += 1;
+        }
+    }
+
+    fn outdegree_iter(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.outdegree_small
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v > 0)
+            .map(|(k, &v)| (k as u32, v))
+            .chain(self.outdegree.iter().map(|(&k, &v)| (k, v)))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -2292,6 +2313,9 @@ pub struct Checker {
     /// The trace records of workers 1.. recovered from a checkpoint (worker
     /// 0's are in `trace`).
     recovered_traces: Vec<Vec<TraceRec>>,
+    /// True when `TRACE_CTX` is installed (TLCExt or debugger); guards
+    /// per-successor TLS updates.
+    has_trace_ctx: bool,
 }
 
 /// `TLCGlobals.progressInterval` (ms).
@@ -2419,6 +2443,7 @@ impl Checker {
                 left: 0,
                 depth: 0,
                 outdegree: Default::default(),
+                outdegree_small: [0; 64],
             },
             live: None,
             live_multiplier: 1,
@@ -2445,6 +2470,7 @@ impl Checker {
             ckpt: None,
             err_state: std::cell::Cell::new(false),
             recovered_traces: vec![],
+            has_trace_ctx: false,
         }
     }
 
@@ -3063,9 +3089,9 @@ impl Checker {
     /// Evaluate `f` with `TLCGet("level")` = `level`.
     fn at_level<T>(&self, level: u32, f: impl FnOnce(&Self) -> T) -> T {
         use std::sync::atomic::Ordering::Relaxed;
-        let saved = runtime().level.swap(level as i64, Relaxed);
+        let saved = crate::eval::ThreadLevel.swap(level as i64, Relaxed);
         let r = f(self);
-        runtime().level.store(saved, Relaxed);
+        crate::eval::ThreadLevel.store(saved, Relaxed);
         r
     }
 
@@ -3108,6 +3134,7 @@ impl Checker {
             None
         };
         if self.m.spec.module_names.iter().any(|m| m == "TLCExt") || crate::debug::configured() {
+            self.has_trace_ctx = true;
             TRACE_CTX.with(|t| {
                 *t.borrow_mut() = Some(TraceCtx {
                     spec: self.m.spec.clone(),
@@ -3660,6 +3687,7 @@ impl Checker {
                 wk.bfs_ctx = Arc::new((wk.m.spec.clone(), wk.bfs_actions.clone(), self.bfs_ctx.2.clone()));
                 wk.pick = self.pick.clone();
                 wk.par = Some(view(w, true));
+                wk.has_trace_ctx = tlcext;
                 let ctx = ctx.clone();
                 let sh = sh.clone();
                 let trace_ctx = tlcext.then(|| TraceCtx {
@@ -3752,6 +3780,9 @@ impl Checker {
             match r {
                 Ok(st) => {
                     self.stats.generated += st.generated;
+                    for (i, &v) in st.outdegree_small.iter().enumerate() {
+                        self.stats.outdegree_small[i] += v;
+                    }
                     for (k, v) in st.outdegree {
                         *self.stats.outdegree.entry(k).or_insert(0) += v;
                     }
@@ -3889,10 +3920,10 @@ impl Checker {
             fp: cur_fp,
             id: cur_idx,
         }));
-        trace_set_cur(Some((cur_idx, true)));
-        runtime()
-            .level
-            .store(level as i64, std::sync::atomic::Ordering::Relaxed);
+        if self.has_trace_ctx {
+            trace_set_cur(Some((cur_idx, true)));
+        }
+        crate::eval::ThreadLevel.store(level as i64, std::sync::atomic::Ordering::Relaxed);
         let pre = self.stats.generated;
         let mut unseen_succ: u32 = 0;
         let mut live_set = if self.has_live() {
@@ -4002,7 +4033,7 @@ impl Checker {
                 // returns normally, so the worker still records this
                 // state's outdegree sample (ModelChecker prints it when the
                 // call-stack replay does not fail).
-                *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
+                self.stats.record_outdegree(unseen_succ);
             }
             if let Some(e) = perr {
                 if std::mem::take(&mut self.fp_failed) {
@@ -4096,7 +4127,7 @@ impl Checker {
                     self.print_trace(cur_idx, &cur[..], None)?;
                     // doNextFailed returns normally: Worker.run still
                     // records this state's outdegree sample.
-                    *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
+                    self.stats.record_outdegree(unseen_succ);
                     return Ok(Some(Outcome::Error(code)));
                 }
             }
@@ -4104,7 +4135,7 @@ impl Checker {
                 self.live_multiplier += 1;
             }
         }
-        *self.stats.outdegree.entry(unseen_succ).or_insert(0) += 1;
+        self.stats.record_outdegree(unseen_succ);
         self.update_runtime();
         Ok(None)
     }
@@ -4274,8 +4305,10 @@ impl Checker {
         live_set: &mut Option<crate::liveness::SetOfStates>,
     ) -> VResult<Option<Outcome>> {
         use std::sync::atomic::Ordering::Relaxed;
-        runtime().level.store(level as i64 + 1, Relaxed);
-        trace_set_cur(Some((cur_idx, false)));
+        crate::eval::ThreadLevel.store(level as i64 + 1, Relaxed);
+        if self.has_trace_ctx {
+            trace_set_cur(Some((cur_idx, false)));
+        }
         let r = if crate::coverage::on() {
             crate::coverage::with_cur(crate::coverage::NONE, || {
                 self.add_successor_inner(st, ai, cur, cur_idx, level, unseen_succ, live_set)
@@ -4283,8 +4316,10 @@ impl Checker {
         } else {
             self.add_successor_inner(st, ai, cur, cur_idx, level, unseen_succ, live_set)
         };
-        trace_set_cur(Some((cur_idx, true)));
-        runtime().level.store(level as i64, Relaxed);
+        if self.has_trace_ctx {
+            trace_set_cur(Some((cur_idx, true)));
+        }
+        crate::eval::ThreadLevel.store(level as i64, Relaxed);
         r
     }
 
@@ -4358,14 +4393,21 @@ impl Checker {
                 pred: crate::debug::current(),
             })));
         }
-        let in_model = match self.in_model(&s).and_then(|b| {
-            // isInActions(curState, succState): TLCGet("level") is curState's.
-            Ok(b && self.at_level(level, |me| me.in_actions(cur, &s))?)
-        }) {
-            Ok(b) => b,
-            Err(e) => {
-                self.err_succ = Some(s.to_vec());
-                return Err(e);
+        let in_model = if self.m.constraints.is_empty()
+            && self.m.action_constraints.is_empty()
+            && !HAS_POSSIBLE.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            true
+        } else {
+            match self.in_model(&s).and_then(|b| {
+                // isInActions(curState, succState): TLCGet("level") is curState's.
+                Ok(b && self.at_level(level, |me| me.in_actions(cur, &s))?)
+            }) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.err_succ = Some(s.to_vec());
+                    return Err(e);
+                }
             }
         };
         if !in_model && self.dump && crate::dump::constrained() {
@@ -4417,8 +4459,10 @@ impl Checker {
         let mut succ_idx = u64::MAX;
         if unseen && in_model {
             succ_idx = self.trace_add(cur_idx, fp);
-            trace_push(cur_idx, fp);
-            trace_set_cur(Some((succ_idx, true)));
+            if self.has_trace_ctx {
+                trace_push(cur_idx, fp);
+                trace_set_cur(Some((succ_idx, true)));
+            }
             self.note_depth(level as u64 + 1);
             *unseen_succ += 1;
         }
@@ -4855,24 +4899,23 @@ impl Checker {
             }],
         );
         if success {
-            let obs: u64 = self.stats.outdegree.values().sum();
+            let obs: u64 = self.stats.outdegree_iter().map(|(_, v)| v).sum();
             if obs > 0 {
-                let min = *self.stats.outdegree.keys().next().unwrap();
-                let max = *self.stats.outdegree.keys().last().unwrap();
+                let min = self.stats.outdegree_iter().next().unwrap().0;
+                let max = self.stats.outdegree_iter().last().unwrap().0;
                 let sum: u64 = self
                     .stats
-                    .outdegree
-                    .iter()
-                    .map(|(k, v)| *k as u64 * v)
+                    .outdegree_iter()
+                    .map(|(k, v)| k as u64 * v)
                     .sum();
                 let mean = sum as f64 / obs as f64;
                 let pos = (obs as f64 * 0.95) as u64;
                 let mut cnt = 0;
                 let mut p95 = 0;
-                for (k, v) in &self.stats.outdegree {
+                for (k, v) in self.stats.outdegree_iter() {
                     cnt += v;
                     if cnt > pos {
-                        p95 = *k;
+                        p95 = k;
                         break;
                     }
                 }

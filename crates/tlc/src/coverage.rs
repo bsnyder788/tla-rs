@@ -22,14 +22,13 @@ use crate::ir::*;
 use crate::value::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 use tla_front::ast::Span;
 
 /// `CostModel.DO_NOT_RECORD`.
 pub const NONE: u32 = u32::MAX;
 
-static ON: AtomicBool = AtomicBool::new(false);
 /// `TLCGlobals.coverageInterval` in minutes (-1: disabled).
 static INTERVAL: AtomicI64 = AtomicI64::new(-1);
 static MODEL: RwLock<Option<Arc<Model>>> = RwLock::new(None);
@@ -43,18 +42,22 @@ thread_local! {
 /// `TLCGlobals.isCoverageEnabled()`.
 #[inline(always)]
 pub fn on() -> bool {
-    ON.load(Relaxed)
+    crate::eval::HOOKS.load(Relaxed) & crate::eval::HOOK_COVERAGE != 0
 }
 
 /// `-coverage N`: enable coverage (reported every `minutes` and at the end).
 pub fn set_interval(minutes: i64) {
     INTERVAL.store(minutes, Relaxed);
-    ON.store(minutes >= 0, Relaxed);
+    if minutes >= 0 {
+        crate::eval::HOOKS.fetch_or(crate::eval::HOOK_COVERAGE, Relaxed);
+    } else {
+        crate::eval::HOOKS.fetch_and(!crate::eval::HOOK_COVERAGE, Relaxed);
+    }
 }
 
 pub fn reset() {
     INTERVAL.store(-1, Relaxed);
-    ON.store(false, Relaxed);
+    crate::eval::HOOKS.fetch_and(!crate::eval::HOOK_COVERAGE, Relaxed);
     *MODEL.write().unwrap_or_else(|e| e.into_inner()) = None;
     GEN.fetch_add(1, Relaxed);
     CUR.with(|c| c.set(NONE));

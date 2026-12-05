@@ -66,7 +66,7 @@ impl Ir {
         if !matches!(self.kind, IrKind::SetEnum(_)) {
             return None;
         }
-        if crate::eval::HOOKS.load(Ordering::Relaxed) != 0 || crate::coverage::on() {
+        if crate::eval::HOOKS.load(Ordering::Relaxed) != 0 {
             return None;
         }
         self.folded.get()

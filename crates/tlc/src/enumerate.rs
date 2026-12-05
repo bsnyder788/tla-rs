@@ -533,7 +533,9 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     pub fn gen(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
-        if crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed) == crate::eval::HOOK_DEBUG
+        if (crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed)
+            & (crate::eval::HOOK_CALLSTACK | crate::eval::HOOK_DEBUG))
+            == crate::eval::HOOK_DEBUG
             && !self.enabled_mode
         {
             return self.gen_debug(ir, env, cont);
