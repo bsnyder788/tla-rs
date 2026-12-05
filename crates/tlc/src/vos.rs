@@ -434,7 +434,7 @@ impl ValueOutputStream {
                 if let Some(&i) = self.handles.get(&key) {
                     return self.dummy(i);
                 }
-                let set = v.convert_and_cache().map_err(|e| io::Error::other(e.msg))?;
+                let set = v.convert_and_cache().map_err(|e| io::Error::other(e.into_msg()))?;
                 let set = Value::Set(set);
                 let index = self.size;
                 self.keep.push(v.clone());
@@ -461,7 +461,7 @@ impl ValueOutputStream {
                     }
                     return Ok(());
                 }
-                let fcn = v.to_explicit_fcn().map_err(|e| io::Error::other(e.msg))?;
+                let fcn = v.to_explicit_fcn().map_err(|e| io::Error::other(e.into_msg()))?;
                 self.write_value(&fcn)?;
                 self.handles.insert(key, index);
             }

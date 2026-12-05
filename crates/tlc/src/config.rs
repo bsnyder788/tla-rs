@@ -331,7 +331,7 @@ impl ConfigError {
         match self.kind {
             ConfigErrorKind::ConfigFile => mp::get_message(mp::NONE, self.code, &self.params),
             ConfigErrorKind::NumberFormat => format!("For input string: \"{}\"", self.params[0]),
-            ConfigErrorKind::WrongInvocation => crate::value::too_many_elements().msg,
+            ConfigErrorKind::WrongInvocation => crate::value::too_many_elements().into_msg(),
         }
     }
 }

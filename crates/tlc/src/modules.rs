@@ -227,14 +227,9 @@ fn integers_loaded(ctx: &Ctx) -> bool {
 
 /// `EvaluatingValue.eval` of the `@Evaluation` override `method` (Java
 /// `Method#toString` without the parameter list): wraps every exception.
-pub(crate) fn wrap_evaluation(method: &str, e: EvalError) -> EvalError {
-    wrap_override(
-        &format!("{}({})", method, TOOL_ARGS),
-        EvalError {
-            eval_exception: false,
-            ..e
-        },
-    )
+pub(crate) fn wrap_evaluation(method: &str, mut e: EvalError) -> EvalError {
+    e.eval_exception = false;
+    wrap_override(&format!("{}({})", method, TOOL_ARGS), e)
 }
 
 /// `MethodValue.eval`: pass `EvalException`s through, wrap everything else.
@@ -1007,13 +1002,11 @@ pub fn eval_builtin(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
     // Only build the Java signature (for MethodValue error wrapping) on error.
     eval_builtin0(ctx, b, a).map_err(|e| match java_sig(b, integers_loaded(ctx)) {
         // EvaluatingValue (@Evaluation, e.g. TLCGetEval) wraps every exception.
-        Some(sig) if b == Bi::TLCGet => wrap_override(
-            &sig,
-            EvalError {
-                eval_exception: false,
-                ..e
-            },
-        ),
+        Some(sig) if b == Bi::TLCGet => {
+            let mut e = e;
+            e.eval_exception = false;
+            wrap_override(&sig, e)
+        }
         Some(sig) => wrap_override(&sig, e),
         None => e,
     })

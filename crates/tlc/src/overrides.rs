@@ -860,14 +860,9 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, EvalError>) -> Result<T, EvalError> 
 }
 
 /// `Assert.fail(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, {md, e.getMessage()})`.
-fn wrap_all(sig: &str, e: EvalError) -> EvalError {
-    crate::modules::wrap_override(
-        sig,
-        EvalError {
-            eval_exception: false,
-            ..e
-        },
-    )
+fn wrap_all(sig: &str, mut e: EvalError) -> EvalError {
+    e.eval_exception = false;
+    crate::modules::wrap_override(sig, e)
 }
 
 pub(crate) fn user_op(spec: &Spec, b: Bi) -> &UserOp {

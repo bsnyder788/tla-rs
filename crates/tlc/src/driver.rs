@@ -888,7 +888,7 @@ fn cfg_value(v: &CfgValue) -> Result<Value, String> {
         CfgValue::ModelValue(m) => Value::model(m),
         CfgValue::Set(items) => {
             Value::set_from(items.iter().map(cfg_value).collect::<Result<Vec<_>, _>>()?)
-                .map_err(|e| e.msg)?
+                .map_err(|e| e.into_msg())?
         }
     })
 }
@@ -1087,7 +1087,7 @@ fn build_overrides(
             .insert(c.name.clone(), cfg_value(&c.value).map_err(general)?);
     }
     for (name, r) in op_rcds {
-        ov.values.insert(name, Value::Op(std::sync::Arc::new(r)));
+        ov.values.insert(name, Value::op(r));
     }
     for (l, r) in &cfg.overrides {
         ov.subst.insert(l.clone(), r.clone());

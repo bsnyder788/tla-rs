@@ -666,7 +666,7 @@ pub fn lambda_memoized(v: &Value) -> Option<VResult<Value>> {
             Err(e) => return Some(Err(e)),
         }
     }
-    Some(Ok(Value::FcnLambda(Arc::new(LambdaFcn {
+    Some(Ok(Value::fcn_lambda(LambdaFcn {
         spec: l.spec.clone(),
         domain: l.domain.clone(),
         bounds: l.bounds.clone(),
@@ -679,7 +679,7 @@ pub fn lambda_memoized(v: &Value) -> Option<VResult<Value>> {
         cm: l.cm,
         keep_lazy: l.keep_lazy,
         memo: Some(Arc::new(memo)),
-    }))))
+    })))
 }
 
 thread_local! {
@@ -1228,7 +1228,7 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
     // Inside a prime, lazy arguments in `env` are not cached (see `lookup`) and
     // must be re-evaluated in the (primed) state the function was created in.
     let st = ctx.primed || body.uses_state() || env_needs_state(env);
-    Ok(Value::FcnLambda(Arc::new(LambdaFcn {
+    Ok(Value::fcn_lambda(LambdaFcn {
         spec: ctx.spec.clone(),
         domain,
         bounds: bounds.to_vec(),
@@ -1241,7 +1241,7 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         cm: cur_cm(),
         keep_lazy: crate::coverage::on() && KEEP_LAZY.with(|k| k.get()),
         memo: None,
-    })))
+    }))
 }
 
 /// The form of `v` stored in a state: TLC stores the value as evaluated and
@@ -2901,39 +2901,39 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
         }
         Builtin(b, args) => eval_builtin_ir(ctx, ir, *b, args, env),
-        OpRef(id) => Ok(Value::Op(Arc::new(Closure {
+        OpRef(id) => Ok(Value::op(Closure {
             spec: ctx.spec.clone(),
             kind: ClosureKind::Op(*id),
             s0: ctx.s0.snapshot(),
             s1: ctx.s1.snapshot(),
-        }))),
-        BuiltinRef(b) => Ok(Value::Op(Arc::new(Closure {
+        })),
+        BuiltinRef(b) => Ok(Value::op(Closure {
             spec: ctx.spec.clone(),
             kind: ClosureKind::Builtin(*b),
             s0: None,
             s1: None,
-        }))),
+        })),
         LocalOpRef(k) => {
             match env.slot(*k) {
                 Slot::Let(defs, j, _) => {
                     let n = defs.len();
                     let def_env = env.drop_n(*k - (n - 1 - j));
-                    Ok(Value::Op(Arc::new(Closure {
+                    Ok(Value::op(Closure {
                         spec: ctx.spec.clone(),
                         kind: ClosureKind::Let(defs.clone(), *j, def_env),
                         s0: ctx.s0.snapshot(),
                         s1: ctx.s1.snapshot(),
-                    })))
+                    }))
                 }
                 _ => lookup(ctx, env, *k),
             }
         }
-        Lambda(n, body) => Ok(Value::Op(Arc::new(Closure {
+        Lambda(n, body) => Ok(Value::op(Closure {
             spec: ctx.spec.clone(),
             kind: ClosureKind::Lambda(*n, body.clone(), env.clone(), ir.span),
             s0: ctx.s0.snapshot(),
             s1: ctx.s1.snapshot(),
-        }))),
+        })),
         And(items) => {
             for (i, it) in items.iter().enumerate() {
                 match eval(ctx, it, env)? {
@@ -3342,12 +3342,12 @@ pub fn let_value_nocache(ctx: &Ctx, defs: &[LetDef], j: usize, def_env: &Env) ->
 /// body is evaluated in `def_env` and the states of `ctx` (the debugger binds
 /// a debug expression's parameter to it).
 pub fn let_closure(ctx: &Ctx, defs: &Arc<Vec<LetDef>>, j: usize, def_env: &Env) -> Value {
-    Value::Op(Arc::new(Closure {
+    Value::op(Closure {
         spec: ctx.spec.clone(),
         kind: ClosureKind::Let(defs.clone(), j, def_env.clone()),
         s0: ctx.s0.snapshot(),
         s1: ctx.s1.snapshot(),
-    }))
+    })
 }
 
 pub fn push_let_nocache(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
@@ -3615,7 +3615,7 @@ fn except_update(
                 Some(l) => {
                     let mut excepts = l.excepts.clone();
                     excepts.push((k.clone(), new));
-                    Ok(Some(Value::FcnLambda(Arc::new(LambdaFcn {
+                    Ok(Some(Value::fcn_lambda(LambdaFcn {
                         spec: l.spec.clone(),
                         domain: l.domain.clone(),
                         bounds: l.bounds.clone(),
@@ -3628,7 +3628,7 @@ fn except_update(
                         cm: l.cm,
                         keep_lazy: l.keep_lazy,
                         memo: l.memo.clone(),
-                    }))))
+                    })))
                 }
                 None => Err(gen_err("EXCEPT on this function value is not supported")),
             }

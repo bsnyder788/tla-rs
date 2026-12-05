@@ -137,7 +137,7 @@ impl FcnFn for ConstFcn {
 }
 
 fn create_fcn_lambda(domain: Value, val: Value) -> Value {
-    Value::FcnLambda(Arc::new(ConstFcn { dom: domain, val }))
+    Value::fcn_lambda(ConstFcn { dom: domain, val })
 }
 
 // ======================================================= EnumerableValueTest

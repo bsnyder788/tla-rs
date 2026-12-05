@@ -30,8 +30,13 @@ pub const OPLAMBDAVALUE: u8 = 10;
 pub const MODELVALUE: u8 = 21;
 
 /// An evaluation error; `msg` is the exact text TLC would report.
+///
+/// Boxed so `VResult<T>` stays small on the hot path (`size_of::<EvalError>() == 8`).
 #[derive(Debug, Clone)]
-pub struct EvalError {
+pub struct EvalError(Box<EvalErrorInner>);
+
+#[derive(Debug, Clone)]
+pub struct EvalErrorInner {
     pub msg: String,
     /// Optional EC code (default: EC.GENERAL).
     pub code: Option<i32>,
@@ -51,43 +56,61 @@ pub struct EvalError {
     pub java_class: Option<&'static str>,
 }
 
+impl std::ops::Deref for EvalError {
+    type Target = EvalErrorInner;
+    #[inline]
+    fn deref(&self) -> &EvalErrorInner {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for EvalError {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut EvalErrorInner {
+        &mut self.0
+    }
+}
+
 impl EvalError {
     /// `Assert.fail(msg)`.
+    #[cold]
     pub fn new(msg: impl Into<String>) -> Self {
-        EvalError {
+        EvalError(Box::new(EvalErrorInner {
             msg: msg.into(),
             code: None,
             params: vec![],
             eval_exception: false,
             dbg: 0,
             java_class: None,
-        }
+        }))
     }
     /// `new EvalException(code, params)`.
+    #[cold]
     pub fn code(code: i32, params: Vec<String>) -> Self {
         // Java's EvalException/TLCRuntimeException constructors call
         // MP.getMessage(code, params), which records the message.
         crate::mp::record(code, &params);
-        EvalError {
+        EvalError(Box::new(EvalErrorInner {
             msg: String::new(),
             code: Some(code),
             params,
             eval_exception: true,
             dbg: 0,
             java_class: None,
-        }
+        }))
     }
     /// `Assert.fail(code, params)` (a `TLCRuntimeException` carrying an EC code).
+    #[cold]
     pub fn assert_code(code: i32, params: Vec<String>) -> Self {
         crate::mp::record(code, &params);
-        EvalError {
+        EvalError(Box::new(EvalErrorInner {
             msg: String::new(),
             code: Some(code),
             params,
             eval_exception: false,
             dbg: 0,
             java_class: None,
-        }
+        }))
     }
     /// The class Java's `ECGeneralMsg` reports for this error.
     pub fn exception_class(&self) -> &'static str {
@@ -101,6 +124,9 @@ impl EvalError {
     /// `TLCRuntimeException`) rather than some other exception.
     pub fn is_stateful(&self) -> bool {
         self.java_class.is_none()
+    }
+    pub fn into_msg(self) -> String {
+        self.0.msg
     }
 }
 
@@ -423,8 +449,24 @@ pub enum Value {
     Record(VArc<Record>),
     Fcn(VArc<Fcn>),
     Lazy(Arc<LazySet>),
-    FcnLambda(Arc<dyn FcnFn>),
-    Op(Arc<dyn OpFn>),
+    FcnLambda(Arc<Box<dyn FcnFn>>),
+    Op(Arc<Box<dyn OpFn>>),
+}
+
+const _: () = assert!(std::mem::size_of::<EvalError>() == 8);
+const _: () = assert!(std::mem::size_of::<Value>() == 16);
+const _: () = assert!(std::mem::size_of::<VResult<()>>() == 8);
+const _: () = assert!(std::mem::size_of::<VResult<Value>>() == 16);
+
+impl Value {
+    #[inline]
+    pub fn fcn_lambda<F: FcnFn + 'static>(f: F) -> Value {
+        Value::FcnLambda(Arc::new(Box::new(f)))
+    }
+    #[inline]
+    pub fn op<O: OpFn + 'static>(o: O) -> Value {
+        Value::Op(Arc::new(Box::new(o)))
+    }
 }
 
 pub const TRUE: Value = Value::Bool(true);
@@ -1183,7 +1225,7 @@ impl Value {
                 FcnDomain::Values(d) => ((**d).clone(), f.values.clone()),
             }),
             Value::FcnLambda(f) => {
-                Some(lambda_parts(&**f)?)
+                Some(lambda_parts(&***f)?)
             }
             _ => None,
         })
@@ -1197,7 +1239,7 @@ impl Value {
                     Value::Interval(lo, hi) if lo <= hi => Some(*lo),
                     _ => None,
                 };
-                let (d, v) = lambda_parts(&**fl)?;
+                let (d, v) = lambda_parts(&***fl)?;
                 // FcnLambdaValue.toFcnRcd: over an IntervalValue, the
                 // FcnRcdValue keeps the interval.
                 match interval {
@@ -2503,7 +2545,7 @@ impl ValueExcept {
 /// function and applies them on `apply`/`select`/`toFcnRcd`).
 #[derive(Debug)]
 struct ExceptFcn {
-    base: Arc<dyn FcnFn>,
+    base: Arc<Box<dyn FcnFn>>,
     excepts: Vec<ValueExcept>,
 }
 
@@ -2655,11 +2697,11 @@ impl Value {
                             let mut values = u.values.clone();
                             ex.idx += 1;
                             values[i] = u.values[i].take_except(ex)?;
-                            return Ok(Value::FcnLambda(Arc::new(UnnormFcn {
+                            return Ok(Value::fcn_lambda(UnnormFcn {
                                 dom: u.dom.clone(),
                                 keys: u.keys.clone(),
                                 values,
-                            })));
+                            }));
                         }
                     }
                     return Ok(self.clone());
@@ -2670,7 +2712,7 @@ impl Value {
                     None => (f.clone(), vec![]),
                 };
                 excepts.push(ex);
-                Ok(Value::FcnLambda(Arc::new(ExceptFcn { base, excepts })))
+                Ok(Value::fcn_lambda(ExceptFcn { base, excepts }))
             }
             Value::Lazy(l) => match &**l {
                 LazySet::SetOfTuples(_) => Err(EvalError::new(format!(
@@ -3044,11 +3086,11 @@ impl Value {
     /// `new FcnRcdValue(domain, values, false)`: an explicit function kept in
     /// construction order until it is normalized (lookups by `equals`).
     pub fn fcn_unnormalized(domain: Vec<Value>, values: Vec<Value>) -> Value {
-        Value::FcnLambda(Arc::new(UnnormFcn {
+        Value::fcn_lambda(UnnormFcn {
             dom: Value::Lazy(Arc::new(LazySet::Unnorm(domain.clone()))),
             keys: domain,
             values,
-        }))
+        })
     }
 }
 
@@ -3836,11 +3878,11 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
     let (d, v) = match sort_fcn(domain.clone(), values.clone()) {
         Ok(x) => x,
         Err(_) => {
-            return Ok(Value::FcnLambda(Arc::new(UnnormFcn {
+            return Ok(Value::fcn_lambda(UnnormFcn {
                 dom: Value::Lazy(Arc::new(LazySet::Unnorm(domain.clone()))),
                 keys: domain,
                 values,
-            })))
+            }))
         }
     };
     // Java builds FcnRcdValues here (they print like tuples/records but are

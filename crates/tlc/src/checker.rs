@@ -3294,11 +3294,8 @@ impl Checker {
                 (Some(s), false) => {
                     // errState.toString() normalizes sets; if that throws, the
                     // exception escapes ModelChecker to TLC's top-level handler.
-                    if let Err(e2) = s.iter().try_for_each(|v| v.check_to_string_swallow()) {
-                        let e2 = EvalError {
-                            eval_exception: false,
-                            ..e2
-                        };
+                    if let Err(mut e2) = s.iter().try_for_each(|v| v.check_to_string_swallow()) {
+                        e2.eval_exception = false;
                         report_failure(&e2);
                         self.skip_summary = true;
                         return Ok(Some(Outcome::Error(ec::GENERAL)));
