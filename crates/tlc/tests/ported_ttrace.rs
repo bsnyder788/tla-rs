@@ -377,9 +377,9 @@ fn bugzilla_bug279_test_t_trace_test() {
     expected_trace.push(format!(
         "/\\ set = {}\n/\\ pc = 2\n/\\ fun = {{5}}",
         tlc::value::ppr(&tlc::value::Value::Set(
-            tlc::value::Value::Lazy(std::sync::Arc::new(tlc::value::LazySet::Subset(
+            tlc::value::Value::lazy(tlc::value::LazySet::Subset(
                 tlc::value::Value::Interval(1, 8)
-            )))
+            ))
             .to_set_vec()
             .unwrap()
         ))

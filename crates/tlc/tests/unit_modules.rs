@@ -89,7 +89,7 @@ fn tuple(v: Vec<Value>) -> Value {
 
 /// `Naturals.Nat()`.
 fn nat() -> Value {
-    Value::Lazy(Arc::new(LazySet::Nat))
+    Value::lazy(LazySet::Nat)
 }
 
 /// `new SetEnumValue()`.

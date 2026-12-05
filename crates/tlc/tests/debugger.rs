@@ -176,7 +176,7 @@ fn debug_tlc_variable_test_infinite_value() {
     let mut rnd = Rnd::new();
     assert_eq!(
         0,
-        var_of(Value::Lazy(Arc::new(LazySet::StringSet)))
+        var_of(Value::lazy(LazySet::StringSet))
             .nested(&mut rnd)
             .len()
     );

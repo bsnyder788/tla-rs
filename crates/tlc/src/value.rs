@@ -467,6 +467,65 @@ pub trait OpFn: Send + Sync + std::fmt::Debug {
     }
 }
 
+#[derive(Debug)]
+pub struct LazyCell {
+    pub kind: LazySet,
+    elems: std::sync::OnceLock<VArc<Vec<Value>>>,
+    /// Cached fingerprint contribution `(poly, F(0, self), byte_len)` shared
+    /// across all workers (avoids per-worker re-hashing and `FP_CACHE` weak refs).
+    fp: std::sync::OnceLock<(u64, u64, u64)>,
+    java: std::sync::atomic::AtomicBool,
+}
+
+/// Reference-counted [`LazySet`] with its enumeration cache stored inline
+/// (eliminating the global sharded mutex table and sweep pauses).
+#[derive(Clone, Debug)]
+pub struct LazyVal(VArc<LazyCell>);
+
+impl LazyVal {
+    #[inline]
+    pub fn new(kind: LazySet) -> Self {
+        LazyVal(VArc::new(LazyCell {
+            kind,
+            elems: std::sync::OnceLock::new(),
+            fp: std::sync::OnceLock::new(),
+            java: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+    #[inline]
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        VArc::ptr_eq(&a.0, &b.0)
+    }
+    #[inline]
+    pub fn as_ptr(this: &Self) -> *const LazyCell {
+        VArc::as_ptr(&this.0)
+    }
+    #[inline]
+    pub fn strong_count(this: &Self) -> usize {
+        VArc::strong_count(&this.0)
+    }
+    #[inline]
+    pub fn downgrade(this: &Self) -> crate::varc::VWeak<LazyCell> {
+        VArc::downgrade(&this.0)
+    }
+    #[inline]
+    pub fn make_immortal(this: &Self) {
+        VArc::make_immortal(&this.0);
+    }
+    #[inline]
+    pub fn is_immortal(this: &Self) -> bool {
+        VArc::is_immortal_value(&this.0)
+    }
+}
+
+impl std::ops::Deref for LazyVal {
+    type Target = LazySet;
+    #[inline]
+    fn deref(&self) -> &LazySet {
+        &self.0.kind
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Bool(bool),
@@ -480,7 +539,7 @@ pub enum Value {
     Tuple(VArc<Vec<Value>>),
     Record(VArc<Record>),
     Fcn(VArc<Fcn>),
-    Lazy(Arc<LazySet>),
+    Lazy(LazyVal),
     FcnLambda(Arc<Box<dyn FcnFn>>),
     Op(Arc<Box<dyn OpFn>>),
 }
@@ -491,6 +550,10 @@ const _: () = assert!(std::mem::size_of::<VResult<()>>() == 8);
 const _: () = assert!(std::mem::size_of::<VResult<Value>>() == 16);
 
 impl Value {
+    #[inline]
+    pub fn lazy(s: LazySet) -> Value {
+        Value::Lazy(LazyVal::new(s))
+    }
     #[inline]
     pub fn fcn_lambda<F: FcnFn + 'static>(f: F) -> Value {
         Value::FcnLambda(Arc::new(Box::new(f)))
@@ -560,7 +623,7 @@ impl Value {
         let mut w = v.clone();
         match normalize(&mut w) {
             Ok(()) => Ok(Value::Set(VArc::new(w))),
-            Err(_) => Ok(Value::Lazy(Arc::new(LazySet::Unnorm(v)))),
+            Err(_) => Ok(Value::lazy(LazySet::Unnorm(v))),
         }
     }
 
@@ -574,7 +637,7 @@ impl Value {
         if is_norm {
             Value::Set(VArc::new(elems))
         } else {
-            Value::Lazy(Arc::new(LazySet::Unnorm(elems)))
+            Value::lazy(LazySet::Unnorm(elems))
         }
     }
 
@@ -1701,7 +1764,7 @@ impl Value {
             }
             (Value::Record(a), Value::Record(b)) => VArc::ptr_eq(a, b),
             (Value::Fcn(a), Value::Fcn(b)) => VArc::ptr_eq(a, b),
-            (Value::Lazy(a), Value::Lazy(b)) => Arc::ptr_eq(a, b),
+            (Value::Lazy(a), Value::Lazy(b)) => LazyVal::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -1710,6 +1773,20 @@ impl Value {
     /// `n`. Large explicit composites are served from a per-thread cache of
     /// `(F(0, v), len)` keyed by their `Arc` (see `Fp64::shift`).
     fn fp_acc(&self, fp64: &Fp64, fp: u64, n: &mut u64) -> VResult<u64> {
+        if let Value::Lazy(l) = self {
+            let poly = fp64.irred_poly;
+            if let Some(&(p, c, len)) = l.0.fp.get() {
+                if p == poly {
+                    *n += len;
+                    return Ok(c ^ fp64.shift_steps(fp, len));
+                }
+            }
+            let mut len = 0;
+            let c = self.fp_raw(fp64, 0, &mut len)?;
+            let _ = l.0.fp.set((poly, c, len));
+            *n += len;
+            return Ok(c ^ fp64.shift_steps(fp, len));
+        }
         let key = match self {
             // Low bits tag the kind: a Set and a Tuple may share one Arc<Vec>.
             // Immortal values (constants, initial-state values, e.g. the process ids that key
@@ -1730,9 +1807,6 @@ impl Value {
             Value::Str(st) if st.as_str().len() >= FP_CACHE_MIN_STR => {
                 Some(st.0 as *const _ as *const u8 as usize | 6)
             }
-            // A lazy set kept in a state (e.g. an UNCHANGED `SUBSET S`) is
-            // fingerprinted through its enumeration (`convertAndCache`).
-            Value::Lazy(l) => Some(Arc::as_ptr(l) as *const u8 as usize | 5),
             _ => None,
         };
         let Some(key) = key else {
@@ -1771,7 +1845,7 @@ impl Value {
                 keep: match self {
                     // A weak reference keeps the address reserved without
                     // keeping the set (and its cached enumeration) alive.
-                    Value::Lazy(l) => FpKeep::Lazy(Arc::downgrade(l)),
+                    Value::Lazy(l) => FpKeep::Lazy(LazyVal::downgrade(l)),
                     _ => FpKeep::Value(self.clone()),
                 },
                 c,
@@ -3074,23 +3148,30 @@ impl Value {
                     all(&f.values);
                 }
             }
-            // The lazy set itself stays counted (a std `Arc`); what it is built from not.
-            Value::Lazy(l) => match &**l {
-                LazySet::SetOfFcns(a, b)
-                | LazySet::Cup(a, b)
-                | LazySet::Cap(a, b)
-                | LazySet::Diff(a, b) => {
-                    a.make_immortal();
-                    b.make_immortal();
+            Value::Lazy(l) => {
+                if !LazyVal::is_immortal(l) {
+                    LazyVal::make_immortal(l);
+                    if let Some(elems) = l.0.elems.get() {
+                        VArc::make_immortal(elems);
+                    }
+                    match &**l {
+                        LazySet::SetOfFcns(a, b)
+                        | LazySet::Cup(a, b)
+                        | LazySet::Cap(a, b)
+                        | LazySet::Diff(a, b) => {
+                            a.make_immortal();
+                            b.make_immortal();
+                        }
+                        LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => all(ss),
+                        LazySet::Subset(s)
+                        | LazySet::KSubset(_, s)
+                        | LazySet::Union(s)
+                        | LazySet::Seq(s)
+                        | LazySet::Pred(s, _) => s.make_immortal(),
+                        _ => {}
+                    }
                 }
-                LazySet::SetOfRcds(_, ss) | LazySet::SetOfTuples(ss) => all(ss),
-                LazySet::Subset(s)
-                | LazySet::KSubset(_, s)
-                | LazySet::Union(s)
-                | LazySet::Seq(s)
-                | LazySet::Pred(s, _) => s.make_immortal(),
-                _ => {}
-            },
+            }
             _ => {}
         }
     }
@@ -3184,7 +3265,7 @@ impl Value {
                     LazySet::Pred(s, p) => LazySet::Pred(n(s)?, p.clone()),
                     _ => return Ok(self.clone()),
                 };
-                Value::Lazy(Arc::new(lz))
+                Value::lazy(lz)
             }
             _ => self.clone(),
         })
@@ -3207,7 +3288,7 @@ impl Value {
     /// construction order until it is normalized (lookups by `equals`).
     pub fn fcn_unnormalized(domain: Vec<Value>, values: Vec<Value>) -> Value {
         Value::fcn_lambda(UnnormFcn {
-            dom: Value::Lazy(Arc::new(LazySet::Unnorm(domain.clone()))),
+            dom: Value::lazy(LazySet::Unnorm(domain.clone())),
             keys: domain,
             values,
         })
@@ -3907,7 +3988,7 @@ fn same_value(a: &Value, b: &Value) -> bool {
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Model(x), Value::Model(y)) => std::ptr::eq(x.0, y.0),
         (Value::Interval(a, b), Value::Interval(c, d)) => a == c && b == d,
-        (Value::Lazy(x), Value::Lazy(y)) => Arc::ptr_eq(x, y),
+        (Value::Lazy(x), Value::Lazy(y)) => LazyVal::ptr_eq(x, y),
         (Value::FcnLambda(x), Value::FcnLambda(y)) => Arc::ptr_eq(x, y),
         (Value::Op(x), Value::Op(y)) => Arc::ptr_eq(x, y),
         _ => same_composite(a, b),
@@ -4036,7 +4117,7 @@ pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
         Ok(x) => x,
         Err(_) => {
             return Ok(Value::fcn_lambda(UnnormFcn {
-                dom: Value::Lazy(Arc::new(LazySet::Unnorm(domain.clone()))),
+                dom: Value::lazy(LazySet::Unnorm(domain.clone())),
                 keys: domain,
                 values,
             }))
@@ -4849,10 +4930,10 @@ mod tests {
 
     #[test]
     fn set_of_fcns() {
-        let s = Value::Lazy(Arc::new(LazySet::SetOfFcns(
+        let s = Value::lazy(LazySet::SetOfFcns(
             Value::Interval(1, 2),
             Value::Interval(0, 1),
-        )));
+        ));
         let v = s.to_set_vec().unwrap();
         assert_eq!(v.len(), 4);
         assert_eq!(v[0].to_string(), "<<0, 0>>");
@@ -4865,107 +4946,30 @@ mod tests {
 /// Java's lazy set values (SetOfTuplesValue, SubsetValue, ...) cache their
 /// normalized enumeration (`convertAndCache`: `pset`, `fcnSet`, `cupSet`,
 /// ...) when they are fingerprinted, written or permuted, and then
-/// enumerate (`elements()`) in its normalized order. We keep a side cache
-/// keyed by the LazySet allocation: such conversions are recorded with
-/// `java` set (see [`Value::convert_and_cache`]); other enumerations are
-/// cached for speed only if large (and do not change `elements()`).
-/// The entry's `Weak` keeps the address from being reused while cached.
+/// enumerate (`elements()`) in its normalized order. Each [`LazyVal`] stores
+/// its own inline `OnceLock<VArc<Vec<Value>>>` + `java` flag: zero locks,
+/// zero global atomics, and freed immediately when the `LazyVal` drops.
 const LAZY_CACHE_MIN: usize = 1024;
-
-struct LazyEntry {
-    #[allow(dead_code)]
-    owner: std::sync::Weak<LazySet>,
-    elems: VArc<Vec<Value>>,
-    java: bool,
-}
-
-#[derive(Default)]
-struct LazyCache {
-    map: std::collections::HashMap<usize, LazyEntry>,
-    /// Size above which freed entries are dropped (twice the live size
-    /// after the last sweep, so that sweeping is amortized constant even
-    /// when states keep many lazy sets alive).
-    sweep_at: usize,
-    /// Elements cached since the last sweep and elements of the live
-    /// entries after it: freed sets' enumerations are dropped once as many
-    /// elements were added as were live (at least `LAZY_CACHE_SWEEP_ELEMS`),
-    /// which bounds the dead entries' memory by the live entries' and keeps
-    /// the sweeps' cost proportional to the elements cached.
-    added: usize,
-    live: usize,
-}
-
-const LAZY_CACHE_SWEEP_ELEMS: usize = 1 << 12;
-const LAZY_CACHE_SHARDS: usize = 32;
-/// Entries in all shards (lets lookups skip the lock while nothing is cached).
-static LAZY_CACHE_ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn lazy_cache(l: &Arc<LazySet>) -> &'static std::sync::Mutex<LazyCache> {
-    static C: std::sync::OnceLock<Vec<std::sync::Mutex<LazyCache>>> = std::sync::OnceLock::new();
-    let shards = C.get_or_init(|| {
-        (0..LAZY_CACHE_SHARDS)
-            .map(|_| std::sync::Mutex::new(LazyCache::default()))
-            .collect()
-    });
-    &shards[(Arc::as_ptr(l) as usize >> 4) % LAZY_CACHE_SHARDS]
-}
-
-fn lock_cache(l: &Arc<LazySet>) -> std::sync::MutexGuard<'static, LazyCache> {
-    crate::parallel::lock(lazy_cache(l))
-}
 
 /// The cached enumeration of `l` (`java_only`: only if TLC would have it
 /// cached, see [`Value::convert_and_cache`]).
-fn lazy_cache_get(l: &Arc<LazySet>, java_only: bool) -> Option<VArc<Vec<Value>>> {
-    // Without taking the lock (all workers evaluate the same set
-    // expressions): sets that are never cached, and an empty cache.
-    if let LazySet::Unnorm(v) = &**l {
-        // Unnormalized sets are not converted (see `convert_and_cache`) and
-        // enumerate to at most their elements.
-        if java_only || v.len() < LAZY_CACHE_MIN {
-            return None;
-        }
-    }
-    if LAZY_CACHE_ENTRIES.load(std::sync::atomic::Ordering::Acquire) == 0 {
+#[inline]
+fn lazy_cache_get(l: &LazyVal, java_only: bool) -> Option<VArc<Vec<Value>>> {
+    if java_only && !l.0.java.load(std::sync::atomic::Ordering::Acquire) {
         return None;
     }
-    let c = lock_cache(l);
-    let e = c.map.get(&(Arc::as_ptr(l) as usize))?;
-    if java_only && !e.java {
-        return None;
-    }
-    Some(e.elems.clone())
+    l.0.elems.get().cloned()
 }
 
-fn lazy_cache_put(l: &Arc<LazySet>, v: &VArc<Vec<Value>>, java: bool) {
+#[inline]
+fn lazy_cache_put(l: &LazyVal, v: &VArc<Vec<Value>>, java: bool) {
     if !java && v.len() < LAZY_CACHE_MIN {
         return;
     }
-    let mut c = lock_cache(l);
-    let key = Arc::as_ptr(l) as usize;
-    if let Some(e) = c.map.get_mut(&key) {
-        e.java |= java;
-        return;
+    let _ = l.0.elems.set(v.clone());
+    if java {
+        l.0.java.store(true, std::sync::atomic::Ordering::Release);
     }
-    // Drop entries whose LazySet has been freed.
-    if c.map.len() > c.sweep_at.max(64) || c.added > c.live.max(LAZY_CACHE_SWEEP_ELEMS) {
-        let before = c.map.len();
-        c.map.retain(|_, e| e.owner.strong_count() > 0);
-        LAZY_CACHE_ENTRIES.fetch_sub(before - c.map.len(), std::sync::atomic::Ordering::Release);
-        c.sweep_at = 2 * c.map.len();
-        c.added = 0;
-        c.live = c.map.values().map(|e| e.elems.len()).sum();
-    }
-    c.added += v.len().max(1);
-    LAZY_CACHE_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Release);
-    c.map.insert(
-        key,
-        LazyEntry {
-            owner: Arc::downgrade(l),
-            elems: v.clone(),
-            java,
-        },
-    );
 }
 
 // ------------------------------------------------------ fingerprint cache
@@ -4980,7 +4984,7 @@ const FP_CACHE_SIZE: usize = 4096;
 #[allow(dead_code)]
 enum FpKeep {
     Value(Value),
-    Lazy(std::sync::Weak<LazySet>),
+    Lazy(crate::varc::VWeak<LazyCell>),
 }
 
 struct FpCacheEntry {

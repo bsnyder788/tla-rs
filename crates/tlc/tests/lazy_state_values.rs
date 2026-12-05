@@ -14,7 +14,6 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 
 use tlc::fp64::Fp64;
 use tlc::value::{intern, LazySet, Value};
@@ -272,7 +271,7 @@ fn enumeration_order_after_fingerprinting() {
 // --------------------------------------------------------------- values
 
 fn lazy(l: LazySet) -> Value {
-    Value::Lazy(Arc::new(l))
+    Value::lazy(l)
 }
 
 fn set(v: Vec<Value>) -> Value {

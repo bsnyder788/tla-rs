@@ -59,7 +59,7 @@ fn set(v: Vec<Value>) -> Value {
 }
 
 fn lazy(l: LazySet) -> Value {
-    Value::Lazy(Arc::new(l))
+    Value::lazy(l)
 }
 
 fn fcn(domain: FcnDomain, values: Vec<Value>) -> Value {
@@ -1107,7 +1107,7 @@ mod k_subset_value_test {
     use super::*;
 
     fn ksubset(k: i32, s: Value) -> Value {
-        Value::Lazy(Arc::new(LazySet::KSubset(k, s)))
+        Value::lazy(LazySet::KSubset(k, s))
     }
 
     fn choose(n: u64, k: u64) -> usize {
@@ -1159,13 +1159,13 @@ mod k_subset_value_test {
     #[test]
     fn test_normalization() {
         setup();
-        let base = Value::Lazy(Arc::new(LazySet::Unnorm(vec![
+        let base = Value::lazy(LazySet::Unnorm(vec![
             int(1),
             int(7),
             int(42),
             int(42),
             int(23),
-        ])));
+        ]));
         let k = ksubset(2, base);
         assert_eq!(6, k.set_size().unwrap());
         let expected = [

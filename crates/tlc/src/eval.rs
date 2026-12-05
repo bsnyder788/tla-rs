@@ -1781,7 +1781,7 @@ fn fcn_domain(ctx: &Ctx, bounds: &[BoundIr], env: &Env) -> VResult<Value> {
     if sets.len() == 1 && matches!(bounds[0], BoundIr::Names(1, _) | BoundIr::Tuple(..)) {
         return Ok(sets.pop().unwrap());
     }
-    Ok(Value::Lazy(Arc::new(LazySet::SetOfTuples(sets))))
+    Ok(Value::lazy(LazySet::SetOfTuples(sets)))
 }
 
 /// `getNonEnumerableErrorMsg` of Naturals/Integers/Sequences.
@@ -2447,7 +2447,7 @@ pub mod fpsrc {
             Value::Set(a) | Value::Tuple(a) => VArc::as_ptr(a) as *const u8 as usize,
             Value::Record(r) => VArc::as_ptr(r) as *const u8 as usize,
             Value::Fcn(f) => VArc::as_ptr(f) as *const u8 as usize,
-            Value::Lazy(l) => std::sync::Arc::as_ptr(l) as *const u8 as usize,
+            Value::Lazy(l) => crate::value::LazyVal::as_ptr(l) as *const u8 as usize,
             Value::FcnLambda(f) => std::sync::Arc::as_ptr(f) as *const u8 as usize,
             _ => return None,
         })
@@ -2868,7 +2868,7 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
             fs.sort_by_key(|a| a.0);
             let (ns, vs) = fs.into_iter().unzip();
-            Ok(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
+            Ok(Value::lazy(LazySet::SetOfRcds(ns, vs)))
         }
         _ => eval_inner(ctx, ir, env),
     }
@@ -3214,7 +3214,7 @@ fn eval_in(ctx: &Ctx, a: &IrRef, b: &IrRef, env: &Env) -> VResult<bool> {
         if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
             let d = eval(ctx, da, env)?;
             let r = eval(ctx, ra, env)?;
-            let whole = || Value::Lazy(Arc::new(LazySet::SetOfFcns(d.clone(), r.clone())));
+            let whole = || Value::lazy(LazySet::SetOfFcns(d.clone(), r.clone()));
             return match crate::value::fcn_set_member(&x, &d, &r, whole) {
                 Ok(b) => Ok(b),
                 // As `Value::member` reports it: with the set of functions as the source.
@@ -3601,7 +3601,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 return Ok(Value::set_enum(out, set.is_normalized()));
             }
             let st = ctx.primed || p.uses_state() || env_needs_state(env);
-            Ok(Value::Lazy(Arc::new(LazySet::Pred(
+            Ok(Value::lazy(LazySet::Pred(
                 set,
                 Arc::new(FilterPred {
                     spec: ctx.spec.clone(),
@@ -3616,7 +3616,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     primed: ctx.primed,
                     cm: cur_cm(),
                 }),
-            ))))
+            )))
         }
         SetMap(body, bounds) => {
             let mut out = vec![];
@@ -3637,7 +3637,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         FunSet(a, b) => {
             let d = eval(ctx, a, env)?;
             let r = eval(ctx, b, env)?;
-            Ok(Value::Lazy(Arc::new(LazySet::SetOfFcns(d, r))))
+            Ok(Value::lazy(LazySet::SetOfFcns(d, r)))
         }
         FunApp(f, a) if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == HOOK_DEBUG => {
             // Tool.evalAppl OPCODE_fa: the function first, then the argument.
@@ -3699,7 +3699,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
             fs.sort_by_key(|a| a.0);
             let (ns, vs) = fs.into_iter().unzip();
-            Ok(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
+            Ok(Value::lazy(LazySet::SetOfRcds(ns, vs)))
         }
         Except(f, upds) => {
             let mut cur = eval(ctx, f, env)?;
@@ -3737,7 +3737,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         Times(items) => {
             let sets = items.iter().map(|i| eval(ctx, i, env)).collect::<VResult<Vec<_>>>()?;
-            Ok(Value::Lazy(Arc::new(LazySet::SetOfTuples(sets))))
+            Ok(Value::lazy(LazySet::SetOfTuples(sets)))
         }
         Unchanged(e) => {
             // Tool OPCODE_unchanged: v0 (current state) first, then v0.equals(v1).

@@ -749,7 +749,7 @@ fn same_value(a: &Value, b: &Value) -> bool {
         (Value::Set(x), Value::Set(y)) | (Value::Tuple(x), Value::Tuple(y)) => VArc::ptr_eq(x, y),
         (Value::Record(x), Value::Record(y)) => VArc::ptr_eq(x, y),
         (Value::Fcn(x), Value::Fcn(y)) => VArc::ptr_eq(x, y),
-        (Value::Lazy(x), Value::Lazy(y)) => Arc::ptr_eq(x, y),
+        (Value::Lazy(x), Value::Lazy(y)) => crate::value::LazyVal::ptr_eq(x, y),
         (Value::FcnLambda(x), Value::FcnLambda(y)) => Arc::ptr_eq(x, y),
         (Value::Op(x), Value::Op(y)) => Arc::ptr_eq(x, y),
         _ => false,

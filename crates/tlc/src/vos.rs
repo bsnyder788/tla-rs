@@ -401,7 +401,7 @@ impl ValueOutputStream {
             }
             Value::Lazy(l) => {
                 if let LazySet::Unnorm(elems) = &**l {
-                    let index = self.put(Key::Ptr(Arc::as_ptr(l) as usize));
+                    let index = self.put(Key::Ptr(crate::value::LazyVal::as_ptr(l) as usize));
                     if index != -1 {
                         return self.dummy(index);
                     }
@@ -430,7 +430,7 @@ impl ValueOutputStream {
                 if !picklable {
                     return Err(cannot_pickle(v));
                 }
-                let key = Key::Ptr(Arc::as_ptr(l) as usize);
+                let key = Key::Ptr(crate::value::LazyVal::as_ptr(l) as usize);
                 if let Some(&i) = self.handles.get(&key) {
                     return self.dummy(i);
                 }
@@ -906,7 +906,7 @@ impl ValueInputStream {
                         LazySet::KSubset(k, self.read_value(ext)?)
                     }
                 };
-                let v = Value::Lazy(Arc::new(l));
+                let v = Value::lazy(l);
                 if self.read_boolean()? {
                     // It arrives with its cache, like a deserialized
                     // SubsetValue with its `pset`.

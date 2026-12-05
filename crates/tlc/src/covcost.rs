@@ -54,7 +54,7 @@ thread_local! {
 fn key(v: &Value) -> Option<usize> {
     Some(match v {
         Value::Set(a) | Value::Tuple(a) => VArc::as_ptr(a) as *const u8 as usize,
-        Value::Lazy(l) => Arc::as_ptr(l) as *const u8 as usize,
+        Value::Lazy(l) => crate::value::LazyVal::as_ptr(l) as *const u8 as usize,
         Value::Record(r) => VArc::as_ptr(r) as *const u8 as usize,
         Value::Fcn(f) => VArc::as_ptr(f) as *const u8 as usize,
         Value::FcnLambda(f) => Arc::as_ptr(f) as *const u8 as usize,
@@ -65,7 +65,7 @@ fn key(v: &Value) -> Option<usize> {
 fn strong(v: &Value) -> usize {
     match v {
         Value::Set(a) | Value::Tuple(a) => VArc::strong_count(a),
-        Value::Lazy(l) => Arc::strong_count(l),
+        Value::Lazy(l) => crate::value::LazyVal::strong_count(l),
         Value::Record(r) => VArc::strong_count(r),
         Value::Fcn(f) => VArc::strong_count(f),
         Value::FcnLambda(f) => Arc::strong_count(f),

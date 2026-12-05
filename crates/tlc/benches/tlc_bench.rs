@@ -49,17 +49,17 @@ fn values(c: &mut Criterion) {
             &n,
             |b, &n| {
                 b.iter(|| {
-                    let s = Value::Lazy(Arc::new(LazySet::SetOfFcns(
+                    let s = Value::lazy(LazySet::SetOfFcns(
                         Value::Interval(1, n),
                         Value::Interval(0, 2),
-                    )));
+                    ));
                     s.to_set_vec().unwrap().len()
                 })
             },
         );
         g.bench_with_input(BenchmarkId::new("subset_1..2n", n), &n, |b, &n| {
             b.iter(|| {
-                let s = Value::Lazy(Arc::new(LazySet::Subset(Value::Interval(1, 2 * n))));
+                let s = Value::lazy(LazySet::Subset(Value::Interval(1, 2 * n)));
                 s.to_set_vec().unwrap().len()
             })
         });

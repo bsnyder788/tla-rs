@@ -15,7 +15,7 @@ use crate::eval::{runtime, Ctx};
 use crate::value::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering as AtOrd};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// Marker prefix: the evaluator replaces it by appending the source location.
 pub const NEEDS_LOCATION: &str = "\u{1}LOC\u{1}";
@@ -1153,7 +1153,7 @@ fn eval_builtin_union(v: &Value) -> VResult<Value> {
             return Value::set_from(out);
         }
     }
-    Ok(Value::Lazy(Arc::new(LazySet::Union(v.clone()))))
+    Ok(Value::lazy(LazySet::Union(v.clone())))
 }
 
 fn is_reducible(v: &Value) -> bool {
@@ -1218,7 +1218,7 @@ fn reducible_cup0(r: &Value, other: &Value) -> VResult<Value> {
         }
         return Value::set_from(out);
     }
-    let v = Value::Lazy(Arc::new(LazySet::Cup(r.clone(), other.clone())));
+    let v = Value::lazy(LazySet::Cup(r.clone(), other.clone()));
     if crate::coverage::on() {
         // new SetCupValue(this, set, cm)
         crate::covcost::register(&v, crate::covcost::cm_of(r));
@@ -1283,16 +1283,31 @@ static CONST_BOOLEAN: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     v.make_immortal();
     v
 });
-static CONST_STRING_SET: std::sync::LazyLock<Value> =
-    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::StringSet)));
-static CONST_NAT: std::sync::LazyLock<Value> =
-    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Nat)));
-static CONST_INT: std::sync::LazyLock<Value> =
-    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Int)));
-static CONST_REAL: std::sync::LazyLock<Value> =
-    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Real)));
-static CONST_ANY: std::sync::LazyLock<Value> =
-    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Any)));
+static CONST_STRING_SET: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let v = Value::lazy(LazySet::StringSet);
+    v.make_immortal();
+    v
+});
+static CONST_NAT: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let v = Value::lazy(LazySet::Nat);
+    v.make_immortal();
+    v
+});
+static CONST_INT: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let v = Value::lazy(LazySet::Int);
+    v.make_immortal();
+    v
+});
+static CONST_REAL: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let v = Value::lazy(LazySet::Real);
+    v.make_immortal();
+    v
+});
+static CONST_ANY: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let v = Value::lazy(LazySet::Any);
+    v.make_immortal();
+    v
+});
 static CONST_EMPTY_BAG: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     let v = Value::tuple(vec![]);
     v.make_immortal();
@@ -1310,7 +1325,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
         Real => CONST_REAL.clone(),
         Infinity => return Err(gen_err("TLC does not support Infinity")),
         // Tool: new SubsetValue(arg) (no check; errors surface on use).
-        Subset => Value::Lazy(Arc::new(LazySet::Subset(a[0].clone()))),
+        Subset => Value::lazy(LazySet::Subset(a[0].clone())),
         // UnionValue.union
         Union if crate::coverage::on() => {
             let v = eval_builtin_union(&a[0])?;
@@ -1335,7 +1350,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             } else if is_reducible(&a[1]) {
                 reducible_cup(&a[1], &a[0])?
             } else {
-                let v = Value::Lazy(Arc::new(LazySet::Cup(a[0].clone(), a[1].clone())));
+                let v = Value::lazy(LazySet::Cup(a[0].clone(), a[1].clone()));
                 if crate::coverage::on() {
                     // new SetCupValue(arg1, arg2, cm)
                     crate::covcost::register(&v, crate::coverage::cur());
@@ -1349,14 +1364,14 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             } else if is_reducible(&a[1]) {
                 reducible_filter(&a[1], &a[0], true)?
             } else {
-                Value::Lazy(Arc::new(LazySet::Cap(a[0].clone(), a[1].clone())))
+                Value::lazy(LazySet::Cap(a[0].clone(), a[1].clone()))
             }
         }
         SetMinus => {
             if is_reducible(&a[0]) {
                 reducible_filter(&a[0], &a[1], false)?
             } else {
-                Value::Lazy(Arc::new(LazySet::Diff(a[0].clone(), a[1].clone())))
+                Value::lazy(LazySet::Diff(a[0].clone(), a[1].clone()))
             }
         }
         Subseteq => {
@@ -1491,7 +1506,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
         DotDot => Value::Interval(mh_int(&a[0])?, mh_int(&a[1])?),
         RealDiv => return Err(gen_err("TLC does not support real division")),
         // ----------------------------------------------------------- Sequences
-        Seq => Value::Lazy(Arc::new(LazySet::Seq(a[0].clone()))),
+        Seq => Value::lazy(LazySet::Seq(a[0].clone())),
         Len => {
             if let Value::Str(s) = &a[0] {
                 return Ok(Value::Int(utf16(s.as_str()).len() as i32));
@@ -2174,7 +2189,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             if !a[1].is_set() {
                 return Err(arg_err("second", "kSubset", "set", &a[1]));
             }
-            Value::Lazy(Arc::new(LazySet::KSubset(k, a[1].clone())))
+            Value::lazy(LazySet::KSubset(k, a[1].clone()))
         }
         // tlc2.overrides.Graphs (AbstractGraphs)
         AreConnectedIn => {

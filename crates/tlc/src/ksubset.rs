@@ -5,7 +5,6 @@
 use crate::varc::VArc;
 use crate::value::*;
 use std::cmp::Ordering;
-use std::sync::Arc;
 
 /// A minimal arbitrary-precision natural number (little-endian u32 limbs),
 /// enough for `Combinatorics.bigChoose` and the comparisons of KSubsetValue.
@@ -299,7 +298,7 @@ pub fn member(k: i32, s: &Value, elem: &Value) -> VResult<bool> {
     }
     if k as i64 == elem.set_size()? as i64 {
         // SubsetValue.member
-        return Value::Lazy(Arc::new(LazySet::Subset(s.clone()))).member(elem);
+        return Value::lazy(LazySet::Subset(s.clone())).member(elem);
     }
     Ok(false)
 }

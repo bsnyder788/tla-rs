@@ -861,7 +861,7 @@ impl<'a, 's> Gen<'a, 's> {
             {
                 let i = self.target(&args[0], env).unwrap();
                 let rset = self.eval_v(&args[1], env)?;
-                let subsets = Value::Lazy(Arc::new(LazySet::Subset(rset)));
+                let subsets = Value::lazy(LazySet::Subset(rset));
                 for e in subsets.elements()? {
                     self.assign(i, e, cont)?;
                     if self.stopped {

@@ -111,10 +111,10 @@ fn try_fold_const(kind: &IrKind) -> Option<Value> {
             }
             Some(Value::set_enum(vals, false))
         }
-        IrKind::FunSet(a, b) => Some(Value::Lazy(Arc::new(LazySet::SetOfFcns(
+        IrKind::FunSet(a, b) => Some(Value::lazy(LazySet::SetOfFcns(
             a.const_val()?.clone(),
             b.const_val()?.clone(),
-        )))),
+        ))),
         IrKind::RecordSet(names, items) => {
             let mut fs: Vec<(crate::value::IStr, Value)> = Vec::with_capacity(names.len());
             for (n, it) in names.iter().zip(items.iter()) {
@@ -122,14 +122,14 @@ fn try_fold_const(kind: &IrKind) -> Option<Value> {
             }
             fs.sort_by_key(|a| a.0);
             let (ns, vs) = fs.into_iter().unzip();
-            Some(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
+            Some(Value::lazy(LazySet::SetOfRcds(ns, vs)))
         }
         IrKind::Times(items) => {
             let mut sets = Vec::with_capacity(items.len());
             for it in items {
                 sets.push(it.const_val()?.clone());
             }
-            Some(Value::Lazy(Arc::new(LazySet::SetOfTuples(sets))))
+            Some(Value::lazy(LazySet::SetOfTuples(sets)))
         }
         IrKind::Builtin(Bi::Neg, args) if args.len() == 1 => {
             if let Value::Int(i) = args[0].const_val()? {
@@ -146,9 +146,7 @@ fn try_fold_const(kind: &IrKind) -> Option<Value> {
             }
         }
         IrKind::Builtin(Bi::Subset, args) if args.len() == 1 => {
-            Some(Value::Lazy(Arc::new(LazySet::Subset(
-                args[0].const_val()?.clone(),
-            ))))
+            Some(Value::lazy(LazySet::Subset(args[0].const_val()?.clone())))
         }
         _ => None,
     }

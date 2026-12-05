@@ -58,7 +58,7 @@ fn ints(xs: &[i32]) -> Value {
 }
 
 fn lazy(l: LazySet) -> Value {
-    Value::Lazy(Arc::new(l))
+    Value::lazy(l)
 }
 
 fn subset(v: Value) -> Value {
