@@ -2841,14 +2841,16 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 ))),
             }
         }
-        Record(names, vals) => {
+        Record(shape, vals) => {
             let cm = cov::cur();
-            let mut fs = Vec::with_capacity(names.len());
-            for (n, v) in names.iter().zip(vals.iter()) {
+            let mut values = Vec::with_capacity(vals.len());
+            for v in vals {
                 let p = cov::get_tagged(cm, v, cov::TAG_PAIR);
-                fs.push((*n, cov::with_cur(p, || eval(ctx, v, env))?));
+                values.push(cov::with_cur(p, || eval(ctx, v, env))?);
             }
-            Ok(Value::record(fs))
+            Ok(Value::Record(VArc::new(crate::value::Record::with_shape(
+                shape, values,
+            ))))
         }
         RecordSet(names, vals) => {
             let cm = cov::cur();
@@ -3600,12 +3602,14 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
             fv.apply(&arg)
         }
-        Record(names, vals) => {
-            let mut fs = Vec::with_capacity(names.len());
-            for (n, v) in names.iter().zip(vals.iter()) {
-                fs.push((*n, eval(ctx, v, env)?));
+        Record(shape, vals) => {
+            let mut values = Vec::with_capacity(vals.len());
+            for v in vals {
+                values.push(eval(ctx, v, env)?);
             }
-            Ok(Value::record(fs))
+            Ok(Value::Record(VArc::new(crate::value::Record::with_shape(
+                shape, values,
+            ))))
         }
         RecordSet(names, vals) => {
             let mut fs: Vec<(IStr, Value)> = Vec::with_capacity(names.len());
@@ -3617,23 +3621,37 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             Ok(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
         }
         Except(f, upds) => {
-            let base = eval(ctx, f, env)?;
-            let mut cur = base.clone();
+            let mut cur = eval(ctx, f, env)?;
+            let base = if crate::value::needs_terse_except() {
+                Some(cur.clone())
+            } else {
+                None
+            };
             for (path, val) in upds {
-                let keys = path
-                    .iter()
-                    .map(|p| match p {
-                        PathElem::Field(v) => Ok(v.clone()),
-                        PathElem::Index(i) => eval(ctx, i, env),
-                    })
-                    .collect::<VResult<Vec<_>>>()?;
-                match except_update(ctx, &cur, &keys, val, env)? {
-                    Some(v) => cur = v,
+                let ok = if path.len() == 1 {
+                    let k = match &path[0] {
+                        PathElem::Field(v) => v.clone(),
+                        PathElem::Index(i) => eval(ctx, i, env)?,
+                    };
+                    except_update(ctx, &mut cur, std::slice::from_ref(&k), val, env)?
+                } else {
+                    let keys = path
+                        .iter()
+                        .map(|p| match p {
+                            PathElem::Field(v) => Ok(v.clone()),
+                            PathElem::Index(i) => eval(ctx, i, env),
+                        })
+                        .collect::<VResult<Vec<_>>>()?;
+                    except_update(ctx, &mut cur, &keys, val, env)?
+                };
+                if !ok {
                     // Tool OPCODE_exc: `result.select(lhs) == null`.
-                    None => except_unknown_field(ctx, f)?,
+                    except_unknown_field(ctx, f)?;
                 }
             }
-            crate::value::terse_except(&base, &cur);
+            if let Some(base) = base {
+                crate::value::terse_except(&base, &cur);
+            }
             Ok(cur)
         }
         Times(items) => {
@@ -3931,51 +3949,78 @@ fn except_unknown_field(ctx: &Ctx, f: &IrRef) -> VResult<()> {
     .map_err(|w| EvalError::assert_code(w.code, w.params))
 }
 
-/// One clause `![k1]..[kn] = val` of an EXCEPT on `cur`; None if the path
-/// leaves the functions' domains (`Value.select` is null: TLC skips the
-/// clause with a warning).
+/// Evaluate the RHS of an EXCEPT clause with `@` bound to `cur` at slot 0.
+/// Skips pushing `@` onto `env` for literals and state variables when hooks
+/// and coverage are off.
+#[inline]
+fn eval_except_rhs(ctx: &Ctx, cur: &Value, val: &IrRef, env: &Env) -> VResult<Value> {
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+        match &val.kind {
+            IrKind::Lit(v) => return Ok(v.clone()),
+            IrKind::Var(i) => {
+                if let Some(v) = ctx.s0.get(*i) {
+                    return Ok(v.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    eval(ctx, val, &env.push(cur.clone()))
+}
+
+/// One clause `![k1]..[kn] = val` of an EXCEPT on `cur`, mutating in place
+/// via copy-on-write (`VArc::make_mut`) when uniquely owned. Returns `false`
+/// if the path leaves the functions' domains (`Value.select` is null: TLC
+/// skips the clause with a warning).
 fn except_update(
     ctx: &Ctx,
-    cur: &Value,
+    cur: &mut Value,
     keys: &[Value],
     val: &IrRef,
     env: &Env,
-) -> VResult<Option<Value>> {
+) -> VResult<bool> {
     if keys.is_empty() {
-        return eval(ctx, val, &env.push(cur.clone())).map(Some);
+        *cur = eval_except_rhs(ctx, cur, val, env)?;
+        return Ok(true);
     }
     let k = &keys[0];
     match cur {
         Value::Tuple(t) => {
             if let Value::Int(i) = k {
                 if *i >= 1 && (*i as usize) <= t.len() {
-                    let mut v = (**t).clone();
                     let idx = *i as usize - 1;
-                    let Some(n) = except_update(ctx, &t[idx], &keys[1..], val, env)? else {
-                        return Ok(None);
-                    };
-                    v[idx] = n;
-                    return Ok(Some(Value::tuple(v)));
+                    if keys.len() == 1 {
+                        let n = eval_except_rhs(ctx, &t[idx], val, env)?;
+                        VArc::make_mut(t)[idx] = n;
+                        return Ok(true);
+                    }
+                    let mut child = t[idx].clone();
+                    if !except_update(ctx, &mut child, &keys[1..], val, env)? {
+                        return Ok(false);
+                    }
+                    VArc::make_mut(t)[idx] = child;
+                    return Ok(true);
                 }
             }
-            Ok(None)
+            Ok(false)
         }
         Value::Record(r) => {
             if let Value::Str(s) = k {
                 if let Some(i) = r.names.iter().position(|n| n == s) {
-                    let mut values = r.values.clone();
-                    let Some(n) = except_update(ctx, &r.values[i], &keys[1..], val, env)? else {
-                        return Ok(None);
-                    };
-                    values[i] = n;
-                    return Ok(Some(Value::Record(VArc::new(crate::value::Record {
-                        names: r.names.clone(),
-                        values,
-                        order: r.order.clone(),
-                    }))));
+                    if keys.len() == 1 {
+                        let n = eval_except_rhs(ctx, &r.values[i], val, env)?;
+                        VArc::make_mut(r).values[i] = n;
+                        return Ok(true);
+                    }
+                    let mut child = r.values[i].clone();
+                    if !except_update(ctx, &mut child, &keys[1..], val, env)? {
+                        return Ok(false);
+                    }
+                    VArc::make_mut(r).values[i] = child;
+                    return Ok(true);
                 }
             }
-            Ok(None)
+            Ok(false)
         }
         Value::Fcn(f) => {
             let idx = match &f.domain {
@@ -3988,35 +4033,36 @@ fn except_update(
             };
             match idx {
                 Some(i) => {
-                    let mut values = f.values.clone();
-                    let Some(n) = except_update(ctx, &f.values[i], &keys[1..], val, env)? else {
-                        return Ok(None);
-                    };
-                    values[i] = n;
-                    let domain = match &f.domain {
-                        FcnDomain::Interval(a, b) => FcnDomain::Interval(*a, *b),
-                        FcnDomain::Values(d) => FcnDomain::Values(d.clone()),
-                    };
-                    Ok(Some(Value::Fcn(VArc::new(Fcn { domain, values }))))
+                    if keys.len() == 1 {
+                        let n = eval_except_rhs(ctx, &f.values[i], val, env)?;
+                        VArc::make_mut(f).values[i] = n;
+                        return Ok(true);
+                    }
+                    let mut child = f.values[i].clone();
+                    if !except_update(ctx, &mut child, &keys[1..], val, env)? {
+                        return Ok(false);
+                    }
+                    VArc::make_mut(f).values[i] = child;
+                    return Ok(true);
                 }
-                None => Ok(None),
+                None => Ok(false),
             }
         }
         Value::FcnLambda(f) => {
             // Finite domain: materialize (TLC normalizes too). Infinite domain:
             // record the override like FcnLambdaValue.excepts.
             if !f.domain().member(k)? {
-                return Ok(None);
+                return Ok(false);
             }
-            let old = f.apply(k)?;
-            let Some(new) = except_update(ctx, &old, &keys[1..], val, env)? else {
-                return Ok(None);
-            };
+            let mut old = f.apply(k)?;
+            if !except_update(ctx, &mut old, &keys[1..], val, env)? {
+                return Ok(false);
+            }
             match f.as_any().downcast_ref::<LambdaFcn>() {
                 Some(l) => {
                     let mut excepts = l.excepts.clone();
-                    excepts.push((k.clone(), new));
-                    Ok(Some(Value::fcn_lambda(LambdaFcn {
+                    excepts.push((k.clone(), old));
+                    *cur = Value::fcn_lambda(LambdaFcn {
                         spec: l.spec.clone(),
                         domain: l.domain.clone(),
                         bounds: l.bounds.clone(),
@@ -4029,7 +4075,8 @@ fn except_update(
                         cm: l.cm,
                         keep_lazy: l.keep_lazy,
                         memo: l.memo.clone(),
-                    })))
+                    });
+                    Ok(true)
                 }
                 None => Err(gen_err("EXCEPT on this function value is not supported")),
             }

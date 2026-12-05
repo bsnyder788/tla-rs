@@ -175,7 +175,7 @@ pub enum IrKind {
     FunDef(Vec<BoundIr>, IrRef),
     FunSet(IrRef, IrRef),
     FunApp(IrRef, IrRef),
-    Record(Vec<crate::value::IStr>, Vec<IrRef>),
+    Record(crate::value::RecordShape, Vec<IrRef>),
     RecordSet(Vec<crate::value::IStr>, Vec<IrRef>),
     /// EXCEPT: each update evaluates its value with `@` bound as slot 0.
     Except(IrRef, Vec<(Vec<PathElem>, IrRef)>),

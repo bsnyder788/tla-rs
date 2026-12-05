@@ -1320,11 +1320,13 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Record(fs) => {
                 let names = fs.iter().map(|(n, _)| intern(n)).collect();
+                let shape = crate::value::RecordShape::new(names);
+                shape.make_immortal();
                 let vals = fs
                     .iter()
                     .map(|(_, v)| self.expr(ctx, scope, v))
                     .collect::<CResult<_>>()?;
-                IrKind::Record(names, vals)
+                IrKind::Record(shape, vals)
             }
             ExprKind::RecordSet(fs) => {
                 let names = fs.iter().map(|(n, _)| intern(n)).collect();

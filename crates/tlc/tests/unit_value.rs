@@ -1625,11 +1625,11 @@ mod record_value_test {
             panic!("not a record");
         };
         // The original is normalized ...
-        assert_eq!(o.names, vec![a, b]);
+        assert_eq!(*o.names, vec![a, b]);
         assert_val_eq(&s("aVal"), &o.values[0]);
         assert_val_eq(&s("bVal"), &o.values[1]);
         // ... the copy is not.
-        assert_eq!(c.names, vec![b, a]);
+        assert_eq!(*c.names, vec![b, a]);
         assert_val_eq(&s("bVal"), &c.values[0]);
         assert_val_eq(&s("aVal"), &c.values[1]);
     }

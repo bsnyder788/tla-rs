@@ -231,31 +231,64 @@ impl Mv {
     }
 }
 
-#[derive(Debug)]
-pub struct Record {
-    /// Field names in construction order (Java `RecordValue` keeps the order
-    /// in which the spec writes them and only sorts by intern order when it
-    /// normalizes, e.g. to compare or fingerprint). Printing uses this order.
-    pub names: Vec<IStr>,
-    pub values: Vec<Value>,
-    /// Permutation into intern order (`None` if `names` is already sorted);
-    /// computed once so normalizing views don't allocate.
-    pub order: Option<Arc<[u32]>>,
+/// Shared field names and intern-order permutation for [`Record`] values.
+/// Precomputed once per record literal (`IrKind::Record`) and shared across
+/// `EXCEPT` updates without reallocating or re-sorting field names.
+#[derive(Debug, Clone)]
+pub struct RecordShape {
+    pub names: VArc<Vec<IStr>>,
+    pub order: Option<VArc<Vec<u32>>>,
 }
 
-impl Record {
-    pub fn new(names: Vec<IStr>, values: Vec<Value>) -> Record {
+impl RecordShape {
+    pub fn new(names: Vec<IStr>) -> Self {
         let order = if names.windows(2).all(|w| w[0] < w[1]) {
             None
         } else {
             let mut idx: Vec<u32> = (0..names.len() as u32).collect();
             idx.sort_by(|&a, &b| names[a as usize].cmp(&names[b as usize]));
-            Some(Arc::from(idx))
+            Some(VArc::new(idx))
         };
-        Record {
-            names,
-            values,
+        RecordShape {
+            names: VArc::new(names),
             order,
+        }
+    }
+    pub fn make_immortal(&self) {
+        VArc::make_immortal(&self.names);
+        if let Some(o) = &self.order {
+            VArc::make_immortal(o);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Record {
+    /// Field names in construction order (Java `RecordValue` keeps the order
+    /// in which the spec writes them and only sorts by intern order when it
+    /// normalizes, e.g. to compare or fingerprint). Printing uses this order.
+    pub names: VArc<Vec<IStr>>,
+    pub values: Vec<Value>,
+    /// Permutation into intern order (`None` if `names` is already sorted);
+    /// computed once so normalizing views don't allocate.
+    pub order: Option<VArc<Vec<u32>>>,
+}
+
+impl Record {
+    pub fn new(names: Vec<IStr>, values: Vec<Value>) -> Record {
+        let shape = RecordShape::new(names);
+        Record {
+            names: shape.names,
+            values,
+            order: shape.order,
+        }
+    }
+    #[inline]
+    pub fn with_shape(shape: &RecordShape, values: Vec<Value>) -> Record {
+        Record {
+            names: shape.names.clone(),
+            values,
+            order: shape.order.clone(),
         }
     }
     /// Index of the i-th field in intern order.
@@ -281,16 +314,15 @@ impl Record {
         if self.is_normalized() {
             return std::borrow::Cow::Borrowed(self);
         }
-        let mut f: Vec<(IStr, Value)> = self
-            .names
-            .iter()
-            .cloned()
-            .zip(self.values.iter().cloned())
-            .collect();
-        f.sort_by_key(|a| a.0);
-        let (names, values) = f.into_iter().unzip();
+        let n = self.names.len();
+        let mut names = Vec::with_capacity(n);
+        let mut values = Vec::with_capacity(n);
+        for (k, v) in self.iter_sorted() {
+            names.push(*k);
+            values.push(v.clone());
+        }
         std::borrow::Cow::Owned(Record {
-            names,
+            names: VArc::new(names),
             values,
             order: None,
         })
@@ -307,7 +339,7 @@ impl Clone for Record {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum FcnDomain {
     /// Integer interval lo..hi (non-empty).
     Interval(i32, i32),
@@ -317,7 +349,7 @@ pub enum FcnDomain {
     Values(VArc<Vec<Value>>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Fcn {
     pub domain: FcnDomain,
     pub values: Vec<Value>,
@@ -2117,11 +2149,17 @@ pub fn set_unfingerprinted_states(b: bool) {
     TERSE_EXCEPT.store(b, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether `[base EXCEPT ...]` needs to preserve `base` for [`terse_except`].
+#[inline]
+pub fn needs_terse_except() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    TERSE_USED.load(Relaxed) && TERSE_EXCEPT.load(Relaxed) && !expand()
+}
+
 /// `[base EXCEPT ...]` evaluated to `res`: see [`TERSE_EXCEPT`].
 #[inline]
 pub fn terse_except(base: &Value, res: &Value) {
-    use std::sync::atomic::Ordering::Relaxed;
-    if TERSE_USED.load(Relaxed) && TERSE_EXCEPT.load(Relaxed) && !expand() {
+    if needs_terse_except() {
         if let Some(t) = terse_of(base) {
             register_terse(res, t);
         }
@@ -2710,18 +2748,17 @@ impl Value {
             Value::Record(r) => {
                 let arc = ex.current().clone();
                 if let Value::Str(name) = arc {
-                    let mut values = r.values.clone();
-                    for (i, n) in r.names.iter().enumerate() {
-                        if *n == name {
-                            ex.idx += 1;
-                            values[i] = r.values[i].take_except(ex.clone())?;
-                        }
+                    if let Some(i) = r.names.iter().position(|n| *n == name) {
+                        let mut values = r.values.clone();
+                        ex.idx += 1;
+                        values[i] = r.values[i].take_except(ex)?;
+                        return Ok(Value::Record(VArc::new(Record {
+                            names: r.names.clone(),
+                            values,
+                            order: r.order.clone(),
+                        })));
                     }
-                    return Ok(Value::Record(VArc::new(Record {
-                        names: r.names.clone(),
-                        values,
-                        order: r.order.clone(),
-                    })));
+                    return Ok(self.clone());
                 }
                 let _ =
                     crate::mp::print_warning(crate::ec::TLC_WRONG_RECORD_FIELD_NAME, &[ppr(&arc)]);
@@ -2743,19 +2780,10 @@ impl Value {
                         // (null) domain array search: no match.
                         _ => return Ok(self.clone()),
                     },
-                    FcnDomain::Values(d) => {
-                        let mut found = None;
-                        for (i, x) in d.iter().enumerate() {
-                            if arg.equals(x)? {
-                                found = Some(i);
-                                break;
-                            }
-                        }
-                        match found {
-                            Some(i) => Some(i),
-                            None => return Ok(self.clone()),
-                        }
-                    }
+                    FcnDomain::Values(d) => match find_in_sorted(d, &arg)? {
+                        Some(i) => Some(i),
+                        None => return Ok(self.clone()),
+                    },
                 };
                 let mut values = f.values.clone();
                 if let Some(i) = idx {
@@ -2965,7 +2993,11 @@ impl Value {
             Value::Set(v) => Value::Set(VArc::new(all(v)?)),
             Value::Tuple(v) => Value::Tuple(VArc::new(all(v)?)),
             Value::Record(r) => {
-                Value::Record(VArc::new(Record::new(r.names.clone(), all(&r.values)?)))
+                Value::Record(VArc::new(Record {
+                    names: r.names.clone(),
+                    values: all(&r.values)?,
+                    order: r.order.clone(),
+                }))
             }
             Value::Lazy(l) => match &**l {
                 LazySet::Unnorm(v) => Value::set_enum(all(v)?, false)
@@ -3023,6 +3055,10 @@ impl Value {
             Value::Record(r) => {
                 if !VArc::is_immortal_value(r) {
                     VArc::make_immortal(r);
+                    VArc::make_immortal(&r.names);
+                    if let Some(o) = &r.order {
+                        VArc::make_immortal(o);
+                    }
                     all(&r.values);
                 }
             }
@@ -3097,7 +3133,11 @@ impl Value {
                     return Ok(self.clone());
                 }
                 let values = values.unwrap_or_else(|| r.values.clone());
-                let rec = Record::new(r.names.clone(), values);
+                let rec = Record {
+                    names: r.names.clone(),
+                    values,
+                    order: r.order.clone(),
+                };
                 Value::Record(VArc::new(rec.sorted().into_owned()))
             }
             Value::Fcn(f) => {

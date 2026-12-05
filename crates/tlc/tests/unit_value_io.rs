@@ -61,7 +61,7 @@ mod unicode_record_value_serialization_test {
 
     fn names(v: &Value) -> Vec<IStr> {
         match v {
-            Value::Record(r) => r.names.clone(),
+            Value::Record(r) => r.names.to_vec(),
             _ => panic!("not a record"),
         }
     }
