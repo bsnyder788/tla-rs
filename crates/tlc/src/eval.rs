@@ -859,7 +859,7 @@ impl Closure {
                 }
                 eval(ctx, self.spec.ops[*id].body.as_ref().unwrap(), &env)
             }
-            ClosureKind::Builtin(b) => crate::modules::eval_builtin(ctx, *b, args.to_vec()),
+            ClosureKind::Builtin(b) => crate::modules::eval_builtin(ctx, *b, args),
             ClosureKind::Lambda(_, body, env, _) => {
                 let mut env = env.clone();
                 for a in args {
@@ -3120,8 +3120,58 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 eval(ctx, b, env)
             }
         }
+        FunApp(f, a) => eval_fun_app(ctx, ir, f, a, env),
         _ => eval_cold(ctx, ir, env),
     }
+}
+
+/// Hot path for `f[a]` (and record field access `r.field`): kept out of
+/// `eval_inner`'s stack frame (`#[inline(never)]`) while avoiding `eval_cold`'s
+/// large 35-arm frame, and borrowing `f` (`Var`) + `a` (`Lit`/`ValNode`) without
+/// cloning when hooks/coverage are off.
+#[inline(never)]
+fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResult<Value> {
+    use IrKind::*;
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+        // Borrow `f` when it's a state variable (`pc[self]`, `rmState[rm]`, `tower[1]`)
+        // and borrow `a` directly when it's a literal or bound value local.
+        if let Var(i) = &f.kind {
+            if let Some(fv) = ctx.s0.get(*i) {
+                if fv.is_fcn_like() {
+                    match &a.kind {
+                        Lit(v) => return fv.apply(v),
+                        Local(k) => {
+                            if let SlotRef::Val(v) = env.resolved(*k) {
+                                return fv.apply(v);
+                            }
+                        }
+                        _ => {}
+                    }
+                    let arg = eval(ctx, a, env)?;
+                    return fv.apply(&arg);
+                }
+            }
+        }
+        if matches!(f.kind, RecFcn(_)) {
+            return eval_cold(ctx, ir, env);
+        }
+        let arg = match &a.kind {
+            Lit(v) => {
+                let fv = eval(ctx, f, env)?;
+                if !fv.is_fcn_like() {
+                    return Err(non_fcn_err(ctx, ir, &fv));
+                }
+                return fv.apply(v);
+            }
+            _ => eval(ctx, a, env)?,
+        };
+        let fv = eval(ctx, f, env)?;
+        if !fv.is_fcn_like() {
+            return Err(non_fcn_err(ctx, ir, &fv));
+        }
+        return fv.apply(&arg);
+    }
+    eval_cold(ctx, ir, env)
 }
 
 /// `a \in b`, without building `b` when it need not exist: a set of literals is built once
@@ -4596,13 +4646,45 @@ fn eval_lazy_builtin(ctx: &Ctx, b: Bi, args: &[IrRef], env: &Env) -> Option<VRes
     })
 }
 
+#[inline(never)]
+fn eval_builtin_slice(ctx: &Ctx, ir: &IrRef, b: Bi, vals: &[Value]) -> VResult<Value> {
+    crate::modules::eval_builtin(ctx, b, vals).map_err(|mut e| {
+        if let Some(rest) = e.msg.strip_prefix(crate::modules::NEEDS_LOCATION) {
+            e.msg = format!("{}\n{}", rest, crate::checker::location(ctx.spec, ir));
+        }
+        e
+    })
+}
+
+#[inline(never)]
+fn eval_builtin_general(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
+    match args {
+        [] => eval_builtin_slice(ctx, ir, b, &[]),
+        [a0] => {
+            let v0 = eval(ctx, a0, env)?;
+            eval_builtin_slice(ctx, ir, b, std::slice::from_ref(&v0))
+        }
+        [a0, a1] => {
+            let vals = [eval(ctx, a0, env)?, eval(ctx, a1, env)?];
+            eval_builtin_slice(ctx, ir, b, &vals)
+        }
+        [a0, a1, a2] => {
+            let vals = [eval(ctx, a0, env)?, eval(ctx, a1, env)?, eval(ctx, a2, env)?];
+            eval_builtin_slice(ctx, ir, b, &vals)
+        }
+        _ => {
+            let vals = args
+                .iter()
+                .map(|a| eval(ctx, a, env))
+                .collect::<VResult<Vec<_>>>()?;
+            eval_builtin_slice(ctx, ir, b, &vals)
+        }
+    }
+}
+
 #[inline(always)]
 fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
-    // Fast path: integer arithmetic/comparison on two ints, without
-    // allocating an argument vector. Anything else (non-ints, overflow,
-    // a non-positive modulus) falls back to the general path with the same,
-    // already evaluated arguments, so results and errors are unchanged.
-    let vals = if args.len() == 2
+    if args.len() == 2
         && matches!(
             b,
             Bi::Plus
@@ -4614,7 +4696,8 @@ fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) 
                 | Bi::Ge
                 | Bi::DotDot
                 | Bi::Mod
-        ) {
+        )
+    {
         let x = eval(ctx, &args[0], env)?;
         let y = eval(ctx, &args[1], env)?;
         if let (Value::Int(i), Value::Int(j)) = (&x, &y) {
@@ -4638,16 +4721,8 @@ fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) 
                 return Ok(v);
             }
         }
-        vec![x, y]
-    } else {
-        args.iter()
-            .map(|a| eval(ctx, a, env))
-            .collect::<VResult<Vec<_>>>()?
-    };
-    crate::modules::eval_builtin(ctx, b, vals).map_err(|mut e| {
-        if let Some(rest) = e.msg.strip_prefix(crate::modules::NEEDS_LOCATION) {
-            e.msg = format!("{}\n{}", rest, crate::checker::location(ctx.spec, ir));
-        }
-        e
-    })
+        let vals = [x, y];
+        return eval_builtin_slice(ctx, ir, b, &vals);
+    }
+    eval_builtin_general(ctx, ir, b, args, env)
 }

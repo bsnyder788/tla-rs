@@ -997,7 +997,7 @@ fn bool_of(v: &Value) -> Option<bool> {
     v.as_bool()
 }
 
-pub fn eval_builtin(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
+pub fn eval_builtin(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
     let b = if b == Bi::TLCEvalCtx { Bi::TLCEval } else { b };
     // Only build the Java signature (for MethodValue error wrapping) on error.
     eval_builtin0(ctx, b, a).map_err(|e| match java_sig(b, integers_loaded(ctx)) {
@@ -1278,7 +1278,7 @@ pub fn is_subset_eq(a: &Value, b: &Value) -> VResult<bool> {
     Ok(true)
 }
 
-fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
+fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
     use Bi::*;
     let _ = ctx;
     Ok(match b {
@@ -2270,7 +2270,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: Vec<Value>) -> VResult<Value> {
         }
         // User overrides (their errors are wrapped there).
         UserOp(_) | UserEval(_) | UserCallable(_) => {
-            return crate::overrides::eval_user_values(ctx, b, a)
+            return crate::overrides::eval_user_values(ctx, b, a.to_vec())
         }
     })
 }
