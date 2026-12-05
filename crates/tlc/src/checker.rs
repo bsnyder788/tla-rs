@@ -2319,28 +2319,67 @@ fn complete(st: &[Option<Value>]) -> Option<Vec<Value>> {
 /// away; cloning every variable for them (and dropping the clones) is an atomic increment and
 /// decrement per variable on `Arc`s that many states, on all workers, share, which made the
 /// workers contend. A successor is copied ([`Borrowed::get`]`.to_vec()`) only to be kept.
+/// Stack-backed buffer for [`Borrowed`] (avoids a heap allocation on every
+/// generated successor for specs with `<= 32` state variables).
+const BORROWED_INLINE: usize = 32;
+
+enum BorrowedBuf {
+    Inline {
+        len: usize,
+        vals: [std::mem::MaybeUninit<Value>; BORROWED_INLINE],
+    },
+    Heap(Vec<std::mem::ManuallyDrop<Value>>),
+}
+
 struct Borrowed<'a> {
-    vals: Vec<std::mem::ManuallyDrop<Value>>,
+    buf: BorrowedBuf,
     _st: std::marker::PhantomData<&'a [Option<Value>]>,
 }
 
 impl<'a> Borrowed<'a> {
     /// `None` if a variable is unassigned.
+    #[inline]
     fn new(st: &'a [Option<Value>]) -> Option<Self> {
-        let mut vals = Vec::with_capacity(st.len());
-        for v in st {
-            // SAFETY: a bitwise copy that is never dropped (ManuallyDrop) and lives no longer
-            // than the borrow of `st`: it points to the same (immutable, reference-counted)
-            // data as the original, which outlives it. `Value` keeps no interior mutability
-            // inline, only behind its pointers, which the copy shares.
-            vals.push(std::mem::ManuallyDrop::new(unsafe { std::ptr::read(v.as_ref()?) }));
+        let len = st.len();
+        if len <= BORROWED_INLINE {
+            let mut vals = [const { std::mem::MaybeUninit::uninit() }; BORROWED_INLINE];
+            for (slot, v) in vals[..len].iter_mut().zip(st.iter()) {
+                // SAFETY: a bitwise copy that is never dropped (MaybeUninit) and lives no
+                // longer than the borrow of `st`: it points to the same (immutable,
+                // reference-counted) data as the original, which outlives it.
+                slot.write(unsafe { std::ptr::read(v.as_ref()?) });
+            }
+            Some(Self {
+                buf: BorrowedBuf::Inline { len, vals },
+                _st: std::marker::PhantomData,
+            })
+        } else {
+            let mut vals = Vec::with_capacity(len);
+            for v in st {
+                vals.push(std::mem::ManuallyDrop::new(unsafe {
+                    std::ptr::read(v.as_ref()?)
+                }));
+            }
+            Some(Self {
+                buf: BorrowedBuf::Heap(vals),
+                _st: std::marker::PhantomData,
+            })
         }
-        Some(Self { vals, _st: std::marker::PhantomData })
     }
 
+    #[inline]
     fn get(&self) -> &[Value] {
-        // SAFETY: `ManuallyDrop<Value>` is `repr(transparent)` over `Value`.
-        unsafe { std::slice::from_raw_parts(self.vals.as_ptr().cast::<Value>(), self.vals.len()) }
+        match &self.buf {
+            BorrowedBuf::Inline { len, vals } => {
+                // SAFETY: `vals[..*len]` were initialized in `Borrowed::new`, and
+                // `MaybeUninit<Value>` is `repr(transparent)` over `Value`.
+                unsafe { std::slice::from_raw_parts(vals.as_ptr().cast::<Value>(), *len) }
+            }
+            BorrowedBuf::Heap(vals) => {
+                // SAFETY: `ManuallyDrop<Value>` is `repr(transparent)` over `Value`.
+                unsafe { std::slice::from_raw_parts(vals.as_ptr().cast::<Value>(), vals.len()) }
+            }
+        }
     }
 }
 

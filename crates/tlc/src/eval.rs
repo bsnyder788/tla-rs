@@ -1676,6 +1676,13 @@ pub fn state_value(v: Value) -> VResult<Value> {
     Ok(normalize_deep(&v)?.unwrap_or(v))
 }
 
+/// Like [`state_value`], borrowing `v` so callers avoid cloning `v` when
+/// nothing changes or on error.
+#[inline]
+pub fn normalize_state_value(v: &Value) -> VResult<Option<Value>> {
+    normalize_deep(v)
+}
+
 /// Deeply normalize enumerated sets and records and convert lazy functions
 /// into explicit ones. Returns `None` if nothing changes (avoids
 /// reallocation).

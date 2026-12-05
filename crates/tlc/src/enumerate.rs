@@ -87,17 +87,31 @@ pub struct Gen<'a, 's> {
     /// The node whose call-stack frame [`Self::gen_nodebug`] pushed before
     /// processing it with coverage (not pushed again by `gen_nocov`).
     cs_top: *const Ir,
+    /// Number of currently unassigned slots in `st` (`O(1)` all-assigned check).
+    unassigned: usize,
+    /// Cached `mode == Mode::Init || mp::is_warn()` for `resume0`.
+    all_assigned_check: bool,
     /// Slots of `st` holding a borrowed copy of the variable's value in `s0` (see
-    /// [`Self::borrow_unchanged`]), which must be forgotten, never dropped. Empty until
-    /// the first one (most generators, e.g. for ENABLED, never borrow).
-    borrowed: Vec<bool>,
+    /// [`Self::borrow_unchanged`]), which must be forgotten, never dropped.
+    /// Bitset for `i < 64`, overflow Vec only for specs with `> 64` variables.
+    borrowed_bits: u64,
+    borrowed_extra: Vec<bool>,
 }
 
 impl Drop for Gen<'_, '_> {
     fn drop(&mut self) {
         // Normally every borrowed slot has been released; this covers unwinding.
-        for i in 0..self.borrowed.len().min(self.st.len()) {
-            if self.borrowed[i] {
+        let mut bits = self.borrowed_bits;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            if i < self.st.len() {
+                std::mem::forget(self.st[i].take());
+            }
+        }
+        for (k, &b) in self.borrowed_extra.iter().enumerate() {
+            let i = 64 + k;
+            if b && i < self.st.len() {
                 std::mem::forget(self.st[i].take());
             }
         }
@@ -135,7 +149,10 @@ impl<'a, 's> Gen<'a, 's> {
             no_byname: false,
             emitted: 0,
             cs_top: std::ptr::null(),
-            borrowed: Vec::new(),
+            unassigned: n,
+            all_assigned_check: mode == Mode::Init || crate::mp::is_warn(),
+            borrowed_bits: 0,
+            borrowed_extra: Vec::new(),
         }
     }
 
@@ -143,6 +160,7 @@ impl<'a, 's> Gen<'a, 's> {
     /// usually shared by many states (and workers): instead of a clone, which would update its
     /// reference counts for every successor of every state, the slot gets a bitwise copy that
     /// is never dropped ([`Self::release_unchanged`]). `s0` outlives the generator.
+    #[inline]
     fn borrow_unchanged(&mut self, i: usize) {
         debug_assert!(self.st[i].is_none());
         // SAFETY: the copy shares `s0[i]`'s (immutable, reference-counted) data, which
@@ -150,16 +168,30 @@ impl<'a, 's> Gen<'a, 's> {
         // forgets it. Slots are only ever written while empty (`assign`, `borrow_unchanged`),
         // so it is not overwritten in between; clones of it are ordinary clones.
         self.st[i] = Some(unsafe { std::ptr::read(&self.s0[i]) });
-        if self.borrowed.len() <= i {
-            self.borrowed.resize(self.st.len(), false);
+        self.unassigned -= 1;
+        if i < 64 {
+            self.borrowed_bits |= 1u64 << i;
+        } else {
+            let k = i - 64;
+            if self.borrowed_extra.len() <= k {
+                self.borrowed_extra.resize(self.st.len() - 64, false);
+            }
+            self.borrowed_extra[k] = true;
         }
-        self.borrowed[i] = true;
     }
 
+    #[inline]
     fn release_unchanged(&mut self, i: usize) {
-        debug_assert!(self.borrowed[i]);
-        self.borrowed[i] = false;
+        if i < 64 {
+            debug_assert!((self.borrowed_bits & (1u64 << i)) != 0);
+            self.borrowed_bits &= !(1u64 << i);
+        } else {
+            let k = i - 64;
+            debug_assert!(self.borrowed_extra[k]);
+            self.borrowed_extra[k] = false;
+        }
         std::mem::forget(self.st[i].take());
+        self.unassigned += 1;
     }
 
     fn eval_v(&self, ir: &IrRef, env: &Env) -> VResult<Value> {
@@ -342,10 +374,7 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 Ok(())
             }
-            Some(c)
-                if self.st.iter().all(|v| v.is_some())
-                    && (self.mode == Mode::Init || crate::mp::is_warn()) =>
-            {
+            Some(c) if self.unassigned == 0 && self.all_assigned_check => {
                 // Tool.getInitStates / getNextStatesAllAssigned: once every
                 // variable is assigned, the pending conjuncts are evaluated as
                 // booleans instead of being enumerated (no duplicate states).
@@ -474,23 +503,32 @@ impl<'a, 's> Gen<'a, 's> {
     }
 
     fn assign(&mut self, i: usize, v: Value, cont: Option<&Cont>) -> VResult<()> {
-        if crate::coverage::on() {
+        let cov = crate::coverage::on();
+        if cov {
             crate::eval::cov_normalize_cost(&v);
         }
         // Java keeps the value as computed; a set TLC cannot normalize only
         // fails later, when the state is fingerprinted (outside evaluation).
-        let v = match state_value(v.clone()) {
-            Ok(n) => {
-                if crate::coverage::on() {
+        let v = match crate::eval::normalize_state_value(&v) {
+            Ok(Some(n)) => {
+                if cov {
                     crate::covcost::state_value(&v, &n);
                 }
                 n
             }
+            Ok(None) => {
+                if cov {
+                    crate::covcost::state_value(&v, &v);
+                }
+                v
+            }
             Err(_) => v,
         };
         self.st[i] = Some(v);
+        self.unassigned -= 1;
         let r = self.resume(cont);
         self.st[i] = None;
+        self.unassigned += 1;
         r
     }
 
@@ -865,11 +903,31 @@ impl<'a, 's> Gen<'a, 's> {
                             return Err(in_not_enumerable_err(self.spec, self.mode, ir));
                         }
                         // TLC iterates the set in its enumeration order (Value.elements()).
-                        let elems = s.elements()?;
-                        for v in elems.iter() {
-                            self.assign(i, v.clone(), cont)?;
-                            if self.stopped {
-                                break;
+                        match &s {
+                            Value::Interval(lo, hi) => {
+                                for x in *lo..=*hi {
+                                    self.assign(i, Value::Int(x), cont)?;
+                                    if self.stopped {
+                                        break;
+                                    }
+                                }
+                            }
+                            Value::Set(elems) => {
+                                for v in elems.iter() {
+                                    self.assign(i, v.clone(), cont)?;
+                                    if self.stopped {
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => {
+                                let elems = s.elements()?;
+                                for v in elems.iter() {
+                                    self.assign(i, v.clone(), cont)?;
+                                    if self.stopped {
+                                        break;
+                                    }
+                                }
                             }
                         }
                         return Ok(());
@@ -908,6 +966,14 @@ impl<'a, 's> Gen<'a, 's> {
                     let arg = self.eval_v(a, env)?;
                     if let Some((body, env2)) = crate::eval::lambda_body_env(&fv, &arg)? {
                         return self.gen(&body, &env2, cont);
+                    }
+                    if let Value::Bool(b) = fv.apply(&arg)? {
+                        return if b { self.resume(cont) } else { Ok(()) };
+                    }
+                } else if fv.is_fcn_like() {
+                    let arg = self.eval_v(a, env)?;
+                    if let Value::Bool(b) = fv.apply(&arg)? {
+                        return if b { self.resume(cont) } else { Ok(()) };
                     }
                 }
                 if self.eval_b(ir, env)? {
@@ -951,6 +1017,7 @@ impl<'a, 's> Gen<'a, 's> {
                     };
                     let mut g = Gen::new(&spec, Mode::Next, self.s0, &mut sink);
                     g.st = self.st.clone();
+                    g.unassigned = self.unassigned;
                     g.gen(a, env, cont)?;
                     // Nested compositions report to a StateVec in Java, whose
                     // incrementStatesGenerated is a no-op: their counts are dropped.
@@ -960,6 +1027,7 @@ impl<'a, 's> Gen<'a, 's> {
                 for t in &mids {
                     let mut g = Gen::new(&spec, Mode::Next, t, &mut *self.sink);
                     g.st = self.st.clone();
+                    g.unassigned = self.unassigned;
                     g.gen(b, env, cont)?;
                     let stopped = g.stopped;
                     if stopped {
@@ -1098,18 +1166,99 @@ impl<'a, 's> Gen<'a, 's> {
             enabled: self.enabled_mode,
         };
         let run = || crate::overrides::eval_user(&ctx, ir, b, args, env, Some(target), control);
-        if init
+        let r = if init
             && crate::eval::HOOKS.load(std::sync::atomic::Ordering::Relaxed)
                 == crate::eval::HOOK_DEBUG
         {
             crate::debug::with_init(run)
         } else {
             run()
-        }
+        };
+        self.unassigned = self.st.iter().filter(|v| v.is_none()).count();
+        r
     }
 
     fn unchanged(&mut self, e: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
-        // Decompose tuples and zero-arity operator definitions into variables.
+        // Fast path: `UNCHANGED x` or `UNCHANGED <<x, y, ...>>` where every
+        // element is a plain state variable (no heap allocations).
+        let mut assigned_buf = [0usize; 32];
+        let mut assigned_len = 0usize;
+        match &e.kind {
+            IrKind::Var(i) => {
+                let i = *i;
+                let r = match &self.st[i] {
+                    None => {
+                        self.borrow_unchanged(i);
+                        let r = self.resume(cont);
+                        self.release_unchanged(i);
+                        r
+                    }
+                    Some(v) => {
+                        if v.equals(&self.s0[i])? {
+                            self.resume(cont)
+                        } else {
+                            let _ = crate::mp::print_warning(
+                                crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
+                                &[
+                                    self.spec.vars[i].to_string(),
+                                    crate::checker::location(self.spec, e),
+                                ],
+                            );
+                            Ok(())
+                        }
+                    }
+                };
+                return r;
+            }
+            IrKind::Tuple(items)
+                if items.len() <= assigned_buf.len()
+                    && items.iter().all(|it| matches!(it.kind, IrKind::Var(_))) =>
+            {
+                let mut res: VResult<bool> = Ok(true);
+                for it in items {
+                    let IrKind::Var(i) = it.kind else {
+                        unreachable!()
+                    };
+                    match &self.st[i] {
+                        None => {
+                            self.borrow_unchanged(i);
+                            assigned_buf[assigned_len] = i;
+                            assigned_len += 1;
+                        }
+                        Some(v) => match v.equals(&self.s0[i]) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let _ = crate::mp::print_warning(
+                                    crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
+                                    &[
+                                        self.spec.vars[i].to_string(),
+                                        crate::checker::location(self.spec, it),
+                                    ],
+                                );
+                                res = Ok(false);
+                                break;
+                            }
+                            Err(e) => {
+                                res = Err(e);
+                                break;
+                            }
+                        },
+                    }
+                }
+                let r = match res {
+                    Ok(true) => self.resume(cont),
+                    Ok(false) => Ok(()),
+                    Err(e) => Err(e),
+                };
+                for &a in &assigned_buf[..assigned_len] {
+                    self.release_unchanged(a);
+                }
+                return r;
+            }
+            _ => {}
+        }
+        // General path: decompose nested tuples, zero-arity operator definitions,
+        // substituted variables, etc.
         let mut vars = vec![];
         let mut other = vec![];
         let mut byname = vec![];
@@ -1210,12 +1359,14 @@ impl<'a, 's> Gen<'a, 's> {
                 let var = self.spec.var_index(name).filter(|&i| self.st[i].is_none());
                 if let Some(i) = var {
                     self.st[i] = Some(v0.clone());
+                    self.unassigned -= 1;
                 }
                 crate::eval::push_enabled_binding(name, v0);
                 let r = self.unchanged_byname(rest, cont);
                 crate::eval::pop_enabled_binding();
                 if let Some(i) = var {
                     self.st[i] = None;
+                    self.unassigned += 1;
                 }
                 r
             }

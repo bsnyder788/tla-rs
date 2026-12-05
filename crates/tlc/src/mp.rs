@@ -105,7 +105,7 @@ pub fn set_warn(on: bool) {
     WARN.store(on, Ordering::SeqCst)
 }
 pub fn is_warn() -> bool {
-    WARN.load(Ordering::SeqCst)
+    WARN.load(Ordering::Relaxed)
 }
 /// `TLCGlobals.debug` (the `-debug` flag).
 pub fn set_debug(on: bool) {
