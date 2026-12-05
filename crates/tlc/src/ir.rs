@@ -24,6 +24,17 @@ pub struct Ir {
 }
 
 impl Ir {
+    /// Static constant value of this node if it is a literal or was folded at
+    /// compile time (ignoring coverage/debugger hooks — callers must gate use
+    /// on `HOOKS == 0 && !coverage::on()`).
+    #[inline]
+    pub fn const_val(&self) -> Option<&Value> {
+        match &self.kind {
+            IrKind::Lit(v) => Some(v),
+            _ => self.folded.get(),
+        }
+    }
+
     pub fn new(kind: IrKind, span: Span, module: u32) -> IrRef {
         // A literal (e.g. a configuration value substituted for a constant) lives as long
         // as the spec and is cloned at every evaluation. (Literals made while checking are
@@ -31,40 +42,34 @@ impl Ir {
         if let IrKind::Lit(v) = &kind {
             v.make_immortal();
         }
+        let folded = std::sync::OnceLock::new();
+        if let Some(v) = try_fold_const(&kind) {
+            v.make_immortal();
+            let _ = folded.set(v);
+        }
         Arc::new(Ir {
             kind,
             span,
             module,
             primed: AtomicBool::new(true),
             state: AtomicBool::new(true),
-            folded: std::sync::OnceLock::new(),
+            folded,
         })
     }
 
-    /// For `{a, b, ...}` whose elements are all literals: its value, the same as evaluating
-    /// it gives (TLC's unnormalized `SetEnumValue`), built once. Evaluating it again
-    /// allocated a set every time (e.g. `pc[p] \notin {"Done", "idle"}` in every state).
+    /// For `{a, b, ...}` whose elements are all compile-time constants: its value, the
+    /// same as evaluating it gives (TLC's unnormalized `SetEnumValue`), built once.
     /// Only while nothing observes evaluation (coverage, the debugger: they see the
     /// elements evaluated).
     #[inline]
     pub fn literal_set(&self) -> Option<&Value> {
-        let IrKind::SetEnum(items) = &self.kind else { return None };
+        if !matches!(self.kind, IrKind::SetEnum(_)) {
+            return None;
+        }
         if crate::eval::HOOKS.load(Ordering::Relaxed) != 0 || crate::coverage::on() {
             return None;
         }
-        if let Some(v) = self.folded.get() {
-            return Some(v);
-        }
-        let mut elems = Vec::with_capacity(items.len());
-        for i in items {
-            match &i.kind {
-                IrKind::Lit(v) => elems.push(v.clone()),
-                _ => return None,
-            }
-        }
-        let v = Value::set_enum(elems, false);
-        v.make_immortal();
-        Some(self.folded.get_or_init(|| v))
+        self.folded.get()
     }
     #[inline]
     pub fn is_primed(&self) -> bool {
@@ -73,6 +78,79 @@ impl Ir {
     #[inline]
     pub fn uses_state(&self) -> bool {
         self.state.load(Ordering::Relaxed)
+    }
+}
+
+/// Bottom-up compile-time folding for pure constant expressions whose children
+/// are already literals or folded constants. Preserves exact TLC semantics
+/// (e.g., unnormalized `SetEnum`, lazy `FunSet`/`RecordSet`/`Times`/`Subset`).
+fn try_fold_const(kind: &IrKind) -> Option<Value> {
+    use crate::builtins::Bi;
+    use crate::value::{LazySet, Record};
+    match kind {
+        IrKind::Tuple(items) => {
+            let mut vals = Vec::with_capacity(items.len());
+            for it in items {
+                vals.push(it.const_val()?.clone());
+            }
+            Some(Value::tuple(vals))
+        }
+        IrKind::Record(shape, items) => {
+            let mut vals = Vec::with_capacity(items.len());
+            for it in items {
+                vals.push(it.const_val()?.clone());
+            }
+            Some(Value::Record(crate::varc::VArc::new(Record::with_shape(
+                shape, vals,
+            ))))
+        }
+        IrKind::SetEnum(items) => {
+            let mut vals = Vec::with_capacity(items.len());
+            for it in items {
+                vals.push(it.const_val()?.clone());
+            }
+            Some(Value::set_enum(vals, false))
+        }
+        IrKind::FunSet(a, b) => Some(Value::Lazy(Arc::new(LazySet::SetOfFcns(
+            a.const_val()?.clone(),
+            b.const_val()?.clone(),
+        )))),
+        IrKind::RecordSet(names, items) => {
+            let mut fs: Vec<(crate::value::IStr, Value)> = Vec::with_capacity(names.len());
+            for (n, it) in names.iter().zip(items.iter()) {
+                fs.push((*n, it.const_val()?.clone()));
+            }
+            fs.sort_by_key(|a| a.0);
+            let (ns, vs) = fs.into_iter().unzip();
+            Some(Value::Lazy(Arc::new(LazySet::SetOfRcds(ns, vs))))
+        }
+        IrKind::Times(items) => {
+            let mut sets = Vec::with_capacity(items.len());
+            for it in items {
+                sets.push(it.const_val()?.clone());
+            }
+            Some(Value::Lazy(Arc::new(LazySet::SetOfTuples(sets))))
+        }
+        IrKind::Builtin(Bi::Neg, args) if args.len() == 1 => {
+            if let Value::Int(i) = args[0].const_val()? {
+                i.checked_neg().map(Value::Int)
+            } else {
+                None
+            }
+        }
+        IrKind::Builtin(Bi::DotDot, args) if args.len() == 2 => {
+            if let (Value::Int(lo), Value::Int(hi)) = (args[0].const_val()?, args[1].const_val()?) {
+                Some(Value::Interval(*lo, *hi))
+            } else {
+                None
+            }
+        }
+        IrKind::Builtin(Bi::Subset, args) if args.len() == 1 => {
+            Some(Value::Lazy(Arc::new(LazySet::Subset(
+                args[0].const_val()?.clone(),
+            ))))
+        }
+        _ => None,
     }
 }
 

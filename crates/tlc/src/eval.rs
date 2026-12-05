@@ -3140,38 +3140,57 @@ fn eval_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
 fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResult<Value> {
     use IrKind::*;
     if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
-        // Borrow `f` when it's a state variable (`pc[self]`, `rmState[rm]`, `tower[1]`)
-        // and borrow `a` directly when it's a literal or bound value local.
-        if let Var(i) = &f.kind {
-            if let Some(fv) = ctx.s0.get(*i) {
-                if fv.is_fcn_like() {
-                    match &a.kind {
-                        Lit(v) => return fv.apply(v),
-                        Local(k) => {
-                            if let SlotRef::Val(v) = env.resolved(*k) {
-                                return fv.apply(v);
-                            }
-                        }
-                        _ => {}
+        // Fast path: borrow `f` when it's a state variable (`pc[self]`, `rmState[rm]`)
+        // or a value local (`m.type`, `m.rm`, `f[x]`), and borrow `a` when it's a
+        // literal or value local.
+        let borrowed_f = match &f.kind {
+            Var(i) => ctx.s0.get(*i),
+            Local(k) => match env.resolved(*k) {
+                SlotRef::Val(v) => Some(v),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(fv) = borrowed_f {
+            if let Lit(Value::Str(field)) = &a.kind {
+                if let Value::Record(r) = fv {
+                    if let Some(i) = r.names.iter().position(|n| n == field) {
+                        return Ok(r.values[i].clone());
                     }
-                    let arg = eval(ctx, a, env)?;
-                    return fv.apply(&arg);
                 }
+            }
+            if fv.is_fcn_like() {
+                match &a.kind {
+                    Lit(v) => return fv.apply(v),
+                    Local(k) => {
+                        if let SlotRef::Val(v) = env.resolved(*k) {
+                            return fv.apply(v);
+                        }
+                    }
+                    _ => {}
+                }
+                let arg = eval(ctx, a, env)?;
+                return fv.apply(&arg);
             }
         }
         if matches!(f.kind, RecFcn(_)) {
             return eval_cold(ctx, ir, env);
         }
-        let arg = match &a.kind {
-            Lit(v) => {
-                let fv = eval(ctx, f, env)?;
-                if !fv.is_fcn_like() {
-                    return Err(non_fcn_err(ctx, ir, &fv));
+        if let Lit(v) = &a.kind {
+            let fv = eval(ctx, f, env)?;
+            if let Value::Str(field) = v {
+                if let Value::Record(r) = &fv {
+                    if let Some(i) = r.names.iter().position(|n| n == field) {
+                        return Ok(r.values[i].clone());
+                    }
                 }
-                return fv.apply(v);
             }
-            _ => eval(ctx, a, env)?,
-        };
+            if !fv.is_fcn_like() {
+                return Err(non_fcn_err(ctx, ir, &fv));
+            }
+            return fv.apply(v);
+        }
+        let arg = eval(ctx, a, env)?;
         let fv = eval(ctx, f, env)?;
         if !fv.is_fcn_like() {
             return Err(non_fcn_err(ctx, ir, &fv));
@@ -3261,6 +3280,11 @@ fn eval_subst_alias(
 #[inline(never)]
 fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
     use IrKind::*;
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+        if let Some(v) = ir.folded.get() {
+            return Ok(v.clone());
+        }
+    }
     match &ir.kind {
         Lit(v) => Ok(v.clone()),
         Var(i) => match ctx.s0.get(*i) {
@@ -4665,6 +4689,11 @@ fn eval_builtin_slice(ctx: &Ctx, ir: &IrRef, b: Bi, vals: &[Value]) -> VResult<V
 
 #[inline(never)]
 fn eval_builtin_general(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) -> VResult<Value> {
+    if HOOKS.load(std::sync::atomic::Ordering::Relaxed) == 0 && !crate::coverage::on() {
+        if let Some(v) = ir.folded.get() {
+            return Ok(v.clone());
+        }
+    }
     match args {
         [] => eval_builtin_slice(ctx, ir, b, &[]),
         [a0] => {

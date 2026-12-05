@@ -1278,15 +1278,36 @@ pub fn is_subset_eq(a: &Value, b: &Value) -> VResult<bool> {
     Ok(true)
 }
 
+static CONST_BOOLEAN: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let v = Value::set_sorted(vec![FALSE, TRUE]);
+    v.make_immortal();
+    v
+});
+static CONST_STRING_SET: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::StringSet)));
+static CONST_NAT: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Nat)));
+static CONST_INT: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Int)));
+static CONST_REAL: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Real)));
+static CONST_ANY: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| Value::Lazy(Arc::new(LazySet::Any)));
+static CONST_EMPTY_BAG: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let v = Value::tuple(vec![]);
+    v.make_immortal();
+    v
+});
+
 fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
     use Bi::*;
     let _ = ctx;
     Ok(match b {
-        Boolean => Value::set_sorted(vec![FALSE, TRUE]),
-        StringSet => Value::Lazy(Arc::new(LazySet::StringSet)),
-        Nat => Value::Lazy(Arc::new(LazySet::Nat)),
-        Int => Value::Lazy(Arc::new(LazySet::Int)),
-        Real => Value::Lazy(Arc::new(LazySet::Real)),
+        Boolean => CONST_BOOLEAN.clone(),
+        StringSet => CONST_STRING_SET.clone(),
+        Nat => CONST_NAT.clone(),
+        Int => CONST_INT.clone(),
+        Real => CONST_REAL.clone(),
         Infinity => return Err(gen_err("TLC does not support Infinity")),
         // Tool: new SubsetValue(arg) (no check; errors surface on use).
         Subset => Value::Lazy(Arc::new(LazySet::Subset(a[0].clone()))),
@@ -1787,7 +1808,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             Value::tuple(ne)
         }
         RandomElement => random_element(&a[0])?,
-        Any => Value::Lazy(Arc::new(LazySet::Any)),
+        Any => CONST_ANY.clone(),
         ToString => {
             a[0].check_to_string()?;
             Value::str(&a[0].to_string())
@@ -1913,7 +1934,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             _ => a[1].clone(),
         },
         // ------------------------------------------------------------------ Bags
-        EmptyBag => Value::tuple(vec![]),
+        EmptyBag => CONST_EMPTY_BAG.clone(),
         IsABag => Value::Bool(match to_fcn(&a[0])? {
             Some((_, v)) => v.iter().all(|x| matches!(x, Value::Int(i) if *i > 0)),
             None => false,
