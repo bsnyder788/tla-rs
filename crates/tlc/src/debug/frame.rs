@@ -6,7 +6,7 @@ use crate::varc::VArc;
 use super::var::{self, DebugVar};
 use super::Rnd;
 use crate::compile::Spec;
-use crate::eval::{Env, Slot};
+use crate::eval::Env;
 use crate::ir::IrRef;
 use crate::json::Json;
 use crate::value::*;
@@ -527,13 +527,13 @@ pub fn let_def_value(spec: &Arc<Spec>, f: &Frame, name: &str) -> Option<Result<V
     let ctx = crate::eval::Ctx::new(spec, s0, s1);
     let find = |env: &Env| -> Option<Result<Value, String>> {
         for (k, s) in env.iter_slots().enumerate() {
-            if let Slot::Let(defs, j, _) = s.resolved() {
-                if defs[*j].name == name {
-                    let def_env = env.drop_n(k - (defs.len() - 1 - *j));
-                    return Some(if defs[*j].arity > 0 {
-                        Ok(crate::eval::let_closure(&ctx, defs, *j, &def_env))
+            if let crate::eval::SlotRef::Let(defs, j, _) = s {
+                if defs[j].name == name {
+                    let def_env = env.drop_n(k - (defs.len() - 1 - j));
+                    return Some(if defs[j].arity > 0 {
+                        Ok(crate::eval::let_closure(&ctx, defs, j, &def_env))
                     } else {
-                        crate::eval::let_value_nocache(&ctx, defs, *j, &def_env)
+                        crate::eval::let_value_nocache(&ctx, defs, j, &def_env)
                             .map_err(|e| crate::checker::error_text(&e))
                     });
                 }
@@ -558,12 +558,12 @@ pub fn let_body_cut(env: &Env, node: Option<&IrRef>) -> Vec<String> {
         None => return vec![],
     };
     for s in env.iter_slots() {
-        if let Slot::Let(defs, j, _) = s.resolved() {
-            let b = &defs[*j].body;
-            if defs[*j].fcn.is_none()
+        if let crate::eval::SlotRef::Let(defs, j, _) = s {
+            let b = &defs[j].body;
+            if defs[j].fcn.is_none()
                 && (Arc::ptr_eq(node, b) || (node.span == b.span && node.module == b.module))
             {
-                return defs[*j..]
+                return defs[j..]
                     .iter()
                     .filter(|d| d.arity == 0)
                     .map(|d| d.name.clone())
@@ -584,50 +584,49 @@ pub fn let_body_cut(env: &Env, node: Option<&IrRef>) -> Vec<String> {
 ///   context of its `LazyValue` lacks the j-th and later definitions.
 pub fn ctx_of_slots(
     env: &Env,
-    slots: &[(&Slot, String, usize)],
+    slots: &[(crate::eval::SlotRef<'_>, String, usize)],
     node: Option<&IrRef>,
 ) -> Vec<CtxEntry> {
     // The LET group whose j-th definition's body is the frame's node.
     let mut cut: Option<(*const Vec<crate::ir::LetDef>, usize)> = None;
     for (s, _, _) in slots {
-        if let Slot::Let(defs, j, _) = s.resolved() {
+        if let crate::eval::SlotRef::Let(defs, j, _) = *s {
             // (The body may be a copy of the definition's node.)
-            let b = &defs[*j].body;
-            if defs[*j].fcn.is_none()
+            let b = &defs[j].body;
+            if defs[j].fcn.is_none()
                 && node.is_some_and(|n| {
                     Arc::ptr_eq(n, b) || (n.span == b.span && n.module == b.module)
                 })
             {
-                cut = Some((Arc::as_ptr(defs), *j));
+                cut = Some((Arc::as_ptr(defs), j));
             }
         }
     }
     let mut out = vec![];
     for (s, n, k) in slots {
-        let val = match s.resolved() {
-            Slot::Val(v) => CtxVal::Val(v.clone()),
-            Slot::Thunk(t) => match t.cache.get() {
+        let val = match *s {
+            crate::eval::SlotRef::Val(v) => CtxVal::Val(v.clone()),
+            crate::eval::SlotRef::Thunk(t) => match t.cache.get() {
                 Some(v) if !crate::eval::is_nocache_value(v) => CtxVal::Val(v.clone()),
                 _ => CtxVal::Lazy(t.ir.clone(), t.env.clone()),
             },
-            Slot::Let(defs, j, cache) => {
-                if defs[*j].arity > 0 {
+            crate::eval::SlotRef::Let(defs, j, cache) => {
+                if defs[j].arity > 0 {
                     continue;
                 }
                 if let Some((p, cj)) = cut {
-                    if Arc::as_ptr(defs) == p && *j >= cj {
+                    if Arc::as_ptr(defs) == p && j >= cj {
                         continue;
                     }
                 }
                 match cache.get() {
                     Some(v) if !crate::eval::is_nocache_value(v) => CtxVal::Val(v.clone()),
                     _ => {
-                        let def_env = env.drop_n(*k - (defs.len() - 1 - *j));
-                        CtxVal::Let(defs.clone(), *j, def_env)
+                        let def_env = env.drop_n(*k - (defs.len() - 1 - j));
+                        CtxVal::Let(defs.clone(), j, def_env)
                     }
                 }
             }
-            Slot::Fwd(..) => CtxVal::Node(String::new()),
         };
         out.push(CtxEntry {
             name: n.clone(),

@@ -362,12 +362,14 @@ impl<'a> Proc<'a> {
                 }
             }
             IrKind::Local(k) => {
-                if env.0.is_some() {
+                if !env.is_empty() {
                     match env.resolved(*k) {
-                        Slot::Thunk(t) => self.collect_vars(&t.ir, &t.env, out, ok, depth + 1),
+                        crate::eval::SlotRef::Thunk(t) => {
+                            self.collect_vars(&t.ir, &t.env, out, ok, depth + 1)
+                        }
                         // A component bound to a value (e.g. an instance
                         // parameter): Java's SubscriptCollector gives up.
-                        Slot::Val(_) => *ok = false,
+                        crate::eval::SlotRef::Val(_) => *ok = false,
                         _ => {}
                     }
                 }
@@ -588,9 +590,9 @@ fn bind_lazy(args: &[IrRef], env: &Env) -> Env {
 /// (`CallLocal(k, args)` or a zero-arity `Local(k)`) into its body and
 /// environment, with the arguments bound lazily (Java's `getOpContext`).
 fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef, Env)> {
-    match env.try_slot(k)?.resolved() {
-        Slot::Let(defs, j, _) => {
-            let d = &defs[*j];
+    match env.try_slot(k)? {
+        crate::eval::SlotRef::Let(defs, j, _) => {
+            let d = &defs[j];
             if d.fcn.is_some() || d.arity != args.len() {
                 return None;
             }
@@ -606,7 +608,7 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
             }
             Some((d.body.clone(), e))
         }
-        Slot::Thunk(t) => {
+        crate::eval::SlotRef::Thunk(t) => {
             if args.is_empty()
                 && !matches!(
                     t.ir.kind,

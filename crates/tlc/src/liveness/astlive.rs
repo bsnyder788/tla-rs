@@ -187,17 +187,17 @@ impl<'a> AstToLive<'a> {
                 self.walk_leaf(ir, env, level)
             }
             Local(k) => match env.resolved(*k) {
-                Slot::Thunk(t) => {
+                crate::eval::SlotRef::Thunk(t) => {
                     let (tir, tenv) = (t.ir.clone(), t.env.clone());
                     self.walk(&tir, &tenv)
                 }
-                Slot::Let(defs, j, _) => {
+                crate::eval::SlotRef::Let(defs, j, _) => {
                     let n = defs.len();
                     let def_env = env.drop_n(k - (n - 1 - j));
-                    let body = defs[*j].body.clone();
+                    let body = defs[j].body.clone();
                     self.walk(&body, &def_env)
                 }
-                Slot::Val(_) | Slot::Fwd(..) => {
+                crate::eval::SlotRef::Val(_) => {
                     let level = self.lv.level(ir, env);
                     self.walk_leaf(ir, env, level)
                 }
@@ -326,20 +326,20 @@ impl<'a> AstToLive<'a> {
                 }
             }
             Local(k) => match env.resolved(*k) {
-                Slot::Thunk(t) => {
+                crate::eval::SlotRef::Thunk(t) => {
                     let (tir, tenv) = (t.ir.clone(), t.env.clone());
                     self.convert(&tir, &tenv)
                 }
-                Slot::Let(defs, j, _) => {
+                crate::eval::SlotRef::Let(defs, j, _) => {
                     let n = defs.len();
                     let def_env = env.drop_n(k - (n - 1 - j));
-                    let body = defs[*j].body.clone();
+                    let body = defs[j].body.clone();
                     self.convert(&body, &def_env)
                 }
-                Slot::Val(_) | Slot::Fwd(..) => self.leaf_checked(ir, env),
+                crate::eval::SlotRef::Val(_) => self.leaf_checked(ir, env),
             },
             CallLocal(k, args) => match env.resolved(*k) {
-                Slot::Let(defs, j, _) => {
+                crate::eval::SlotRef::Let(defs, j, _) => {
                     let n = defs.len();
                     let mut e = env.drop_n(k - (n - 1 - j));
                     for a in args {
@@ -350,7 +350,7 @@ impl<'a> AstToLive<'a> {
                             cm: crate::coverage::NONE,
                         }));
                     }
-                    let body = defs[*j].body.clone();
+                    let body = defs[j].body.clone();
                     self.convert(&body, &e)
                 }
                 _ => Err(cannot_handle(self.spec, ir)),

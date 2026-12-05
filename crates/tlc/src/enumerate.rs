@@ -238,7 +238,7 @@ impl<'a, 's> Gen<'a, 's> {
                 self.unprimed_var(b, &Env::empty())
             }
             IrKind::Local(k) => match env.resolved(*k) {
-                Slot::Thunk(t) => self.unprimed_var(&t.ir, &t.env),
+                SlotRef::Thunk(t) => self.unprimed_var(&t.ir, &t.env),
                 _ => None,
             },
             _ => None,
@@ -271,12 +271,12 @@ impl<'a, 's> Gen<'a, 's> {
                 self.target(b, &Env::empty())
             }
             (IrKind::Local(k), _) => match env.resolved(*k) {
-                Slot::Thunk(t) => self.target(&t.ir, &t.env),
+                SlotRef::Thunk(t) => self.target(&t.ir, &t.env),
                 // A zero-arity LET definition: look through to its body.
-                Slot::Let(defs, j, _) if defs[*j].arity == 0 && defs[*j].fcn.is_none() => {
+                SlotRef::Let(defs, j, _) if defs[j].arity == 0 && defs[j].fcn.is_none() => {
                     let n = defs.len();
                     let def_env = env.drop_n(*k - (n - 1 - j));
-                    let body = defs[*j].body.clone();
+                    let body = defs[j].body.clone();
                     self.target(&body, &def_env)
                 }
                 _ => None,
@@ -581,7 +581,8 @@ impl<'a, 's> Gen<'a, 's> {
                 }
                 Ok(())
             }
-            // Common case `\E x \in S`: iterate the elements directly.
+            // Common case `\E x \in S`: iterate the elements directly, reusing
+            // the top ValNode in place when not captured by a closure/thunk.
             Exists(bounds, body)
                 if bounds.len() == 1 && matches!(bounds[0], crate::ir::BoundIr::Names(1, _)) =>
             {
@@ -589,11 +590,18 @@ impl<'a, 's> Gen<'a, 's> {
                     let ctx = self.ctx();
                     crate::eval::bound_elems(&ctx, &bounds[0], env)?
                 };
-                for e in elems.iter() {
-                    let env2 = env.push(e.clone());
+                let mut iter = elems.iter();
+                if let Some(first) = iter.next() {
+                    let mut env2 = env.push(first.clone());
                     self.gen(body, &env2, cont)?;
-                    if self.stopped {
-                        break;
+                    if !self.stopped {
+                        for e in iter {
+                            env2.replace_top(e.clone());
+                            self.gen(body, &env2, cont)?;
+                            if self.stopped {
+                                break;
+                            }
+                        }
                     }
                 }
                 Ok(())
@@ -681,14 +689,14 @@ impl<'a, 's> Gen<'a, 's> {
                 }
             }
             CallLocal(k, args) => {
-                if let Slot::Let(defs, j, _) = env.resolved(*k) {
+                if let SlotRef::Let(defs, j, _) = env.resolved(*k) {
                     let n = defs.len();
                     let def_env = env.drop_n(*k - (n - 1 - j));
                     let e = {
                         let ctx = self.ctx();
                         crate::eval::bind_args_onto(&ctx, args, env, &def_env, false)?
                     };
-                    let body = defs[*j].body.clone();
+                    let body = defs[j].body.clone();
                     return self.gen(&body, &e, cont);
                 }
                 if self.eval_b(ir, env)? {
@@ -699,7 +707,7 @@ impl<'a, 's> Gen<'a, 's> {
             }
             Local(k) => {
                 // An action passed as an operator argument: enumerate through the thunk.
-                if let Slot::Thunk(t) = env.resolved(*k) {
+                if let SlotRef::Thunk(t) = env.resolved(*k) {
                     let (tir, tenv) = (t.ir.clone(), t.env.clone());
                     if self.enabled_mode && !self.no_byname {
                         // Tool.enabled on a LazyValue: its context resolves
@@ -717,11 +725,11 @@ impl<'a, 's> Gen<'a, 's> {
                     return self.gen(&tir, &tenv, cont);
                 }
                 // Zero-arity LET definition used as an action.
-                if let Slot::Let(defs, j, _) = env.resolved(*k) {
-                    if defs[*j].fcn.is_none() {
+                if let SlotRef::Let(defs, j, _) = env.resolved(*k) {
+                    if defs[j].fcn.is_none() {
                         let n = defs.len();
                         let e = env.drop_n(*k - (n - 1 - j));
-                        let body = defs[*j].body.clone();
+                        let body = defs[j].body.clone();
                         return self.gen(&body, &e, cont);
                     }
                 }
@@ -1171,7 +1179,7 @@ impl<'a, 's> Gen<'a, 's> {
                 self.unchanged_var_expr(b, &Env::empty(), i)
             }
             IrKind::Local(k) => match env.resolved(*k) {
-                Slot::Thunk(t) => self.unchanged_var_expr(&t.ir.clone(), &t.env.clone(), i),
+                SlotRef::Thunk(t) => self.unchanged_var_expr(&t.ir.clone(), &t.env.clone(), i),
                 _ => None,
             },
             _ => None,
@@ -1256,7 +1264,7 @@ impl<'a, 's> Gen<'a, 's> {
                 }
             }
             IrKind::Local(k) => match env.resolved(*k) {
-                Slot::Thunk(t) => {
+                SlotRef::Thunk(t) => {
                     self.collect_unchanged(&t.ir.clone(), &t.env.clone(), vars, other, byname)?
                 }
                 _ => other.push((e.clone(), env.clone())),
@@ -1293,14 +1301,14 @@ impl<'a, 's> Gen<'a, 's> {
         match &ir.kind {
             // A LazyValue is processed in its own cost model.
             Local(k) if !self.enabled_mode => match env.resolved(*k) {
-                Slot::Thunk(t) => {
+                SlotRef::Thunk(t) => {
                     let (tir, tenv, tcm) = (t.ir.clone(), t.env.clone(), t.cm);
                     cov::with_cur(tcm, || self.gen(&tir, &tenv, cont))
                 }
-                Slot::Let(defs, j, c) if defs[*j].fcn.is_none() && defs[*j].arity == 0 => {
+                SlotRef::Let(defs, j, c) if defs[j].fcn.is_none() && defs[j].arity == 0 => {
                     let n = defs.len();
                     let e = env.drop_n(*k - (n - 1 - j));
-                    let body = defs[*j].body.clone();
+                    let body = defs[j].body.clone();
                     let lcm = cov::lazy_cm(c.cm, &body);
                     cov::with_cur(lcm, || self.gen(&body, &e, cont))
                 }
@@ -1558,7 +1566,7 @@ impl<'a, 's> Gen<'a, 's> {
                 self.collect_unchanged_cov(&b, &Env::empty(), cm, out, depth + 1);
             }
             IrKind::Local(k) => match env.resolved(*k) {
-                Slot::Thunk(t) => {
+                SlotRef::Thunk(t) => {
                     let (tir, tenv) = (t.ir.clone(), t.env.clone());
                     self.collect_unchanged_cov(&tir, &tenv, cm, out, depth + 1)
                 }

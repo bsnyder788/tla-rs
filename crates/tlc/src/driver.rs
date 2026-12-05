@@ -1781,7 +1781,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
     } else {
         let mut irs = vec![];
         for (ir, env) in &p.init_preds {
-            if env.0.is_some() && has_free_locals(ir) {
+            if !env.is_empty() && has_free_locals(ir) {
                 // Keep the conjunct's own context (Java: each init Action has a Context).
                 let c = Ir::new(IrKind::Closed(ir.clone(), env.clone()), ir.span, ir.module);
                 c.primed

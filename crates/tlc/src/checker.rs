@@ -1135,12 +1135,7 @@ pub fn action_info(spec: &Spec, a: &Action) -> Arc<crate::debug::frame::ActInfo>
         static CACHE: std::cell::RefCell<Vec<(usize, usize, Arc<crate::debug::frame::ActInfo>)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
-    let env_key = a
-        .env
-        .0
-        .as_ref()
-        .map(|n| Arc::as_ptr(n) as *const u8 as usize)
-        .unwrap_or(0);
+    let env_key = a.env.raw_ptr();
     let key = (
         Arc::as_ptr(&a.ir) as usize ^ env_key.rotate_left(17),
         spec as *const Spec as usize ^ Arc::as_ptr(&a.dbg_ctx) as usize,
@@ -2350,7 +2345,19 @@ impl<'a> Borrowed<'a> {
 }
 
 impl Checker {
-    pub fn new(m: Model) -> Self {
+    pub fn new(mut m: Model) -> Self {
+        for a in &mut m.actions {
+            a.env.make_immortal();
+        }
+        for (_, _, e) in &mut m.invariants {
+            e.make_immortal();
+        }
+        for (_, _, e) in &mut m.implied_actions {
+            e.make_immortal();
+        }
+        for (_, _, e) in &mut m.implied_inits {
+            e.make_immortal();
+        }
         let bfs_ctx = Arc::new((m.spec.clone(), Arc::default(), Arc::default()));
         Checker {
             parent_fp: ParentFp::default(),

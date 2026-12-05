@@ -931,19 +931,7 @@ pub fn fill_ctx(g: &mut Inner) {
 
 /// If `env` is `base` with nodes pushed on top, the number of slots pushed.
 fn env_extends(env: &Env, base: &Env) -> Option<usize> {
-    let mut n = 0usize;
-    let mut cur = env.0.as_ref();
-    loop {
-        match (cur, base.0.as_ref()) {
-            (None, None) => return Some(n),
-            (Some(c), Some(b)) if Arc::ptr_eq(c, b) => return Some(n),
-            (Some(c), _) => {
-                n += c.slots.len();
-                cur = c.next.0.as_ref();
-            }
-            (None, Some(_)) => return None,
-        }
-    }
+    env.slots_above(base)
 }
 
 /// The first `n` slots of `env` (innermost first) with their names.
@@ -951,30 +939,23 @@ pub(crate) fn take_slots<'a>(
     env: &'a Env,
     n: usize,
     names: &[String],
-) -> Vec<(&'a crate::eval::Slot, String, usize)> {
+) -> Vec<(crate::eval::SlotRef<'a>, String, usize)> {
     let mut out = vec![];
     let hidden = ENUM_LETS.with(|e| e.borrow().clone());
-    let mut k = 0usize;
-    let mut cur = env.0.as_ref();
-    'outer: while let Some(node) = cur {
+    for (k, (addr, s)) in env.iter_slots_with_ptr().enumerate() {
+        if k >= n {
+            break;
+        }
         // Tool.getNextStates/getInitStates do not bind a LET's definitions
         // in the context (they are evaluated where they are referenced).
-        let skip = hidden.contains(&(Arc::as_ptr(node) as *const u8 as usize));
-        for s in node.slots.iter().rev() {
-            if k >= n {
-                break 'outer;
-            }
-            if !skip {
-                let name = if k < names.len() {
-                    names[names.len() - 1 - k].clone()
-                } else {
-                    String::new()
-                };
-                out.push((s, name, k));
-            }
-            k += 1;
+        if !hidden.contains(&addr) {
+            let name = if k < names.len() {
+                names[names.len() - 1 - k].clone()
+            } else {
+                String::new()
+            };
+            out.push((s, name, k));
         }
-        cur = node.next.0.as_ref();
     }
     out
 }
@@ -993,21 +974,7 @@ pub fn enum_let(env: &Env, n: usize) -> Option<EnumLet> {
     if !attached() {
         return None;
     }
-    let mut k = 0;
-    let mut pushed = 0;
-    let mut cur = env.0.as_ref();
-    ENUM_LETS.with(|e| {
-        let mut e = e.borrow_mut();
-        while let Some(node) = cur {
-            if k >= n {
-                break;
-            }
-            e.push(Arc::as_ptr(node) as *const u8 as usize);
-            pushed += 1;
-            k += node.slots.len();
-            cur = node.next.0.as_ref();
-        }
-    });
+    let pushed = ENUM_LETS.with(|e| env.push_node_ptrs(n, &mut e.borrow_mut()));
     Some(EnumLet(pushed))
 }
 

@@ -548,16 +548,15 @@ pub fn contains_box(e: &P) -> bool {
 pub fn fresh_env(env: &Env) -> Env {
     let mut slots = vec![];
     for n in env.iter_slots() {
-        slots.push(match n.resolved() {
-            Slot::Val(v) => Slot::Val(v.clone()),
-            Slot::Fwd(..) => unreachable!("resolved() never yields Fwd"),
-            Slot::Thunk(t) => Slot::Thunk(Thunk {
+        slots.push(match n {
+            crate::eval::SlotRef::Val(v) => Slot::Val(v.clone()),
+            crate::eval::SlotRef::Thunk(t) => Slot::Thunk(Thunk {
                 ir: t.ir.clone(),
                 env: fresh_env(&t.env),
                 cache: OnceLock::new(),
                 cm: crate::coverage::NONE,
             }),
-            Slot::Let(defs, j, _) => Slot::Let(defs.clone(), *j, Default::default()),
+            crate::eval::SlotRef::Let(defs, j, _) => Slot::Let(defs.clone(), j, Default::default()),
         });
     }
     let mut e = Env::empty();

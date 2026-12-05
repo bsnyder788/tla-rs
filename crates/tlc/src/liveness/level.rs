@@ -4,7 +4,7 @@
 //! Levels: 0 = constant, 1 = state, 2 = action, 3 = temporal.
 
 use crate::compile::Spec;
-use crate::eval::{Env, Slot};
+use crate::eval::Env;
 use crate::ir::*;
 use std::collections::HashMap;
 
@@ -24,8 +24,8 @@ pub struct Leveler<'a> {
 }
 
 /// Get the env slot `k` (0 = innermost) if it exists.
-fn env_slot(env: &Env, k: usize) -> Option<&Slot> {
-    env.try_slot(k).map(|s| s.resolved())
+fn env_slot(env: &Env, k: usize) -> Option<crate::eval::SlotRef<'_>> {
+    env.try_slot(k)
 }
 
 impl<'a> Leveler<'a> {
@@ -83,15 +83,15 @@ impl<'a> Leveler<'a> {
             None => return 0,
         };
         match slot {
-            Slot::Val(_) | Slot::Fwd(..) => 0,
-            Slot::Thunk(t) => {
+            crate::eval::SlotRef::Val(_) => 0,
+            crate::eval::SlotRef::Thunk(t) => {
                 let (ir, tenv) = (t.ir.clone(), t.env.clone());
                 self.level(&ir, &tenv)
             }
-            Slot::Let(defs, j, _) => {
+            crate::eval::SlotRef::Let(defs, j, _) => {
                 let n = defs.len();
                 let def_env = env.drop_n(k - (n - 1 - j));
-                let d = defs[*j].clone();
+                let d = defs[j].clone();
                 if let Some((bs, b)) = &d.fcn {
                     let mut st2 = vec![];
                     return self.bounds_body(bs, b, &def_env, &mut st2);

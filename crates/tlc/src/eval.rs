@@ -11,18 +11,165 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 // ------------------------------------------------------------------ env
 
-#[derive(Clone, Default, Debug)]
-pub struct Env(pub Option<Arc<EnvNode>>);
+const ENV_TAG_SLOTS: usize = 0b001;
+const ENV_TAG_IMMORTAL: usize = 0b010;
+const ENV_PTR_MASK: usize = !0b111;
 
-/// An environment node holding one or more slots in a single allocation
-/// (`Arc<EnvNodeOf<[Slot; K]>>` coerces to `Arc<EnvNode>`). A call's arguments
-/// are pushed as one node. `slots[len - 1]` is the innermost slot.
-#[derive(Debug)]
-pub struct EnvNodeOf<S: ?Sized> {
-    pub next: Env,
-    pub slots: S,
+/// Compact persistent environment (8-byte tagged pointer):
+/// - `0`: empty environment.
+/// - tag `0b000`: [`ValNode`] (32 bytes, single value binding — supports in-place
+///   [`Env::replace_top`] mutation when uniquely owned in quantifier loops).
+/// - tag `0b001`: [`SlotsNodeOf<K>`] (`K` in `1..=4`, multi-slot node for operator
+///   calls, thunks, and LET definitions).
+/// - bit `0b010`: immortal flag (e.g. `Action.env` — zero atomic refcount ops and
+///   zero heap dereferences on `Clone`/`Drop`).
+#[derive(Default)]
+pub struct Env(usize);
+
+impl std::fmt::Debug for Env {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Env({:#x})", self.0)
+    }
 }
-pub type EnvNode = EnvNodeOf<[Slot]>;
+
+impl Clone for Env {
+    #[inline]
+    fn clone(&self) -> Self {
+        if self.0 != 0 && (self.0 & ENV_TAG_IMMORTAL) == 0 {
+            let rc = (self.0 & ENV_PTR_MASK) as *const std::sync::atomic::AtomicUsize;
+            unsafe { (*rc).fetch_add(1, std::sync::atomic::Ordering::Relaxed) };
+        }
+        Env(self.0)
+    }
+}
+
+impl Drop for Env {
+    #[inline]
+    fn drop(&mut self) {
+        if self.0 != 0 && (self.0 & ENV_TAG_IMMORTAL) == 0 {
+            let rc = (self.0 & ENV_PTR_MASK) as *const std::sync::atomic::AtomicUsize;
+            if unsafe { (*rc).fetch_sub(1, std::sync::atomic::Ordering::Release) } == 1 {
+                drop_env_slow(self.0);
+            }
+        }
+    }
+}
+
+/// Thin reference-counted handle to a `SlotsNode` (used by `Slot::Fwd`).
+pub struct SlotsRef(usize);
+
+impl std::fmt::Debug for SlotsRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SlotsRef({:#x})", self.0)
+    }
+}
+
+impl SlotsRef {
+    #[inline]
+    unsafe fn from_raw_inc(raw: usize) -> Self {
+        debug_assert!(raw != 0 && (raw & ENV_TAG_SLOTS) != 0);
+        if (raw & ENV_TAG_IMMORTAL) == 0 {
+            let rc = (raw & ENV_PTR_MASK) as *const std::sync::atomic::AtomicUsize;
+            unsafe { (*rc).fetch_add(1, std::sync::atomic::Ordering::Relaxed) };
+        }
+        SlotsRef(raw)
+    }
+
+    #[inline]
+    fn slot(&self, i: usize) -> &Slot {
+        let base = (self.0 & ENV_PTR_MASK) as *const u8;
+        unsafe {
+            let len = (*base.cast::<SlotsHeader>()).len;
+            debug_assert!(i < len);
+            let slots = base.add(std::mem::size_of::<SlotsHeader>()).cast::<Slot>();
+            &*slots.add(i)
+        }
+    }
+}
+
+impl Clone for SlotsRef {
+    #[inline]
+    fn clone(&self) -> Self {
+        unsafe { Self::from_raw_inc(self.0) }
+    }
+}
+
+impl Drop for SlotsRef {
+    #[inline]
+    fn drop(&mut self) {
+        if (self.0 & ENV_TAG_IMMORTAL) == 0 {
+            let rc = (self.0 & ENV_PTR_MASK) as *const std::sync::atomic::AtomicUsize;
+            if unsafe { (*rc).fetch_sub(1, std::sync::atomic::Ordering::Release) } == 1 {
+                drop_env_slow(self.0);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct ValNode {
+    rc: std::sync::atomic::AtomicUsize,
+    next: Env,
+    val: Value,
+}
+
+#[repr(C)]
+struct SlotsHeader {
+    rc: std::sync::atomic::AtomicUsize,
+    next: Env,
+    len: usize,
+}
+
+#[repr(C)]
+struct SlotsNodeOf<const K: usize> {
+    hdr: SlotsHeader,
+    slots: [Slot; K],
+}
+
+#[cold]
+#[inline(never)]
+fn drop_env_slow(mut raw: usize) {
+    // Iterative drop so deep Env chains cannot overflow the stack.
+    loop {
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        let ptr = (raw & ENV_PTR_MASK) as *mut u8;
+        let next = if (raw & ENV_TAG_SLOTS) == 0 {
+            let mut node = unsafe { Box::from_raw(ptr.cast::<ValNode>()) };
+            std::mem::replace(&mut node.next, Env(0))
+        } else {
+            let len = unsafe { (*ptr.cast::<SlotsHeader>()).len };
+            match len {
+                1 => {
+                    let mut n = unsafe { Box::from_raw(ptr.cast::<SlotsNodeOf<1>>()) };
+                    std::mem::replace(&mut n.hdr.next, Env(0))
+                }
+                2 => {
+                    let mut n = unsafe { Box::from_raw(ptr.cast::<SlotsNodeOf<2>>()) };
+                    std::mem::replace(&mut n.hdr.next, Env(0))
+                }
+                3 => {
+                    let mut n = unsafe { Box::from_raw(ptr.cast::<SlotsNodeOf<3>>()) };
+                    std::mem::replace(&mut n.hdr.next, Env(0))
+                }
+                4 => {
+                    let mut n = unsafe { Box::from_raw(ptr.cast::<SlotsNodeOf<4>>()) };
+                    std::mem::replace(&mut n.hdr.next, Env(0))
+                }
+                _ => unreachable!("invalid SlotsNode len"),
+            }
+        };
+        let next_raw = next.0;
+        std::mem::forget(next);
+        if next_raw == 0 || (next_raw & ENV_TAG_IMMORTAL) != 0 {
+            return;
+        }
+        let next_rc = (next_raw & ENV_PTR_MASK) as *const std::sync::atomic::AtomicUsize;
+        if unsafe { (*next_rc).fetch_sub(1, std::sync::atomic::Ordering::Release) } != 1 {
+            return;
+        }
+        raw = next_raw;
+    }
+}
 
 #[derive(Debug)]
 pub enum Slot {
@@ -35,16 +182,31 @@ pub enum Slot {
     /// The same argument as the `Thunk` slot it points to (node, index): an
     /// argument passed straight through to another operator, sharing its
     /// cache like a shared `LazyValue`. Never points at a `Fwd`.
-    Fwd(Arc<EnvNode>, u32),
+    Fwd(SlotsRef, u32),
+}
+
+/// Borrowed view of a resolved environment slot (with `Fwd` already followed).
+#[derive(Clone, Copy, Debug)]
+pub enum SlotRef<'a> {
+    Val(&'a Value),
+    Thunk(&'a Thunk),
+    Let(&'a Arc<Vec<LetDef>>, usize, &'a LetCache),
 }
 
 impl Slot {
     /// The slot, following a `Fwd` to the argument it shares.
     #[inline]
-    pub fn resolved(&self) -> &Slot {
+    pub fn resolved(&self) -> SlotRef<'_> {
         match self {
-            Slot::Fwd(n, i) => &n.slots[*i as usize],
-            s => s,
+            Slot::Val(v) => SlotRef::Val(v),
+            Slot::Thunk(t) => SlotRef::Thunk(t),
+            Slot::Let(defs, j, cache) => SlotRef::Let(defs, *j, cache),
+            Slot::Fwd(n, i) => match n.slot(*i as usize) {
+                Slot::Val(v) => SlotRef::Val(v),
+                Slot::Thunk(t) => SlotRef::Thunk(t),
+                Slot::Let(defs, j, cache) => SlotRef::Let(defs, *j, cache),
+                Slot::Fwd(..) => unreachable!("Fwd never points at Fwd"),
+            },
         }
     }
 }
@@ -57,6 +219,14 @@ pub struct Thunk {
     /// The cost model of the call site (`LazyValue.cm`; coverage only).
     pub cm: u32,
 }
+
+const _: () = assert!(std::mem::size_of::<Env>() == 8);
+const _: () = assert!(std::mem::size_of::<ValNode>() == 32);
+const _: () = assert!(std::mem::size_of::<SlotsHeader>() == 24);
+const _: () = assert!(std::mem::size_of::<Slot>() <= 56);
+const _: () = assert!(std::mem::offset_of!(SlotsNodeOf<1>, slots) == 24);
+const _: () = assert!(std::mem::align_of::<ValNode>() >= 8);
+const _: () = assert!(std::mem::align_of::<SlotsNodeOf<1>>() >= 8);
 
 /// The cached value of a LET definition, and the cost model of the LET
 /// expression (`LazyValue.cm`; coverage only).
@@ -100,135 +270,352 @@ fn cur_cm() -> u32 {
 }
 
 impl Env {
+    #[inline]
     pub fn empty() -> Env {
-        Env(None)
+        Env(0)
     }
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.0.is_none()
+        self.0 == 0
+    }
+    /// Mark this environment immortal so cloning/dropping it (and any clones
+    /// derived from it, such as `Action.env` across workers) performs zero
+    /// atomic refcount operations.
+    pub fn make_immortal(&mut self) {
+        if self.0 != 0 && (self.0 & ENV_TAG_IMMORTAL) == 0 {
+            // `self` already owns 1 reference count; setting TAG_IMMORTAL
+            // leaks that count so the node (and its `next` chain) stays alive
+            // forever without any shared mutation.
+            self.0 |= ENV_TAG_IMMORTAL;
+        }
     }
     #[inline]
     pub fn push(&self, v: Value) -> Env {
-        self.push_slot(Slot::Val(v))
+        let p = Box::into_raw(Box::new(ValNode {
+            rc: std::sync::atomic::AtomicUsize::new(1),
+            next: self.clone(),
+            val: v,
+        }));
+        Env(p as usize)
+    }
+    /// Replace the value in the top `ValNode` in place if uniquely owned (rc == 1),
+    /// avoiding heap allocation and `next` refcount traffic across quantifier iterations.
+    /// Falls back to allocating a fresh `ValNode` if a closure/thunk captured `self`.
+    #[inline]
+    pub fn replace_top(&mut self, v: Value) {
+        debug_assert!(self.0 != 0 && (self.0 & ENV_TAG_SLOTS) == 0);
+        if (self.0 & ENV_TAG_IMMORTAL) == 0 {
+            let ptr = (self.0 & ENV_PTR_MASK) as *mut ValNode;
+            if unsafe { (*ptr).rc.load(std::sync::atomic::Ordering::Acquire) } == 1 {
+                unsafe { (*ptr).val = v };
+                return;
+            }
+        }
+        let next = unsafe { &*((self.0 & ENV_PTR_MASK) as *const ValNode) }
+            .next
+            .clone();
+        *self = next.push(v);
     }
     #[inline]
     pub fn push_slot(&self, slot: Slot) -> Env {
-        let n: Arc<EnvNode> = Arc::new(EnvNodeOf {
-            next: self.clone(),
-            slots: [slot],
-        });
-        Env(Some(n))
+        match slot {
+            Slot::Val(v) => self.push(v),
+            other => self.push_array([other]),
+        }
     }
-    /// Push a prepared multi-slot node (its `next` must be `self`).
+    /// Push `K` slots (`K` in `1..=4`, outermost first) as one node.
     #[inline]
-    pub fn push_node<const K: usize>(&self, node: EnvNodeOf<[Slot; K]>) -> Env {
-        debug_assert!(
-            matches!((&node.next.0, &self.0), (None, None))
-                || matches!((&node.next.0, &self.0), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
-        );
-        let n: Arc<EnvNode> = Arc::new(node);
-        Env(Some(n))
+    fn push_array<const K: usize>(&self, slots: [Slot; K]) -> Env {
+        debug_assert!((1..=4).contains(&K));
+        let p = Box::into_raw(Box::new(SlotsNodeOf {
+            hdr: SlotsHeader {
+                rc: std::sync::atomic::AtomicUsize::new(1),
+                next: self.clone(),
+                len: K,
+            },
+            slots,
+        }));
+        Env((p as usize) | ENV_TAG_SLOTS)
     }
     /// Push `slots` (outermost first) as one node (several nodes for long lists).
     pub fn push_slots(&self, mut slots: Vec<Slot>) -> Env {
-        let next = self.clone();
-        let n: Arc<EnvNode> = match slots.len() {
-            0 => return next,
-            1 => return next.push_slot(slots.pop().unwrap()),
+        match slots.len() {
+            0 => self.clone(),
+            1 => self.push_slot(slots.pop().unwrap()),
             2 => {
                 let b = slots.pop().unwrap();
                 let a = slots.pop().unwrap();
-                Arc::new(EnvNodeOf {
-                    next,
-                    slots: [a, b],
-                })
+                self.push_array([a, b])
             }
             3 => {
                 let c = slots.pop().unwrap();
                 let b = slots.pop().unwrap();
                 let a = slots.pop().unwrap();
-                Arc::new(EnvNodeOf {
-                    next,
-                    slots: [a, b, c],
-                })
+                self.push_array([a, b, c])
             }
             4 => {
                 let d = slots.pop().unwrap();
                 let c = slots.pop().unwrap();
                 let b = slots.pop().unwrap();
                 let a = slots.pop().unwrap();
-                Arc::new(EnvNodeOf {
-                    next,
-                    slots: [a, b, c, d],
-                })
+                self.push_array([a, b, c, d])
             }
             _ => {
                 let rest = slots.split_off(4);
-                return next.push_slots(slots).push_slots(rest);
+                self.push_slots(slots).push_slots(rest)
             }
-        };
-        Env(Some(n))
-    }
-    /// Node and index of slot `k` (0 = innermost).
-    #[inline]
-    fn locate(&self, mut k: usize) -> (&Arc<EnvNode>, usize) {
-        let mut cur = self.0.as_ref().expect("env underflow");
-        loop {
-            let n = cur.slots.len();
-            if k < n {
-                return (cur, n - 1 - k);
-            }
-            k -= n;
-            cur = cur.next.0.as_ref().expect("env underflow");
         }
     }
-    /// Slot `k` (0 = innermost), as stored.
+    /// Slot `k` (0 = innermost), following a `Fwd` to the argument it shares.
     #[inline]
-    pub fn slot(&self, k: usize) -> &Slot {
-        let (n, i) = self.locate(k);
-        &n.slots[i]
-    }
-    /// Slot `k`, following a `Fwd` to the argument it shares.
-    #[inline]
-    pub fn resolved(&self, k: usize) -> &Slot {
-        self.slot(k).resolved()
-    }
-    /// Slot `k` if it exists.
-    pub fn try_slot(&self, mut k: usize) -> Option<&Slot> {
-        let mut cur = self.0.as_ref()?;
+    pub fn resolved(&self, mut k: usize) -> SlotRef<'_> {
+        let mut cur = self.0;
         loop {
-            let n = cur.slots.len();
-            if k < n {
-                return Some(&cur.slots[n - 1 - k]);
+            debug_assert!(cur != 0, "env underflow");
+            if (cur & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*((cur & ENV_PTR_MASK) as *const ValNode) };
+                if k == 0 {
+                    return SlotRef::Val(&node.val);
+                }
+                k -= 1;
+                cur = node.next.0;
+            } else {
+                let base = (cur & ENV_PTR_MASK) as *const u8;
+                let hdr = unsafe { &*base.cast::<SlotsHeader>() };
+                let n = hdr.len;
+                if k < n {
+                    let slot = unsafe {
+                        &*base
+                            .add(std::mem::size_of::<SlotsHeader>())
+                            .cast::<Slot>()
+                            .add(n - 1 - k)
+                    };
+                    return slot.resolved();
+                }
+                k -= n;
+                cur = hdr.next.0;
             }
-            k -= n;
-            cur = cur.next.0.as_ref()?;
         }
+    }
+    /// Slot `k` (0 = innermost), as stored (alias for `resolved` since callers
+    /// only inspect `Val`/`Thunk`/`Let`).
+    #[inline]
+    pub fn slot(&self, k: usize) -> SlotRef<'_> {
+        self.resolved(k)
+    }
+    /// Slot `k` if it exists (resolved).
+    pub fn try_slot(&self, mut k: usize) -> Option<SlotRef<'_>> {
+        let mut cur = self.0;
+        while cur != 0 {
+            if (cur & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*((cur & ENV_PTR_MASK) as *const ValNode) };
+                if k == 0 {
+                    return Some(SlotRef::Val(&node.val));
+                }
+                k -= 1;
+                cur = node.next.0;
+            } else {
+                let base = (cur & ENV_PTR_MASK) as *const u8;
+                let hdr = unsafe { &*base.cast::<SlotsHeader>() };
+                let n = hdr.len;
+                if k < n {
+                    let slot = unsafe {
+                        &*base
+                            .add(std::mem::size_of::<SlotsHeader>())
+                            .cast::<Slot>()
+                            .add(n - 1 - k)
+                    };
+                    return Some(slot.resolved());
+                }
+                k -= n;
+                cur = hdr.next.0;
+            }
+        }
+        None
     }
     /// A slot for re-pushing slot `k` elsewhere (sharing a lazy argument's
     /// cache instead of copying it).
-    pub fn share(&self, k: usize) -> Slot {
-        let (n, i) = self.locate(k);
-        match &n.slots[i] {
-            Slot::Val(v) => Slot::Val(v.clone()),
-            Slot::Thunk(_) => Slot::Fwd(n.clone(), i as u32),
-            Slot::Fwd(t, j) => Slot::Fwd(t.clone(), *j),
-            Slot::Let(..) => unreachable!("LET slots are not re-pushed"),
+    pub fn share(&self, mut k: usize) -> Slot {
+        let mut cur = self.0;
+        loop {
+            debug_assert!(cur != 0, "env underflow");
+            if (cur & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*((cur & ENV_PTR_MASK) as *const ValNode) };
+                if k == 0 {
+                    return Slot::Val(node.val.clone());
+                }
+                k -= 1;
+                cur = node.next.0;
+            } else {
+                let base = (cur & ENV_PTR_MASK) as *const u8;
+                let hdr = unsafe { &*base.cast::<SlotsHeader>() };
+                let n = hdr.len;
+                if k < n {
+                    let i = n - 1 - k;
+                    let slot = unsafe {
+                        &*base
+                            .add(std::mem::size_of::<SlotsHeader>())
+                            .cast::<Slot>()
+                            .add(i)
+                    };
+                    return match slot {
+                        Slot::Val(v) => Slot::Val(v.clone()),
+                        Slot::Thunk(_) => {
+                            Slot::Fwd(unsafe { SlotsRef::from_raw_inc(cur) }, i as u32)
+                        }
+                        Slot::Fwd(t, j) => Slot::Fwd(t.clone(), *j),
+                        Slot::Let(..) => unreachable!("LET slots are not re-pushed"),
+                    };
+                }
+                k -= n;
+                cur = hdr.next.0;
+            }
+        }
+    }
+    /// Raw node address (0 if empty), for cache keys / debugger identity.
+    #[inline]
+    pub fn raw_ptr(&self) -> usize {
+        self.0 & ENV_PTR_MASK
+    }
+    /// If `self` is `base` with nodes pushed on top, the number of slots pushed.
+    pub fn slots_above(&self, base: &Env) -> Option<usize> {
+        let target = base.0 & ENV_PTR_MASK;
+        let mut n = 0usize;
+        let mut cur = self.0;
+        loop {
+            if (cur & ENV_PTR_MASK) == target {
+                return Some(n);
+            }
+            if cur == 0 {
+                return None;
+            }
+            if (cur & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*((cur & ENV_PTR_MASK) as *const ValNode) };
+                n += 1;
+                cur = node.next.0;
+            } else {
+                let hdr = unsafe { &*((cur & ENV_PTR_MASK) as *const SlotsHeader) };
+                n += hdr.len;
+                cur = hdr.next.0;
+            }
         }
     }
     /// All slots, innermost first.
-    pub fn iter_slots(&self) -> impl Iterator<Item = &Slot> {
-        let mut cur = self.0.as_ref();
-        let mut i = cur.map(|n| n.slots.len()).unwrap_or(0);
+    pub fn iter_slots(&self) -> impl Iterator<Item = SlotRef<'_>> {
+        let mut cur = self.0;
+        let mut i = if cur == 0 {
+            0
+        } else if (cur & ENV_TAG_SLOTS) == 0 {
+            1
+        } else {
+            unsafe { (*((cur & ENV_PTR_MASK) as *const SlotsHeader)).len }
+        };
         std::iter::from_fn(move || loop {
-            let n = cur?;
+            if cur == 0 {
+                return None;
+            }
+            if (cur & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*((cur & ENV_PTR_MASK) as *const ValNode) };
+                cur = node.next.0;
+                i = if cur == 0 {
+                    0
+                } else if (cur & ENV_TAG_SLOTS) == 0 {
+                    1
+                } else {
+                    unsafe { (*((cur & ENV_PTR_MASK) as *const SlotsHeader)).len }
+                };
+                return Some(SlotRef::Val(&node.val));
+            }
+            let base = (cur & ENV_PTR_MASK) as *const u8;
             if i > 0 {
                 i -= 1;
-                return Some(&n.slots[i]);
+                let slot = unsafe {
+                    &*base
+                        .add(std::mem::size_of::<SlotsHeader>())
+                        .cast::<Slot>()
+                        .add(i)
+                };
+                return Some(slot.resolved());
             }
-            cur = n.next.0.as_ref();
-            i = cur.map(|n| n.slots.len()).unwrap_or(0);
+            let hdr = unsafe { &*base.cast::<SlotsHeader>() };
+            cur = hdr.next.0;
+            i = if cur == 0 {
+                0
+            } else if (cur & ENV_TAG_SLOTS) == 0 {
+                1
+            } else {
+                unsafe { (*((cur & ENV_PTR_MASK) as *const SlotsHeader)).len }
+            };
         })
+    }
+    /// All slots with their node's raw address, innermost first (for the debugger).
+    pub fn iter_slots_with_ptr(&self) -> impl Iterator<Item = (usize, SlotRef<'_>)> {
+        let mut cur = self.0;
+        let mut i = if cur == 0 {
+            0
+        } else if (cur & ENV_TAG_SLOTS) == 0 {
+            1
+        } else {
+            unsafe { (*((cur & ENV_PTR_MASK) as *const SlotsHeader)).len }
+        };
+        std::iter::from_fn(move || loop {
+            if cur == 0 {
+                return None;
+            }
+            let addr = cur & ENV_PTR_MASK;
+            if (cur & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*(addr as *const ValNode) };
+                cur = node.next.0;
+                i = if cur == 0 {
+                    0
+                } else if (cur & ENV_TAG_SLOTS) == 0 {
+                    1
+                } else {
+                    unsafe { (*((cur & ENV_PTR_MASK) as *const SlotsHeader)).len }
+                };
+                return Some((addr, SlotRef::Val(&node.val)));
+            }
+            let base = addr as *const u8;
+            if i > 0 {
+                i -= 1;
+                let slot = unsafe {
+                    &*base
+                        .add(std::mem::size_of::<SlotsHeader>())
+                        .cast::<Slot>()
+                        .add(i)
+                };
+                return Some((addr, slot.resolved()));
+            }
+            let hdr = unsafe { &*base.cast::<SlotsHeader>() };
+            cur = hdr.next.0;
+            i = if cur == 0 {
+                0
+            } else if (cur & ENV_TAG_SLOTS) == 0 {
+                1
+            } else {
+                unsafe { (*((cur & ENV_PTR_MASK) as *const SlotsHeader)).len }
+            };
+        })
+    }
+    /// Record the addresses of the top nodes covering `n` slots (for the debugger).
+    pub fn push_node_ptrs(&self, n: usize, out: &mut Vec<usize>) -> usize {
+        let mut k = 0;
+        let mut pushed = 0;
+        let mut cur = self.0;
+        while cur != 0 && k < n {
+            out.push(cur & ENV_PTR_MASK);
+            pushed += 1;
+            if (cur & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*((cur & ENV_PTR_MASK) as *const ValNode) };
+                k += 1;
+                cur = node.next.0;
+            } else {
+                let hdr = unsafe { &*((cur & ENV_PTR_MASK) as *const SlotsHeader) };
+                k += hdr.len;
+                cur = hdr.next.0;
+            }
+        }
+        pushed
     }
     /// Environment with the top `k` entries dropped. `k` must end on a node
     /// boundary (it does for every use: LET groups are pushed one slot per
@@ -236,10 +623,17 @@ impl Env {
     pub fn drop_n(&self, mut k: usize) -> Env {
         let mut cur = self;
         while k > 0 {
-            let n = cur.0.as_ref().expect("env underflow");
-            assert!(k >= n.slots.len(), "drop_n into the middle of an env node");
-            k -= n.slots.len();
-            cur = &n.next;
+            debug_assert!(cur.0 != 0, "env underflow");
+            if (cur.0 & ENV_TAG_SLOTS) == 0 {
+                let node = unsafe { &*((cur.0 & ENV_PTR_MASK) as *const ValNode) };
+                k -= 1;
+                cur = &node.next;
+            } else {
+                let hdr = unsafe { &*((cur.0 & ENV_PTR_MASK) as *const SlotsHeader) };
+                assert!(k >= hdr.len, "drop_n into the middle of an env node");
+                k -= hdr.len;
+                cur = &hdr.next;
+            }
         }
         cur.clone()
     }
@@ -1157,8 +1551,8 @@ pub(crate) fn filter_pred_err(spec: &Spec, p: &IrRef, v: &Value) -> EvalError {
 /// Look up a local slot, forcing thunks / LET definitions.
 pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
     match env.resolved(k) {
-        Slot::Val(v) => Ok(v.clone()),
-        Slot::Thunk(t) => {
+        SlotRef::Val(v) => Ok(v.clone()),
+        SlotRef::Thunk(t) => {
             // TLC's LazyValue also caches a constant-level argument while the
             // initial states are computed (visible in the coverage counts).
             let constant = crate::coverage::on()
@@ -1183,8 +1577,7 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
             }
             Ok(v)
         }
-        Slot::Fwd(..) => unreachable!("resolved() never yields Fwd"),
-        Slot::Let(defs, j, cache) => {
+        SlotRef::Let(defs, j, cache) => {
             if !ctx.primed {
                 if let Some(v) = cache.get() {
                     if !is_nocache(v) {
@@ -1194,7 +1587,7 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
             }
             let n = defs.len();
             let def_env = env.drop_n(k - (n - 1 - j));
-            let d = &defs[*j];
+            let d = &defs[j];
             let v = crate::coverage::with_cur(cache.cm, || match &d.fcn {
                 Some((bounds, body)) => {
                     if crate::coverage::on() {
@@ -1758,8 +2151,16 @@ fn bind_names(
     if n == 0 {
         return for_each_binding(ctx, rest, env, f);
     }
-    for e in elems.iter() {
-        let env2 = env.push(e.clone());
+    let mut iter = elems.iter();
+    let Some(first) = iter.next() else {
+        return Ok(true);
+    };
+    let mut env2 = env.push(first.clone());
+    if !bind_names(ctx, n - 1, elems, rest, &env2, f)? {
+        return Ok(false);
+    }
+    for e in iter {
+        env2.replace_top(e.clone());
         if !bind_names(ctx, n - 1, elems, rest, &env2, f)? {
             return Ok(false);
         }
@@ -1788,24 +2189,15 @@ pub fn bind_args_onto(
         [a] => base.push_slot(f(a)?),
         [a, b] => {
             let (x, y) = (f(a)?, f(b)?);
-            base.push_node(EnvNodeOf {
-                next: base.clone(),
-                slots: [x, y],
-            })
+            base.push_array([x, y])
         }
         [a, b, c] => {
             let (x, y, z) = (f(a)?, f(b)?, f(c)?);
-            base.push_node(EnvNodeOf {
-                next: base.clone(),
-                slots: [x, y, z],
-            })
+            base.push_array([x, y, z])
         }
         [a, b, c, d] => {
             let (x, y, z, w) = (f(a)?, f(b)?, f(c)?, f(d)?);
-            base.push_node(EnvNodeOf {
-                next: base.clone(),
-                slots: [x, y, z, w],
-            })
+            base.push_array([x, y, z, w])
         }
         _ => base.push_slots(args.iter().map(f).collect::<VResult<Vec<_>>>()?),
     })
@@ -1839,7 +2231,7 @@ fn arg_slot(ctx: &Ctx, a: &IrRef, env: &Env, nocache: bool) -> VResult<Slot> {
         return Ok(match &a.kind {
             IrKind::Lit(v) if !crate::coverage::is_appl(a) => Slot::Val(v.clone()),
             IrKind::Local(k) => match env.resolved(*k) {
-                Slot::Val(v) if nocache => Slot::Val(v.clone()),
+                SlotRef::Val(v) if nocache => Slot::Val(v.clone()),
                 // A passed-through primed argument must not be cached.
                 _ if slot_primed(env, *k, 0) => {
                     let c = OnceLock::new();
@@ -1854,13 +2246,13 @@ fn arg_slot(ctx: &Ctx, a: &IrRef, env: &Env, nocache: bool) -> VResult<Slot> {
     Ok(match &a.kind {
         IrKind::Lit(v) => Slot::Val(v.clone()),
         IrKind::Local(k) => match env.resolved(*k) {
-            Slot::Val(v) => Slot::Val(v.clone()),
+            SlotRef::Val(v) => Slot::Val(v.clone()),
             // Keep thunks and LET definitions lazy (they may denote
             // not-yet-assigned or primed variables); a passed-through
             // argument shares the original's cache.
-            Slot::Thunk(t) if nocache => thunk(&t.ir, OnceLock::new()).with_env(t.env.clone()),
-            Slot::Thunk(_) | Slot::Fwd(..) => env.share(*k),
-            Slot::Let(..) => thunk(a, OnceLock::new()),
+            SlotRef::Thunk(t) if nocache => thunk(&t.ir, OnceLock::new()).with_env(t.env.clone()),
+            SlotRef::Thunk(_) => env.share(*k),
+            SlotRef::Let(..) => thunk(a, OnceLock::new()),
         },
         // A state variable argument stays an expression (it may be primed
         // in the body, e.g. `Foo(a) == a' = ...`); its current value is
@@ -1886,17 +2278,17 @@ fn slot_primed(env: &Env, k: usize, depth: usize) -> bool {
     if depth > 64 {
         return true;
     }
-    match env.try_slot(k).map(|s| s.resolved()) {
-        Some(Slot::Thunk(t)) => {
+    match env.try_slot(k) {
+        Some(SlotRef::Thunk(t)) => {
             t.ir.is_primed()
                 || match &t.ir.kind {
                     IrKind::Local(k2) => slot_primed(&t.env, *k2, depth + 1),
                     _ => false,
                 }
         }
-        Some(Slot::Let(defs, j, _)) => {
+        Some(SlotRef::Let(defs, j, _)) => {
             let n = defs.len();
-            let b = &defs[*j].body;
+            let b = &defs[j].body;
             b.is_primed()
                 || match &b.kind {
                     IrKind::Local(k2) => slot_primed(&env.drop_n(k - (n - 1 - j)), *k2, depth + 1),
@@ -2649,7 +3041,7 @@ pub fn cov_normalize_cost(v: &Value) {
 fn op_arg_body(ctx: &Ctx, env: &Env, k: usize) -> Option<(IrRef, Env)> {
     let _ = ctx;
     let (ir, e) = match env.resolved(k) {
-        Slot::Thunk(t) => (t.ir.clone(), t.env.clone()),
+        SlotRef::Thunk(t) => (t.ir.clone(), t.env.clone()),
         _ => return None,
     };
     op_arg_ir(&ir, &e, 0)
@@ -2662,7 +3054,7 @@ fn op_arg_ir(ir: &IrRef, env: &Env, depth: usize) -> Option<(IrRef, Env)> {
     match &ir.kind {
         IrKind::Lambda(_, body) => Some((body.clone(), env.clone())),
         IrKind::Local(k) => match env.resolved(*k) {
-            Slot::Thunk(t) => op_arg_ir(&t.ir.clone(), &t.env.clone(), depth + 1),
+            SlotRef::Thunk(t) => op_arg_ir(&t.ir.clone(), &t.env.clone(), depth + 1),
             _ => None,
         },
         _ => None,
@@ -2915,12 +3307,12 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         })),
         LocalOpRef(k) => {
             match env.slot(*k) {
-                Slot::Let(defs, j, _) => {
+                SlotRef::Let(defs, j, _) => {
                     let n = defs.len();
                     let def_env = env.drop_n(*k - (n - 1 - j));
                     Ok(Value::op(Closure {
                         spec: ctx.spec.clone(),
-                        kind: ClosureKind::Let(defs.clone(), *j, def_env),
+                        kind: ClosureKind::Let(defs.clone(), j, def_env),
                         s0: ctx.s0.snapshot(),
                         s1: ctx.s1.snapshot(),
                     }))
@@ -3088,9 +3480,19 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                     // OPCODE_sso: inVal.elements() to the end.
                     crate::covcost::direct(&set, false, u64::MAX);
                 }
+                let mut env_slot: Option<Env> = None;
                 for x in set.elements()? {
-                    let e = match b {
-                        BoundIr::Names(..) => env.push(x.clone()),
+                    let pv = match b {
+                        BoundIr::Names(..) => {
+                            let e = match env_slot.as_mut() {
+                                Some(e) => {
+                                    e.replace_top(x.clone());
+                                    e
+                                }
+                                None => env_slot.insert(env.push(x.clone())),
+                            };
+                            eval(ctx, p, e)?
+                        }
                         BoundIr::Tuple(n, _) => {
                             let t = x.as_seq()?.ok_or_else(|| {
                                 gen_err(format!("Attempted to bind a tuple pattern to non-tuple {}", ppr(&x)))
@@ -3102,10 +3504,9 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                             for v in t.iter() {
                                 e = e.push(v.clone());
                             }
-                            e
+                            eval(ctx, p, &e)?
                         }
                     };
-                    let pv = eval(ctx, p, &e)?;
                     let Value::Bool(pb) = pv else {
                         return Err(filter_pred_err(ctx.spec, p, &pv));
                     };
@@ -3452,16 +3853,16 @@ pub fn pop_enabled_binding() {
 /// capturing such an environment need a state snapshot.
 fn env_needs_state(env: &Env) -> bool {
     for slot in env.iter_slots() {
-        match slot.resolved() {
-            Slot::Val(_) | Slot::Fwd(..) => {}
-            Slot::Thunk(t) => {
+        match slot {
+            SlotRef::Val(_) => {}
+            SlotRef::Thunk(t) => {
                 let cached = matches!(t.cache.get(), Some(v) if !is_nocache(v));
                 if !cached && (t.ir.uses_state() || t.ir.is_primed()) {
                     return true;
                 }
             }
-            Slot::Let(defs, j, _) => {
-                let d = &defs[*j];
+            SlotRef::Let(defs, j, _) => {
+                let d = &defs[j];
                 if d.body.uses_state() || d.body.is_primed() {
                     return true;
                 }
@@ -3488,12 +3889,12 @@ pub fn push_let(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
 
 fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> {
     match env.slot(k) {
-        Slot::Let(defs, j, _) => {
+        SlotRef::Let(defs, j, _) => {
             let n = defs.len();
             let def_env = env.drop_n(k - (n - 1 - j));
             // The arguments, bound on top of the definition env.
             let e = bind_args_onto(ctx, args, env, &def_env, false)?;
-            eval(ctx, &defs[*j].body, &e)
+            eval(ctx, &defs[j].body, &e)
         }
         _ => {
             let f = lookup(ctx, env, k)?;
@@ -4121,7 +4522,7 @@ fn eval_lazy_builtin(ctx: &Ctx, b: Bi, args: &[IrRef], env: &Env) -> Option<VRes
             // (tlcEval2 returns null and Tool evaluates the TLA+ definition).
             None => eval(ctx, &args[0], env),
         },
-        Bi::TLCEval if !args[0].uses_state() && env.0.is_none() => (|| {
+        Bi::TLCEval if !args[0].uses_state() && env.is_empty() => (|| {
             // TLCEval.tlcEvalConst: the value of a constant-level expression is
             // stored in the semantic graph (computed once).
             let k = Arc::as_ptr(&args[0]) as *const u8 as usize;
