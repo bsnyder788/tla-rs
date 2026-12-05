@@ -7,131 +7,218 @@
 //! them on every update, and reading the object (which shares that line) stalls as well. In
 //! Java, sharing a reference costs nothing.
 //!
-//! A `VArc` is an `Arc` with a flag: once [`VArc::make_immortal`] has been called, the
-//! object is never freed (one reference is leaked) and clones and drops no longer touch the
-//! count: a clone copies the pointer, a drop does nothing. Values that live for the whole
-//! run (constant definitions, the configuration's values, the initial states) are made
-//! immortal before the workers start ([`crate::value::Value::make_immortal`]).
+//! `VArc` is a custom reference-counted pointer with a 16-byte header (`strong`, `weak`):
 //!
-//! Everything else behaves as `std::sync::Arc` (which it wraps): `Weak` references, counts,
-//! `make_mut`.
+//! 1. The high bit of `strong` (`IMMORTAL_BIT`) marks an object immortal once
+//!    [`VArc::make_immortal`] (or automatic promotion at [`PROMOTE_AT`]) has been called.
+//!    `IMMORTAL_GUARD` (bit below `IMMORTAL_BIT`) is set alongside it so racing
+//!    `fetch_sub(1)` calls can never underflow and clear `IMMORTAL_BIT`.
+//! 2. Mortal clones use a single `Relaxed` `fetch_add(1)` and check the returned old count
+//!    against `PROMOTE_AT`, avoiding `Arc::strong_count`'s extra `Acquire` load.
+//! 3. `Deref` is a direct pointer offset with zero masking or branching.
+//!
+//! Everything else behaves as `std::sync::Arc`: `VWeak` references, counts, `make_mut`.
 
+use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
-struct Imm<T> {
-    /// Set once (never cleared) by `make_immortal`.
-    immortal: AtomicBool,
-    data: T,
+/// High bit of `strong`: set once (never cleared) when the object becomes immortal.
+const IMMORTAL_BIT: usize = 1 << (usize::BITS - 1);
+/// Guard bit below `IMMORTAL_BIT`: set together with `IMMORTAL_BIT` so racing `fetch_sub(1)`
+/// can never underflow and clear `IMMORTAL_BIT`.
+const IMMORTAL_GUARD: usize = 1 << (usize::BITS - 2);
+const IMMORTAL_MARK: usize = IMMORTAL_BIT | IMMORTAL_GUARD;
+/// Maximum mortal strong count (stays strictly below `IMMORTAL_GUARD`).
+const MAX_REFCOUNT: usize = (1 << (usize::BITS - 3)) - 1;
+
+/// Reference count at which a clone makes the object immortal (see [`VArc::clone_slow`]).
+const PROMOTE_AT: usize = 1 << 12;
+/// At most this many objects are made immortal by automatic promotion.
+const PROMOTE_MAX: usize = 1 << 16;
+static PROMOTED: AtomicUsize = AtomicUsize::new(0);
+
+#[repr(C)]
+struct VArcInner<T> {
+    strong: AtomicUsize,
+    weak: AtomicUsize,
+    data: ManuallyDrop<T>,
 }
 
-pub struct VArc<T>(ManuallyDrop<Arc<Imm<T>>>);
+pub struct VArc<T> {
+    ptr: NonNull<VArcInner<T>>,
+    _marker: PhantomData<VArcInner<T>>,
+}
+
+unsafe impl<T: Send + Sync> Send for VArc<T> {}
+unsafe impl<T: Send + Sync> Sync for VArc<T> {}
 
 impl<T> VArc<T> {
     #[inline]
     pub fn new(data: T) -> Self {
-        VArc(ManuallyDrop::new(Arc::new(Imm { immortal: AtomicBool::new(false), data })))
+        let boxed = Box::new(VArcInner {
+            strong: AtomicUsize::new(1),
+            weak: AtomicUsize::new(1),
+            data: ManuallyDrop::new(data),
+        });
+        VArc {
+            // SAFETY: Box::into_raw is always non-null.
+            ptr: unsafe { NonNull::new_unchecked(Box::into_raw(boxed)) },
+            _marker: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    fn inner(&self) -> &VArcInner<T> {
+        // SAFETY: `self.ptr` is valid for the lifetime of `self`.
+        unsafe { self.ptr.as_ref() }
     }
 
     #[inline]
     fn is_immortal(&self) -> bool {
-        // Relaxed: the flag only ever goes from false to true, and an object made immortal
-        // is never freed; a thread that still sees `false` counts a clone or drop normally,
-        // which at worst leaves the count of an immortal object too high.
-        self.0.immortal.load(Ordering::Relaxed)
+        (self.inner().strong.load(Ordering::Relaxed) as isize) < 0
     }
 
     /// Never free this object, and stop counting its references (see the module doc).
     /// Call it before the object is shared with other threads (cheaper, not required).
+    #[inline]
     pub fn make_immortal(this: &Self) {
-        if !this.is_immortal() {
-            // The leaked reference keeps the count above zero for good: pointer copies made
-            // from now on (see `Clone`) stay valid.
-            std::mem::forget(Arc::clone(&this.0));
-            this.0.immortal.store(true, Ordering::Release);
+        let inner = this.inner();
+        if (inner.strong.load(Ordering::Relaxed) as isize) >= 0 {
+            // Idempotent even under concurrent calls; IMMORTAL_GUARD prevents any racing
+            // `fetch_sub(1)` from clearing IMMORTAL_BIT.
+            inner.strong.fetch_or(IMMORTAL_MARK, Ordering::Release);
         }
     }
 
+    #[inline]
     pub fn is_immortal_value(this: &Self) -> bool {
         this.is_immortal()
     }
 
     #[inline]
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
+        a.ptr == b.ptr
     }
 
     /// The address of the data (stable while any reference exists).
     #[inline]
     pub fn as_ptr(this: &Self) -> *const T {
-        &this.0.data as *const T
+        &*this.inner().data as *const T
     }
 
+    #[inline]
     pub fn strong_count(this: &Self) -> usize {
-        Arc::strong_count(&this.0)
+        this.inner().strong.load(Ordering::Acquire) & !IMMORTAL_BIT
     }
 
     pub fn downgrade(this: &Self) -> VWeak<T> {
-        VWeak(Arc::downgrade(&this.0))
+        let inner = this.inner();
+        let mut cur = inner.weak.load(Ordering::Relaxed);
+        loop {
+            if cur == usize::MAX {
+                std::hint::spin_loop();
+                cur = inner.weak.load(Ordering::Relaxed);
+                continue;
+            }
+            match inner.weak.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return VWeak { ptr: this.ptr, _marker: PhantomData },
+                Err(next) => cur = next,
+            }
+        }
     }
 
     /// `Arc::make_mut`: the data, copied first unless this is the only reference.
+    #[inline]
     pub fn make_mut(this: &mut Self) -> &mut T
     where
         T: Clone,
     {
-        if this.is_immortal() || Arc::get_mut(&mut this.0).is_none() {
-            *this = VArc::new(this.0.data.clone());
+        let inner = this.inner();
+        let is_unique = if inner.strong.load(Ordering::Relaxed) == 1
+            && inner
+                .weak
+                .compare_exchange(1, usize::MAX, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        {
+            let unique = inner.strong.load(Ordering::Acquire) == 1;
+            inner.weak.store(1, Ordering::Release);
+            unique
+        } else {
+            false
+        };
+        if !is_unique {
+            *this = VArc::new(T::clone(&**this));
         }
-        &mut Arc::get_mut(&mut this.0).expect("unique").data
+        // SAFETY: `this` is now guaranteed to be the sole strong reference (with no
+        // weak references).
+        unsafe { &mut (*this.ptr.as_ptr()).data }
+    }
+
+    /// Slow path for `Clone`: handles automatic promotion at `PROMOTE_AT`.
+    #[cold]
+    #[inline(never)]
+    fn clone_slow(ptr: NonNull<VArcInner<T>>, old: usize) {
+        if (old as isize) < 0 {
+            return;
+        }
+        if old > MAX_REFCOUNT {
+            std::process::abort();
+        }
+        if PROMOTED.fetch_add(1, Ordering::Relaxed) < PROMOTE_MAX {
+            let inner = unsafe { ptr.as_ref() };
+            inner.strong.fetch_or(IMMORTAL_MARK, Ordering::Release);
+        }
+    }
+
+    /// Slow path for `Drop`: runs when the last mortal strong reference is dropped.
+    #[cold]
+    #[inline(never)]
+    unsafe fn drop_slow(ptr: NonNull<VArcInner<T>>) {
+        // Synchronize with all previous Release decrements before dropping `data`.
+        fence(Ordering::Acquire);
+        unsafe {
+            ManuallyDrop::drop(&mut (*ptr.as_ptr()).data);
+            // Fast path: if no VWeak exists, avoid an atomic RMW on `weak`.
+            if (*ptr.as_ptr()).weak.load(Ordering::Acquire) == 1
+                || (*ptr.as_ptr()).weak.fetch_sub(1, Ordering::Release) == 1
+            {
+                fence(Ordering::Acquire);
+                drop(Box::from_raw(ptr.as_ptr()));
+            }
+        }
     }
 }
 
 impl<T> Clone for VArc<T> {
     #[inline]
     fn clone(&self) -> Self {
-        if self.is_immortal() {
-            // SAFETY: a bitwise copy of the `Arc` that is never dropped (`Drop` skips
-            // immortal objects); the object it points to is never freed, because
-            // `make_immortal` leaked a counted reference to it.
-            VArc(ManuallyDrop::new(unsafe { std::ptr::read(&*self.0) }))
-        } else {
-            if Arc::strong_count(&self.0) >= PROMOTE_AT {
-                Self::promote(self);
+        let inner = self.inner();
+        if (inner.strong.load(Ordering::Relaxed) as isize) >= 0 {
+            let old = inner.strong.fetch_add(1, Ordering::Relaxed);
+            if old >= PROMOTE_AT {
+                Self::clone_slow(self.ptr, old);
             }
-            VArc(ManuallyDrop::new(Arc::clone(&self.0)))
         }
-    }
-}
-
-/// Reference count at which a clone makes the object immortal (see [`VArc::promote`]).
-const PROMOTE_AT: usize = 1 << 12;
-/// At most this many objects are made immortal by [`VArc::promote`].
-const PROMOTE_MAX: usize = 1 << 16;
-static PROMOTED: AtomicUsize = AtomicUsize::new(0);
-
-impl<T> VArc<T> {
-    /// Make a widely shared object immortal. A value that many states share unchanged
-    /// (a variable's value that later steps keep) is cloned and dropped by all the
-    /// workers, and its count becomes the hottest cache line of the run. With
-    /// `PROMOTE_AT` live references the leaked object is small next to the memory that
-    /// refers to it; `PROMOTE_MAX` bounds what is leaked in all.
-    #[cold]
-    #[inline(never)]
-    fn promote(this: &Self) {
-        if PROMOTED.fetch_add(1, Ordering::Relaxed) < PROMOTE_MAX {
-            Self::make_immortal(this);
-        }
+        VArc { ptr: self.ptr, _marker: PhantomData }
     }
 }
 
 impl<T> Drop for VArc<T> {
     #[inline]
     fn drop(&mut self) {
-        if !self.is_immortal() {
-            // SAFETY: dropped exactly once, here.
-            unsafe { ManuallyDrop::drop(&mut self.0) }
+        let inner = self.inner();
+        if (inner.strong.load(Ordering::Relaxed) as isize) >= 0
+            && inner.strong.fetch_sub(1, Ordering::Release) == 1
+        {
+            // SAFETY: `strong` just transitioned from 1 to 0, so we are the last strong ref.
+            unsafe { Self::drop_slow(self.ptr) };
         }
     }
 }
@@ -140,25 +227,27 @@ impl<T> std::ops::Deref for VArc<T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
-        &self.0.data
+        &self.inner().data
     }
 }
 
 impl<T> AsRef<T> for VArc<T> {
+    #[inline]
     fn as_ref(&self) -> &T {
-        &self.0.data
+        &self.inner().data
     }
 }
 
 impl<T> std::borrow::Borrow<T> for VArc<T> {
+    #[inline]
     fn borrow(&self) -> &T {
-        &self.0.data
+        &self.inner().data
     }
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for VArc<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.data.fmt(f)
+        (**self).fmt(f)
     }
 }
 
@@ -170,7 +259,7 @@ impl<T: Default> Default for VArc<T> {
 
 impl<T: PartialEq> PartialEq for VArc<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.0.data == other.0.data
+        **self == **other
     }
 }
 
@@ -178,7 +267,7 @@ impl<T: Eq> Eq for VArc<T> {}
 
 impl<T: std::hash::Hash> std::hash::Hash for VArc<T> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.data.hash(state)
+        (**self).hash(state)
     }
 }
 
@@ -188,22 +277,60 @@ impl<T> From<T> for VArc<T> {
     }
 }
 
-/// A weak reference to a [`VArc`] (`std::sync::Weak`).
-pub struct VWeak<T>(Weak<Imm<T>>);
+/// A weak reference to a [`VArc`].
+pub struct VWeak<T> {
+    ptr: NonNull<VArcInner<T>>,
+    _marker: PhantomData<VArcInner<T>>,
+}
+
+unsafe impl<T: Send + Sync> Send for VWeak<T> {}
+unsafe impl<T: Send + Sync> Sync for VWeak<T> {}
 
 impl<T> VWeak<T> {
     pub fn upgrade(&self) -> Option<VArc<T>> {
-        self.0.upgrade().map(|a| VArc(ManuallyDrop::new(a)))
+        let inner = unsafe { self.ptr.as_ref() };
+        let mut cur = inner.strong.load(Ordering::Relaxed);
+        loop {
+            if cur == 0 {
+                return None;
+            }
+            if (cur as isize) < 0 {
+                return Some(VArc { ptr: self.ptr, _marker: PhantomData });
+            }
+            match inner.strong.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(VArc { ptr: self.ptr, _marker: PhantomData }),
+                Err(next) => cur = next,
+            }
+        }
     }
 
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
-        Weak::ptr_eq(&a.0, &b.0)
+        a.ptr == b.ptr
     }
 }
 
 impl<T> Clone for VWeak<T> {
     fn clone(&self) -> Self {
-        VWeak(self.0.clone())
+        let inner = unsafe { self.ptr.as_ref() };
+        inner.weak.fetch_add(1, Ordering::Relaxed);
+        VWeak { ptr: self.ptr, _marker: PhantomData }
+    }
+}
+
+impl<T> Drop for VWeak<T> {
+    fn drop(&mut self) {
+        let inner = unsafe { self.ptr.as_ref() };
+        if inner.weak.fetch_sub(1, Ordering::Release) == 1 {
+            fence(Ordering::Acquire);
+            // SAFETY: `weak` transitioned from 1 to 0; `data` was already dropped when
+            // `strong` reached 0 and released the implicit weak ref.
+            unsafe { drop(Box::from_raw(self.ptr.as_ptr())) };
+        }
     }
 }
 
@@ -246,6 +373,7 @@ mod tests {
         let copies: Vec<_> = (0..100).map(|_| a.clone()).collect();
         assert_eq!(VArc::strong_count(&a), before, "clones are not counted");
         assert!(copies.iter().all(|c| VArc::ptr_eq(c, &a)));
+        assert!(copies.iter().all(|c| VArc::as_ptr(c) == VArc::as_ptr(&a)));
         drop(copies);
         drop(a);
         assert_eq!(drops.load(Ordering::SeqCst), 0, "never freed");
@@ -280,6 +408,17 @@ mod tests {
     }
 
     #[test]
+    fn weak_blocks_make_mut_in_place() {
+        let mut a = VArc::new(vec![1]);
+        let w = VArc::downgrade(&a);
+        let orig_ptr = VArc::as_ptr(&a);
+        VArc::make_mut(&mut a).push(2);
+        assert_ne!(VArc::as_ptr(&a), orig_ptr);
+        assert!(w.upgrade().is_none());
+        assert_eq!(*a, vec![1, 2]);
+    }
+
+    #[test]
     fn concurrent_clones_and_drops() {
         let a = VArc::new(vec![1u64; 16]);
         std::thread::scope(|s| {
@@ -297,5 +436,12 @@ mod tests {
             }
         });
         assert!(VArc::is_immortal_value(&a));
+    }
+
+    #[test]
+    fn size_and_niche() {
+        assert_eq!(std::mem::size_of::<VArc<u64>>(), 8);
+        assert_eq!(std::mem::size_of::<Option<VArc<u64>>>(), 8);
+        assert_eq!(std::mem::size_of::<VWeak<u64>>(), 8);
     }
 }
