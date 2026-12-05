@@ -219,14 +219,17 @@ thread_local! {
 }
 
 /// Inside a set operation: tables loaded while a `Pin` lives are not freed.
-struct Pin {
+/// Reentrant: a nested `pin()` while already pinned is a no-op.
+pub(crate) struct Pin {
     slot: &'static PinSlot,
     /// The slot was taken for this pin only (thread-local storage is gone).
     temporary: bool,
+    /// False if this `Pin` was created while already pinned on this thread.
+    active: bool,
 }
 
 #[inline]
-fn pin() -> Pin {
+pub(crate) fn pin() -> Pin {
     let (slot, temporary) = MY_SLOT
         .try_with(|m| match m.0.get() {
             Some(s) => s,
@@ -239,17 +242,30 @@ fn pin() -> Pin {
         .map(|s| (s, false))
         .unwrap_or_else(|_| (acquire_slot(), true));
     let seq = slot.seq.load(Relaxed);
-    debug_assert!(seq % 2 == 0, "nested fingerprint-set pin");
+    if seq % 2 == 1 {
+        return Pin {
+            slot,
+            temporary: false,
+            active: false,
+        };
+    }
     slot.seq.store(seq.wrapping_add(1), Relaxed);
     // Pairs with the fence in `Shard::grow`: either the grower sees this
     // thread as pinned, or this thread sees the new table.
     fence(SeqCst);
-    Pin { slot, temporary }
+    Pin {
+        slot,
+        temporary,
+        active: true,
+    }
 }
 
 impl Drop for Pin {
     #[inline]
     fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
         let seq = self.slot.seq.load(Relaxed);
         self.slot.seq.store(seq.wrapping_add(1), Release);
         if self.temporary {
@@ -342,21 +358,29 @@ impl FpShards {
     /// `FPSet.put`: true if `fp` was not in the set.
     #[inline]
     pub fn insert(&self, fp: u64) -> bool {
+        let _pin = pin();
+        // SAFETY: `_pin` keeps tables alive for the duration of this call.
+        unsafe { self.insert_pinned(fp) }
+    }
+
+    /// Like [`Self::insert`], when the caller already holds a [`Pin`] on this
+    /// thread (avoids a per-insert `fence(SeqCst)` and TLS lookup).
+    ///
+    /// # Safety
+    /// The calling thread must hold a live [`Pin`] for the entire call.
+    #[inline]
+    pub(crate) unsafe fn insert_pinned(&self, fp: u64) -> bool {
         if let Some(k) = Self::special_flag(fp) {
             return !self.special[k].load(Acquire) && !self.special[k].swap(true, AcqRel);
         }
         let sh = self.shard(fp);
-        let _pin = pin();
         let mut t = sh.table.0.load(Acquire);
         loop {
             let tr = unsafe { &*t };
             match tr.put(fp) {
                 Put::Present => return false,
                 Put::New => {
-                    // SeqCst (with the `growing` flag operations): an insert that
-                    // finds the flag held has its count seen by the holder's
-                    // re-check.
-                    let n = sh.count.0.fetch_add(1, SeqCst) + 1;
+                    let n = sh.count.0.fetch_add(1, Relaxed) + 1;
                     if n > tr.threshold() {
                         self.grow(sh);
                     }
@@ -419,6 +443,9 @@ impl FpShards {
     /// factor. Called while pinned.
     #[cold]
     fn grow(&self, sh: &Shard) {
+        // Orders the caller's `count.fetch_add(1, Relaxed)` before reading
+        // `growing` (pairs with `growing.store(false, SeqCst)` + `count.load(SeqCst)`).
+        fence(SeqCst);
         loop {
             if sh
                 .growing

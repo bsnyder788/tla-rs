@@ -2122,6 +2122,8 @@ struct Par {
     tick: std::cell::Cell<u32>,
     /// A worker thread (false for the main thread's view after the search).
     is_worker: bool,
+    /// True while this worker holds a batch [`crate::fpset::Pin`] in `worker_loop`.
+    fp_pinned: std::cell::Cell<bool>,
 }
 
 /// An action whose first conjunct is `f[k] = "L"`, `f` a state variable and `k`, `"L"`
@@ -2462,7 +2464,12 @@ impl Checker {
                 new
             }
             Some(p) => {
-                let new = p.sh.seen.insert(fp);
+                let new = if p.fp_pinned.get() {
+                    // SAFETY: `fp_pinned` is only true while `worker_loop` holds a live `Pin`.
+                    unsafe { p.sh.seen.insert_pinned(fp) }
+                } else {
+                    p.sh.seen.insert(fp)
+                };
                 if new {
                     p.sh.counts[p.wid]
                         .0
@@ -3596,6 +3603,7 @@ impl Checker {
             claimed: std::cell::Cell::new(false),
             tick: std::cell::Cell::new(0),
             is_worker,
+            fp_pinned: std::cell::Cell::new(false),
         };
         self.par = Some(view(0, false));
         TRACE_CTX.with(|t| {
@@ -3741,47 +3749,62 @@ impl Checker {
         };
         // States taken from the queue in batches (fewer lock round trips).
         let mut inbox: std::collections::VecDeque<QItem> = std::collections::VecDeque::new();
-        loop {
-            if inbox.is_empty() {
-                self.flush_successors();
-                if !sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox) {
-                    break;
-                }
-            }
-            if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
-                // TLCSet("exit", TRUE): ModelChecker.stop() -> finishAll.
-                sh.queue.finish_all();
+        'outer: loop {
+            self.flush_successors();
+            if !sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox) {
                 break;
             }
-            let (cur, cur_idx, level, cur_fp) = inbox.pop_front().expect("non-empty inbox");
-            let r = self.process_state(cur, cur_idx, level, cur_fp);
-            if self
-                .par
-                .as_ref()
-                .is_some_and(|p| p.out.len() >= DEQUEUE_BATCH)
-            {
-                self.flush_successors();
+            // Hold one `FpShards` pin across the whole batch (unpinned before the
+            // next blocking `dequeue_batch` so retired tables can be reclaimed).
+            let _fp_pin = crate::fpset::pin();
+            if let Some(p) = self.par.as_ref() {
+                p.fp_pinned.set(true);
             }
-            let outcome = match r {
-                Ok(None) => continue,
-                Ok(Some(o)) => o,
-                Err(e) => {
-                    if self.claim_error() {
-                        report_failure(&e);
-                        Outcome::Error(e.code.unwrap_or(ec::GENERAL))
-                    } else {
-                        LOST
-                    }
+            let mut stop_outer = false;
+            while let Some((cur, cur_idx, level, cur_fp)) = inbox.pop_front() {
+                if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
+                    // TLCSet("exit", TRUE): ModelChecker.stop() -> finishAll.
+                    sh.queue.finish_all();
+                    stop_outer = true;
+                    break;
                 }
-            };
-            if self.par.as_ref().is_some_and(|p| p.claimed.get()) {
-                *crate::parallel::lock(&sh.result) = Some(ParError {
-                    outcome,
-                    summary_as_success: self.summary_as_success,
-                    skip_summary: self.skip_summary,
-                });
+                let r = self.process_state(cur, cur_idx, level, cur_fp);
+                if self
+                    .par
+                    .as_ref()
+                    .is_some_and(|p| p.out.len() >= DEQUEUE_BATCH)
+                {
+                    self.flush_successors();
+                }
+                let outcome = match r {
+                    Ok(None) => continue,
+                    Ok(Some(o)) => o,
+                    Err(e) => {
+                        if self.claim_error() {
+                            report_failure(&e);
+                            Outcome::Error(e.code.unwrap_or(ec::GENERAL))
+                        } else {
+                            LOST
+                        }
+                    }
+                };
+                if self.par.as_ref().is_some_and(|p| p.claimed.get()) {
+                    *crate::parallel::lock(&sh.result) = Some(ParError {
+                        outcome,
+                        summary_as_success: self.summary_as_success,
+                        skip_summary: self.skip_summary,
+                    });
+                }
+                stop_outer = true;
+                break;
             }
-            break;
+            if let Some(p) = self.par.as_ref() {
+                p.fp_pinned.set(false);
+            }
+            drop(_fp_pin);
+            if stop_outer {
+                break 'outer;
+            }
         }
         // Unexplored states go back to the queue ("states left on queue").
         self.flush_successors();
