@@ -2124,6 +2124,13 @@ struct Par {
     is_worker: bool,
     /// True while this worker holds a batch [`crate::fpset::Pin`] in `worker_loop`.
     fp_pinned: std::cell::Cell<bool>,
+    /// Worker-local trace records buffered until flushed to `sh.traces[wid]`
+    /// (always flushed before pushing `out` to `sh.queue` or on error).
+    trace_buf: Vec<TraceRec>,
+    /// Length of `sh.traces[wid]` as of the last flush (only this worker appends).
+    trace_base: u64,
+    /// True when `TLCExt!Trace` is active and may read `sh.traces` mid-state.
+    tlcext: bool,
 }
 
 /// An action whose first conjunct is `f[k] = "L"`, `f` a state variable and `k`, `"L"`
@@ -2188,7 +2195,7 @@ const IMMORTAL_INIT_STATES: u64 = 10_000;
 
 /// Maximum number of states a worker takes from (or adds to) the shared
 /// queue at once.
-const DEQUEUE_BATCH: usize = 16;
+const DEQUEUE_BATCH: usize = 64;
 
 /// Stack size of the worker threads (deeply recursive specs).
 const WORKER_STACK: usize = 512 << 20;
@@ -2492,15 +2499,33 @@ impl Checker {
     /// `Worker.writeState`: add a trace record, returning its index.
     #[inline]
     fn trace_add(&mut self, parent: u64, fp: u64) -> u64 {
-        match &self.par {
+        match &mut self.par {
             None => {
                 self.trace.push(TraceRec { parent, fp });
                 self.trace.len() as u64 - 1
             }
+            Some(p) if !p.tlcext => {
+                let idx = p.trace_base + p.trace_buf.len() as u64;
+                p.trace_buf.push(TraceRec { parent, fp });
+                ((p.wid as u64) << crate::parallel::TRACE_WORKER_SHIFT) | idx
+            }
             Some(p) => {
                 let mut t = crate::parallel::lock(&p.sh.traces[p.wid].0);
                 t.push(TraceRec { parent, fp });
+                p.trace_base = t.len() as u64;
                 ((p.wid as u64) << crate::parallel::TRACE_WORKER_SHIFT) | (t.len() as u64 - 1)
+            }
+        }
+    }
+
+    #[inline]
+    fn flush_traces(&mut self) {
+        if let Some(p) = &mut self.par {
+            if !p.trace_buf.is_empty() {
+                let mut t = crate::parallel::lock(&p.sh.traces[p.wid].0);
+                t.extend_from_slice(&p.trace_buf);
+                p.trace_base = t.len() as u64;
+                p.trace_buf.clear();
             }
         }
     }
@@ -2509,7 +2534,14 @@ impl Checker {
     fn trace_rec(&self, idx: u64) -> TraceRec {
         match &self.par {
             None => self.trace[idx as usize],
-            Some(p) => p.sh.trace_rec(idx),
+            Some(p) => {
+                let w = (idx >> crate::parallel::TRACE_WORKER_SHIFT) as usize;
+                let local = idx & crate::parallel::TRACE_INDEX_MASK;
+                if w == p.wid && local >= p.trace_base {
+                    return p.trace_buf[(local - p.trace_base) as usize];
+                }
+                p.sh.trace_rec(idx)
+            }
         }
     }
 
@@ -2524,6 +2556,7 @@ impl Checker {
 
     /// Enqueue the successors of the state just explored.
     fn flush_successors(&mut self) {
+        self.flush_traces();
         if let Some(p) = &mut self.par {
             p.sh.queue.enqueue_all(&mut p.out);
         }
@@ -3596,6 +3629,7 @@ impl Checker {
             finished_cv: std::sync::Condvar::new(),
             err_state: std::sync::atomic::AtomicBool::new(false),
         });
+        let tlcext = TRACE_CTX.with(|t| t.borrow().is_some());
         let view = |wid: usize, is_worker: bool| Par {
             sh: sh.clone(),
             wid,
@@ -3604,6 +3638,9 @@ impl Checker {
             tick: std::cell::Cell::new(0),
             is_worker,
             fp_pinned: std::cell::Cell::new(false),
+            trace_buf: Vec::new(),
+            trace_base: crate::parallel::lock(&sh.traces[wid].0).len() as u64,
+            tlcext,
         };
         self.par = Some(view(0, false));
         TRACE_CTX.with(|t| {
@@ -3611,7 +3648,6 @@ impl Checker {
                 t.shared = Some(sh.clone());
             }
         });
-        let tlcext = TRACE_CTX.with(|t| t.borrow().is_some());
         let ctx = mp::ThreadCtx::current();
         let mut periodic_outcome = None;
         let mut results: Vec<std::thread::Result<Stats>> = Vec::with_capacity(n);
@@ -3750,8 +3786,13 @@ impl Checker {
         // States taken from the queue in batches (fewer lock round trips).
         let mut inbox: std::collections::VecDeque<QItem> = std::collections::VecDeque::new();
         'outer: loop {
-            self.flush_successors();
-            if !sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox) {
+            self.flush_traces();
+            let got = if let Some(p) = &mut self.par {
+                p.sh.queue.exchange_batch(&mut p.out, DEQUEUE_BATCH, &mut inbox)
+            } else {
+                sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox)
+            };
+            if !got {
                 break;
             }
             // Hold one `FpShards` pin across the whole batch (unpinned before the
@@ -3761,13 +3802,14 @@ impl Checker {
                 p.fp_pinned.set(true);
             }
             let mut stop_outer = false;
-            while let Some((cur, cur_idx, level, cur_fp)) = inbox.pop_front() {
+            while !inbox.is_empty() {
                 if crate::modules::EXIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
                     // TLCSet("exit", TRUE): ModelChecker.stop() -> finishAll.
                     sh.queue.finish_all();
                     stop_outer = true;
                     break;
                 }
+                let (cur, cur_idx, level, cur_fp) = inbox.pop_front().expect("non-empty inbox");
                 let r = self.process_state(cur, cur_idx, level, cur_fp);
                 if self
                     .par

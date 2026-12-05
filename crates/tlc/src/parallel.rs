@@ -100,8 +100,39 @@ impl<T> StateQueue<T> {
         g.q.extend(items.drain(..));
         self.len.fetch_add(n as u64, Ordering::Relaxed);
         if g.waiting > 0 && !g.stop {
-            self.cv.notify_all();
+            if n == 1 {
+                self.cv.notify_one();
+            } else {
+                self.cv.notify_all();
+            }
         }
+    }
+
+    /// Push `push` into the queue and dequeue up to `max` states into `out`
+    /// under a single lock acquisition (avoids lock-unlock-lock when a
+    /// worker's inbox drains).
+    pub fn exchange_batch(&self, push: &mut Vec<T>, max: usize, out: &mut VecDeque<T>) -> bool {
+        let mut g = lock(&self.inner);
+        if !push.is_empty() {
+            let n = push.len();
+            g.q.extend(push.drain(..));
+            self.len.fetch_add(n as u64, Ordering::Relaxed);
+            if g.waiting > 0 && !g.stop {
+                if n == 1 {
+                    self.cv.notify_one();
+                } else {
+                    self.cv.notify_all();
+                }
+            }
+        }
+        let (mut g, avail) = self.wait_avail(g);
+        if !avail {
+            return false;
+        }
+        let n = (g.q.len() / (2 * self.workers)).clamp(1, max.max(1));
+        out.extend(g.q.drain(..n));
+        self.len.fetch_sub(n as u64, Ordering::Relaxed);
+        true
     }
 
     /// Put states back at the head of the queue (a worker stopped before
