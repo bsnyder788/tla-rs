@@ -1353,20 +1353,57 @@ impl Value {
                 // `a` is not a set: Java dispatches on `a`'s class.
                 Err(non_eq_err(a, b))
             }
-            (a, b) if a.is_fcn_like() && b.is_fcn_like() => {
-                if let Some(r) = fcn_dom_mismatch(a, b)? {
-                    return Ok(r);
+            (Fcn(a), Fcn(b)) => {
+                if a.values.len() != b.values.len() {
+                    return Ok(false);
                 }
-                if let (Some(x), Some(y)) = (a.as_seq_quick(), b.as_seq_quick()) {
-                    if x.len() != y.len() {
-                        return Ok(false);
-                    }
-                    for (p, q) in x.iter().zip(y.iter()) {
-                        if !p.equals(q)? {
+                if a.values.is_empty() {
+                    return Ok(true);
+                }
+                match (&a.domain, &b.domain) {
+                    (FcnDomain::Interval(lo1, hi1), FcnDomain::Interval(lo2, hi2)) => {
+                        if lo1 != lo2 || hi1 != hi2 {
                             return Ok(false);
                         }
                     }
-                    return Ok(true);
+                    (FcnDomain::Values(d1), FcnDomain::Values(d2)) => {
+                        if !VArc::ptr_eq(d1, d2) {
+                            for (x, y) in d1.iter().zip(d2.iter()) {
+                                if !x.equals(y)? {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    }
+                    (FcnDomain::Interval(lo, _), FcnDomain::Values(d))
+                    | (FcnDomain::Values(d), FcnDomain::Interval(lo, _)) => {
+                        for (i, k) in d.iter().enumerate() {
+                            match k {
+                                Value::Int(x) => {
+                                    if *x as i64 != *lo as i64 + i as i64 {
+                                        return Ok(false);
+                                    }
+                                }
+                                _ => {
+                                    return Err(EvalError::new(format!(
+                                        "Attempted to compare an integer with non-integer:\n{}.",
+                                        ppr(k)
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+                for (x, y) in a.values.iter().zip(b.values.iter()) {
+                    if !x.equals(y)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (a, b) if a.is_fcn_like() && b.is_fcn_like() => {
+                if let Some(r) = fcn_dom_mismatch(a, b)? {
+                    return Ok(r);
                 }
                 let (d1, v1) = a.to_fcn_parts()?.unwrap();
                 let (d2, v2) = b.to_fcn_parts()?.unwrap();
@@ -1388,13 +1425,6 @@ impl Value {
                 Ok(true)
             }
             (a, b) => Err(non_eq_err(a, b)),
-        }
-    }
-
-    fn as_seq_quick(&self) -> Option<&VArc<Vec<Value>>> {
-        match self {
-            Value::Tuple(t) => Some(t),
-            _ => None,
         }
     }
 
@@ -1468,6 +1498,55 @@ impl Value {
                 Ok(Ordering::Equal)
             }
             (a, b) if a.is_set() => set_compare(a, b),
+            (Fcn(a), Fcn(b)) => {
+                if a.values.len() != b.values.len() {
+                    return Ok(a.values.len().cmp(&b.values.len()));
+                }
+                if a.values.is_empty() {
+                    return Ok(Ordering::Equal);
+                }
+                match (&a.domain, &b.domain) {
+                    (FcnDomain::Interval(lo1, _), FcnDomain::Interval(lo2, _)) => {
+                        let c = lo1.cmp(lo2);
+                        if c != Ordering::Equal {
+                            return Ok(c);
+                        }
+                    }
+                    (FcnDomain::Values(d1), FcnDomain::Values(d2)) => {
+                        if !VArc::ptr_eq(d1, d2) {
+                            for (x, y) in d1.iter().zip(d2.iter()) {
+                                let c = x.cmp_tlc(y)?;
+                                if c != Ordering::Equal {
+                                    return Ok(c);
+                                }
+                            }
+                        }
+                    }
+                    (FcnDomain::Interval(lo, _), FcnDomain::Values(d)) => {
+                        for (i, y) in d.iter().enumerate() {
+                            let c = Value::Int(lo + i as i32).cmp_tlc(y)?;
+                            if c != Ordering::Equal {
+                                return Ok(c);
+                            }
+                        }
+                    }
+                    (FcnDomain::Values(d), FcnDomain::Interval(lo, _)) => {
+                        for (i, x) in d.iter().enumerate() {
+                            let c = x.cmp_tlc(&Value::Int(lo + i as i32))?;
+                            if c != Ordering::Equal {
+                                return Ok(c);
+                            }
+                        }
+                    }
+                }
+                for (x, y) in a.values.iter().zip(b.values.iter()) {
+                    let c = x.cmp_tlc(y)?;
+                    if c != Ordering::Equal {
+                        return Ok(c);
+                    }
+                }
+                Ok(Ordering::Equal)
+            }
             (a, b) if a.is_fcn_like() && b.is_fcn_like() => {
                 let (d1, v1) = sort_fcn_parts(a)?;
                 let (d2, v2) = sort_fcn_parts(b)?;
@@ -1583,6 +1662,7 @@ impl Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Model(a), Value::Model(b)) => std::ptr::eq(a.0, b.0),
             (Value::Interval(a, b), Value::Interval(c, d)) => a == c && b == d,
             (Value::Set(a), Value::Set(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
                 VArc::ptr_eq(a, b)
@@ -3673,20 +3753,40 @@ fn simple_eq(a: &Value, b: &Value) -> Option<bool> {
         (Value::Int(x), Value::Int(y)) => Some(x == y),
         (Value::Str(x), Value::Str(y)) => Some(x == y),
         (Value::Bool(x), Value::Bool(y)) => Some(x == y),
+        (Value::Model(x), Value::Model(y)) => {
+            if std::ptr::eq(x.0, y.0) {
+                Some(true)
+            } else if x.typ == y.typ || x.typ == 0 || y.typ == 0 {
+                Some(false)
+            } else {
+                None
+            }
+        }
         (Value::Tuple(x), Value::Tuple(y)) => {
             if x.len() != y.len() {
                 return Some(false);
             }
-            let mut eq = true;
             for (p, q) in x.iter().zip(y.iter()) {
-                eq &= match (p, q) {
+                let eq = match (p, q) {
                     (Value::Int(x), Value::Int(y)) => x == y,
                     (Value::Str(x), Value::Str(y)) => x == y,
                     (Value::Bool(x), Value::Bool(y)) => x == y,
+                    (Value::Model(x), Value::Model(y)) => {
+                        if std::ptr::eq(x.0, y.0) {
+                            true
+                        } else if x.typ == y.typ || x.typ == 0 || y.typ == 0 {
+                            false
+                        } else {
+                            return None;
+                        }
+                    }
                     _ => return None,
                 };
+                if !eq {
+                    return Some(false);
+                }
             }
-            Some(eq)
+            Some(true)
         }
         _ => None,
     }
@@ -3729,6 +3829,16 @@ fn member_simple(v: &[Value], elem: &Value) -> Option<bool> {
                 match x {
                     Value::Int(j) if j == i => return Some(true),
                     Value::Int(_) => {}
+                    _ => return None,
+                }
+            }
+            Some(false)
+        }
+        Value::Model(m) => {
+            for x in v {
+                match x {
+                    Value::Model(y) if std::ptr::eq(y.0, m.0) => return Some(true),
+                    Value::Model(y) if y.typ == m.typ || y.typ == 0 || m.typ == 0 => {}
                     _ => return None,
                 }
             }
@@ -3781,8 +3891,15 @@ pub fn find_in_sorted(d: &[Value], arg: &Value) -> VResult<Option<usize>> {
     // contents. A normalized domain's elements are distinct and mutually comparable, so
     // the identical element is the one `equals` finds, and comparing with the others first
     // could not have failed.
-    if let Some(i) = d.iter().position(|x| same_composite(x, arg)) {
-        return Ok(Some(i));
+    if d.len() < 32
+        && matches!(
+            arg,
+            Value::Tuple(_) | Value::Set(_) | Value::Record(_) | Value::Fcn(_)
+        )
+    {
+        if let Some(i) = d.iter().position(|x| same_composite(x, arg)) {
+            return Ok(Some(i));
+        }
     }
     // FcnRcdValue.selectBinarySearch: normalized domains with at least
     // LINEAR_SEARCH_THRESHOLD (32) elements use Arrays.binarySearch with
