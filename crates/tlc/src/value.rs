@@ -619,12 +619,94 @@ impl Value {
     /// kept unnormalized (and only fails when it has to be normalized, e.g. to
     /// be enumerated, compared or fingerprinted); membership in it is decided
     /// by a linear `equals` scan.
-    pub fn set_from(v: Vec<Value>) -> VResult<Value> {
-        let mut w = v.clone();
-        match normalize(&mut w) {
-            Ok(()) => Ok(Value::Set(VArc::new(w))),
-            Err(_) => Ok(Value::lazy(LazySet::Unnorm(v))),
+    pub fn set_from(mut v: Vec<Value>) -> VResult<Value> {
+        let n = v.len();
+        if n <= 1 {
+            return Ok(Value::Set(VArc::new(v)));
         }
+        // Fast check: already strictly sorted (zero extra allocations, zero clones).
+        let mut sorted = true;
+        let mut has_dup = false;
+        for i in 1..n {
+            match v[i - 1].cmp_tlc(&v[i]) {
+                Ok(Ordering::Less) => {}
+                Ok(Ordering::Equal) => {
+                    has_dup = true;
+                }
+                Ok(Ordering::Greater) => {
+                    sorted = false;
+                    break;
+                }
+                Err(_) => return Ok(Value::lazy(LazySet::Unnorm(v))),
+            }
+        }
+        if sorted {
+            if has_dup {
+                let mut w = 1;
+                for r in 1..n {
+                    if v[w - 1].cmp_tlc(&v[r])? != Ordering::Equal {
+                        if w != r {
+                            v.swap(w, r);
+                        }
+                        w += 1;
+                    }
+                }
+                v.truncate(w);
+            }
+            return Ok(Value::Set(VArc::new(v)));
+        }
+        // Sort an index permutation first so `v` stays untouched in construction
+        // order if any elements are mutually incomparable.
+        let mut stack_ord = [0usize; 16];
+        let mut heap_ord: Vec<usize>;
+        let ord: &mut [usize] = if n <= 16 {
+            for i in 0..n {
+                stack_ord[i] = i;
+            }
+            &mut stack_ord[..n]
+        } else {
+            heap_ord = (0..n).collect();
+            &mut heap_ord[..]
+        };
+        let mut ok = true;
+        ord.sort_by(|&a, &b| match v[a].cmp_tlc(&v[b]) {
+            Ok(o) => o,
+            Err(_) => {
+                ok = false;
+                Ordering::Equal
+            }
+        });
+        if !ok {
+            return Ok(Value::lazy(LazySet::Unnorm(v)));
+        }
+        // Apply permutation `ord` in-place so `v[i]` receives original `v[ord[i]]`
+        // (zero extra Vec allocations, zero Value clones).
+        for i in 0..n {
+            if ord[i] == i || ord[i] == usize::MAX {
+                continue;
+            }
+            let mut cur = i;
+            let mut next = ord[cur];
+            while next != i {
+                v.swap(cur, next);
+                ord[cur] = usize::MAX;
+                cur = next;
+                next = ord[cur];
+            }
+            ord[cur] = usize::MAX;
+        }
+        // Dedup adjacent equals in-place.
+        let mut w = 1;
+        for r in 1..n {
+            if v[w - 1].cmp_tlc(&v[r])? != Ordering::Equal {
+                if w != r {
+                    v.swap(w, r);
+                }
+                w += 1;
+            }
+        }
+        v.truncate(w);
+        Ok(Value::Set(VArc::new(v)))
     }
 
     /// `new SetEnumValue(elems, isNorm)`. A normalized set is a
@@ -4113,22 +4195,92 @@ fn sort_fcn_parts(a: &Value) -> VResult<(Vec<Value>, Vec<Value>)> {
 /// function that looks up its argument by a linear `equals` scan and fails
 /// only when it is normalized (DOMAIN, equality, fingerprint, printing).
 pub fn make_fcn(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value> {
-    let (d, v) = match sort_fcn(domain.clone(), values.clone()) {
-        Ok(x) => x,
-        Err(_) => {
-            return Ok(Value::fcn_lambda(UnnormFcn {
-                dom: Value::lazy(LazySet::Unnorm(domain.clone())),
-                keys: domain,
-                values,
-            }))
-        }
-    };
-    // Java builds FcnRcdValues here (they print like tuples/records but are
-    // not TupleValues, e.g. for error messages), with an explicit domain
-    // array even if it is an interval (`intv == null`: DOMAIN is a
-    // SetEnumValue, `{1, 2}`); see [`make_interval_fcn`].
-    if d.is_empty() {
+    let n = domain.len();
+    if n == 0 {
         return Ok(empty_fcn());
+    }
+    if n == 1 {
+        return Ok(Value::Fcn(VArc::new(Fcn {
+            domain: FcnDomain::Values(VArc::new(domain)),
+            values,
+        })));
+    }
+    // Fast check: already sorted (zero extra allocations).
+    let mut already_sorted = true;
+    for i in 1..n {
+        match domain[i - 1].cmp_tlc(&domain[i]) {
+            Ok(Ordering::Greater) => {
+                already_sorted = false;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return Ok(Value::fcn_lambda(UnnormFcn {
+                    dom: Value::lazy(LazySet::Unnorm(domain.clone())),
+                    keys: domain,
+                    values,
+                }));
+            }
+        }
+    }
+    if already_sorted {
+        return Ok(Value::Fcn(VArc::new(Fcn {
+            domain: FcnDomain::Values(VArc::new(domain)),
+            values,
+        })));
+    }
+    if n <= 16 {
+        // Zero-allocation in-place insertion sort for small domains.
+        let mut d = domain;
+        let mut v = values;
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 {
+                match d[j - 1].cmp_tlc(&d[j]) {
+                    Ok(Ordering::Greater) => {
+                        d.swap(j - 1, j);
+                        v.swap(j - 1, j);
+                        j -= 1;
+                    }
+                    Ok(_) => break,
+                    Err(_) => {
+                        return Ok(Value::fcn_lambda(UnnormFcn {
+                            dom: Value::lazy(LazySet::Unnorm(d.clone())),
+                            keys: d,
+                            values: v,
+                        }));
+                    }
+                }
+            }
+        }
+        return Ok(Value::Fcn(VArc::new(Fcn {
+            domain: FcnDomain::Values(VArc::new(d)),
+            values: v,
+        })));
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    let mut ok = true;
+    order.sort_by(|&a, &b| match domain[a].cmp_tlc(&domain[b]) {
+        Ok(o) => o,
+        Err(_) => {
+            ok = false;
+            Ordering::Equal
+        }
+    });
+    if !ok {
+        return Ok(Value::fcn_lambda(UnnormFcn {
+            dom: Value::lazy(LazySet::Unnorm(domain.clone())),
+            keys: domain,
+            values,
+        }));
+    }
+    let mut d_slots: Vec<Option<Value>> = domain.into_iter().map(Some).collect();
+    let mut v_slots: Vec<Option<Value>> = values.into_iter().map(Some).collect();
+    let mut d = Vec::with_capacity(n);
+    let mut v = Vec::with_capacity(n);
+    for idx in order {
+        d.push(d_slots[idx].take().unwrap());
+        v.push(v_slots[idx].take().unwrap());
     }
     Ok(Value::Fcn(VArc::new(Fcn {
         domain: FcnDomain::Values(VArc::new(d)),

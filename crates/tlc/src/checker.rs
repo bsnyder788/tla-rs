@@ -375,12 +375,78 @@ pub struct Possible {
     pub action_level: bool,
 }
 
+/// Compiled symmetry permutation with fixed points removed and O(1) lookup
+/// when model-value `IStr` IDs fall in a compact range.
+#[derive(Clone)]
+pub(crate) struct FastPerm {
+    /// Direct lookup table indexed by `name.0 - base` when compact.
+    base: u32,
+    table: Vec<Option<Value>>,
+    /// Fallback list when `IStr` IDs are sparse.
+    sparse: Vec<(crate::value::IStr, Value)>,
+}
+
+impl FastPerm {
+    fn from_pairs(pairs: &[(Value, Value)]) -> Option<Self> {
+        let mut entries: Vec<(crate::value::IStr, Value)> = Vec::new();
+        for (k, r) in pairs {
+            if let Value::Model(km) = k {
+                // Skip identity mappings (fixed points).
+                if matches!(r, Value::Model(rm) if rm.name == km.name) {
+                    continue;
+                }
+                r.make_immortal();
+                entries.push((km.name, r.clone()));
+            }
+        }
+        if entries.is_empty() {
+            return None;
+        }
+        let min_id = entries.iter().map(|(k, _)| k.0.tok).min().unwrap();
+        let max_id = entries.iter().map(|(k, _)| k.0.tok).max().unwrap();
+        let span = (max_id - min_id) as usize + 1;
+        if span <= 256 {
+            let mut table = vec![None; span];
+            for (k, v) in entries {
+                table[(k.0.tok - min_id) as usize] = Some(v);
+            }
+            Some(FastPerm {
+                base: min_id,
+                table,
+                sparse: Vec::new(),
+            })
+        } else {
+            Some(FastPerm {
+                base: 0,
+                table: Vec::new(),
+                sparse: entries,
+            })
+        }
+    }
+
+    #[inline]
+    fn get(&self, name: crate::value::IStr) -> Option<&Value> {
+        if !self.table.is_empty() {
+            let idx = name.0.tok.wrapping_sub(self.base) as usize;
+            return self.table.get(idx).and_then(|o| o.as_ref());
+        }
+        for (k, v) in &self.sparse {
+            if *k == name {
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Features {
     pub alias: Option<IrRef>,
     pub view: Option<IrRef>,
     /// Symmetry permutations: each maps model values to values.
     pub perms: Vec<Vec<(Value, Value)>>,
+    /// Compiled non-identity permutations built by `set_features`.
+    pub(crate) fast_perms: Vec<FastPerm>,
     pub post_conditions: Vec<PostCond>,
     /// Postconditions given on the command line (`-postCondition`,
     /// `-dumpTrace`; Java: `ParameterizedSpecObj.getPostConditionSpecs`),
@@ -418,12 +484,33 @@ thread_local! {
     static FEATURES_CACHE: std::cell::RefCell<(u64, Arc<Features>)> = std::cell::RefCell::new((0, Arc::default()));
 }
 
-pub fn set_features(f: Features) {
+pub fn set_features(mut f: Features) {
     use std::sync::atomic::Ordering::SeqCst;
-    PLAIN_FP.store(f.perms.is_empty() && f.view.is_none(), SeqCst);
+    f.fast_perms = f
+        .perms
+        .iter()
+        .filter_map(|p| FastPerm::from_pairs(p))
+        .collect();
+    PLAIN_FP.store(f.fast_perms.is_empty() && f.view.is_none(), SeqCst);
     HAS_POSSIBLE.store(!f.possible.is_empty(), SeqCst);
     *FEATURES.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
     FEATURES_GEN.fetch_add(1, SeqCst);
+}
+
+fn with_features<R>(f: impl FnOnce(&Features) -> R) -> R {
+    let g = FEATURES_GEN.load(std::sync::atomic::Ordering::Acquire);
+    FEATURES_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != g {
+            let cur = FEATURES
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_default();
+            *c = (g, cur);
+        }
+        f(&c.1)
+    })
 }
 
 pub fn features() -> Arc<Features> {
@@ -1376,62 +1463,227 @@ pub fn ce_steps(
         .collect()
 }
 
-/// `Value.permute(IMVPerm)`.
-pub fn permute(v: &Value, perm: &[(Value, Value)]) -> VResult<Value> {
-    Ok(match v {
-        Value::Model(m) => {
-            for (k, r) in perm {
-                if let Value::Model(km) = k {
-                    if km.name == m.name {
-                        return Ok(r.clone());
-                    }
+/// Copy-on-write `Value.permute(IMVPerm)`: returns `Ok(None)` when `v` is
+/// unchanged under `perm`, avoiding allocations for unaffected subvalues.
+fn permute_fast(v: &Value, perm: &FastPerm) -> VResult<Option<Value>> {
+    match v {
+        Value::Model(m) => Ok(perm.get(m.name).cloned()),
+        Value::Set(elems) => {
+            let mut out: Option<Vec<Value>> = None;
+            for (i, e) in elems.iter().enumerate() {
+                if let Some(p) = permute_fast(e, perm)? {
+                    let vec = out.get_or_insert_with(|| {
+                        let mut v = Vec::with_capacity(elems.len());
+                        v.extend_from_slice(&elems[..i]);
+                        v
+                    });
+                    vec.push(p);
+                } else if let Some(vec) = out.as_mut() {
+                    vec.push(e.clone());
                 }
             }
-            v.clone()
+            match out {
+                None => Ok(None),
+                Some(vec) => Ok(Some(Value::set_from(vec)?)),
+            }
         }
-        Value::Set(_) | Value::Lazy(_) => {
+        Value::Lazy(_) => {
             // SubsetValue & co.: convertAndCache().permute(perm).
             let elems = v.convert_and_cache()?;
-            let mut out = Vec::with_capacity(elems.len());
-            for e in elems.iter() {
-                out.push(permute(e, perm)?);
+            let mut out: Option<Vec<Value>> = None;
+            for (i, e) in elems.iter().enumerate() {
+                if let Some(p) = permute_fast(e, perm)? {
+                    let vec = out.get_or_insert_with(|| {
+                        let mut v = Vec::with_capacity(elems.len());
+                        v.extend_from_slice(&elems[..i]);
+                        v
+                    });
+                    vec.push(p);
+                } else if let Some(vec) = out.as_mut() {
+                    vec.push(e.clone());
+                }
             }
-            Value::set_from(out)?
+            match out {
+                None => Ok(None),
+                Some(vec) => Ok(Some(Value::set_from(vec)?)),
+            }
         }
         Value::Tuple(t) => {
-            let mut out = Vec::with_capacity(t.len());
-            for e in t.iter() {
-                out.push(permute(e, perm)?);
+            let mut out: Option<Vec<Value>> = None;
+            for (i, e) in t.iter().enumerate() {
+                if let Some(p) = permute_fast(e, perm)? {
+                    let vec = out.get_or_insert_with(|| {
+                        let mut v = Vec::with_capacity(t.len());
+                        v.extend_from_slice(&t[..i]);
+                        v
+                    });
+                    vec.push(p);
+                } else if let Some(vec) = out.as_mut() {
+                    vec.push(e.clone());
+                }
             }
-            Value::tuple(out)
+            Ok(out.map(Value::tuple))
         }
         Value::Record(r) => {
-            let r = r.sorted();
-            let mut fields = Vec::with_capacity(r.names.len());
-            for (n, x) in r.names.iter().zip(r.values.iter()) {
-                fields.push((*n, permute(x, perm)?));
+            let mut vals: Option<Vec<Value>> = None;
+            for (i, x) in r.values.iter().enumerate() {
+                if let Some(p) = permute_fast(x, perm)? {
+                    let vec = vals.get_or_insert_with(|| {
+                        let mut v = Vec::with_capacity(r.values.len());
+                        v.extend_from_slice(&r.values[..i]);
+                        v
+                    });
+                    vec.push(p);
+                } else if let Some(vec) = vals.as_mut() {
+                    vec.push(x.clone());
+                }
             }
-            Value::record(fields)
+            Ok(vals.map(|values| {
+                Value::Record(VArc::new(crate::value::Record {
+                    names: r.names.clone(),
+                    order: r.order.clone(),
+                    values,
+                }))
+            }))
         }
         Value::Fcn(f) => {
-            let mut vals = Vec::with_capacity(f.values.len());
-            for x in &f.values {
-                vals.push(permute(x, perm)?);
+            let mut vals: Option<Vec<Value>> = None;
+            for (i, x) in f.values.iter().enumerate() {
+                if let Some(p) = permute_fast(x, perm)? {
+                    let vec = vals.get_or_insert_with(|| {
+                        let mut v = Vec::with_capacity(f.values.len());
+                        v.extend_from_slice(&f.values[..i]);
+                        v
+                    });
+                    vec.push(p);
+                } else if let Some(vec) = vals.as_mut() {
+                    vec.push(x.clone());
+                }
             }
             match &f.domain {
-                FcnDomain::Interval(lo, _) => make_interval_fcn(*lo, vals),
+                FcnDomain::Interval(lo, _) => Ok(vals.map(|v| make_interval_fcn(*lo, v))),
                 FcnDomain::Values(d) => {
-                    let mut dom = Vec::with_capacity(d.len());
-                    for x in d.iter() {
-                        dom.push(permute(x, perm)?);
+                    let mut dom: Option<Vec<Value>> = None;
+                    for (i, x) in d.iter().enumerate() {
+                        if let Some(p) = permute_fast(x, perm)? {
+                            let vec = dom.get_or_insert_with(|| {
+                                let mut v = Vec::with_capacity(d.len());
+                                v.extend_from_slice(&d[..i]);
+                                v
+                            });
+                            vec.push(p);
+                        } else if let Some(vec) = dom.as_mut() {
+                            vec.push(x.clone());
+                        }
                     }
-                    make_fcn(dom, vals)?
+                    match (dom, vals) {
+                        (None, None) => Ok(None),
+                        (None, Some(values)) => Ok(Some(Value::Fcn(VArc::new(crate::value::Fcn {
+                            domain: f.domain.clone(),
+                            values,
+                        })))),
+                        (Some(d), Some(v)) => Ok(Some(make_fcn(d, v)?)),
+                        (Some(d), None) => Ok(Some(make_fcn(d, f.values.clone())?)),
+                    }
                 }
             }
         }
-        Value::FcnLambda(_) => permute(&v.to_explicit_fcn()?, perm)?,
-        _ => v.clone(),
-    })
+        Value::FcnLambda(_) => {
+            let exp = v.to_explicit_fcn()?;
+            Ok(Some(permute_fast(&exp, perm)?.unwrap_or(exp)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `Value.permute(IMVPerm)`.
+pub fn permute(v: &Value, perm: &[(Value, Value)]) -> VResult<Value> {
+    match FastPerm::from_pairs(perm) {
+        None => Ok(v.clone()),
+        Some(fp) => Ok(permute_fast(v, &fp)?.unwrap_or_else(|| v.clone())),
+    }
+}
+
+/// Fast path for comparing `permute(x, perm)` against `cur` when both are
+/// `Value::Fcn` sharing the same sorted domain `d` (`n <= 32`) that `perm` maps
+/// bijectively onto itself. Rejects `Ordering::Greater` with zero allocations;
+/// otherwise returns `Some((cmp, permuted_fcn))` sharing `d` without sorting.
+fn try_permute_cmp_bijective_fcn(
+    x: &Value,
+    cur: &Value,
+    perm: &FastPerm,
+) -> VResult<Option<(std::cmp::Ordering, Option<Value>)>> {
+    let (Value::Fcn(f), Value::Fcn(g)) = (x, cur) else {
+        return Ok(None);
+    };
+    let (FcnDomain::Values(fd), FcnDomain::Values(gd)) = (&f.domain, &g.domain) else {
+        return Ok(None);
+    };
+    let n = fd.len();
+    if n == 0 || n > 32 || !VArc::ptr_eq(fd, gd) {
+        return Ok(None);
+    }
+    // Check whether `perm` is a bijection on `fd` and compute `src[k] = i` where
+    // `perm(fd[i]) == fd[k]`.
+    let mut src = [u8::MAX; 32];
+    for i in 0..n {
+        let Value::Model(dm) = &fd[i] else {
+            return Ok(None);
+        };
+        match perm.get(dm.name) {
+            None => {
+                if src[i] != u8::MAX {
+                    return Ok(None);
+                }
+                src[i] = i as u8;
+            }
+            Some(Value::Model(pm)) => {
+                let mut found = None;
+                for j in 0..n {
+                    if matches!(&fd[j], Value::Model(m) if m.name == pm.name) {
+                        found = Some(j);
+                        break;
+                    }
+                }
+                let Some(j) = found else {
+                    return Ok(None);
+                };
+                if src[j] != u8::MAX {
+                    return Ok(None);
+                }
+                src[j] = i as u8;
+            }
+            Some(_) => return Ok(None),
+        }
+    }
+    // Pass 1: compare permuted values against `g.values` in sorted domain order,
+    // rejecting on the first `Greater` with zero heap allocations.
+    let mut cmp = std::cmp::Ordering::Equal;
+    for k in 0..n {
+        let si = src[k] as usize;
+        let pv = permute_fast(&f.values[si], perm)?;
+        let p_ref = pv.as_ref().unwrap_or(&f.values[si]);
+        cmp = p_ref.cmp_tlc(&g.values[k])?;
+        if cmp == std::cmp::Ordering::Greater {
+            return Ok(Some((std::cmp::Ordering::Greater, None)));
+        }
+        if cmp == std::cmp::Ordering::Less {
+            break;
+        }
+    }
+    // Pass 2: only reached on `Equal` or `Less` — build the permuted Fcn sharing `f.domain`.
+    let mut values = Vec::with_capacity(n);
+    for k in 0..n {
+        let si = src[k] as usize;
+        values.push(permute_fast(&f.values[si], perm)?.unwrap_or_else(|| f.values[si].clone()));
+    }
+    Ok(Some((
+        cmp,
+        Some(Value::Fcn(VArc::new(crate::value::Fcn {
+            domain: f.domain.clone(),
+            values,
+        }))),
+    )))
 }
 
 /// `TLCStateMut.fingerPrint`: symmetry reduction and VIEW.
@@ -1443,38 +1695,63 @@ pub fn state_fingerprint(spec: &Arc<Spec>, fp64: &Fp64, s: &[Value]) -> VResult<
         }
         return Ok(fp);
     }
-    let f = features();
-    if f.perms.is_empty() && f.view.is_none() {
-        let mut fp = fp64.new_fp();
-        for v in s {
-            fp = v.fingerprint(fp64, fp)?;
+    // Compute symmetry-reduced minimum state (and clone `view` IR if present)
+    // while borrowing `&Features` directly from TLS without cloning `Arc<Features>`.
+    let (min, view) = with_features(|f| -> VResult<(Option<Vec<Value>>, Option<IrRef>)> {
+        if f.fast_perms.is_empty() {
+            return Ok((None, f.view.clone()));
         }
-        return Ok(fp);
-    }
-    let mut min: Option<Vec<Value>> = None;
-    if !f.perms.is_empty() {
-        'next: for perm in &f.perms {
-            let mut vals = Vec::with_capacity(s.len());
+        let mut min: Option<Vec<Value>> = None;
+        let mut cand: Vec<Value> = Vec::with_capacity(s.len());
+        'next: for perm in &f.fast_perms {
+            cand.clear();
             let mut cmp = std::cmp::Ordering::Equal;
             for (j, x) in s.iter().enumerate() {
-                let p = permute(x, perm)?;
                 if cmp == std::cmp::Ordering::Equal {
-                    let cur = min.as_ref().map(|m| &m[j]).unwrap_or(&s[j]);
-                    cmp = p.cmp_tlc(cur)?;
-                    if cmp == std::cmp::Ordering::Greater {
-                        continue 'next;
+                    let cur = min.as_ref().map(|m| &m[j]).unwrap_or(x);
+                    if let Some((c, p_opt)) = try_permute_cmp_bijective_fcn(x, cur, perm)? {
+                        cmp = c;
+                        if cmp == std::cmp::Ordering::Greater {
+                            continue 'next;
+                        }
+                        cand.push(p_opt.unwrap_or_else(|| x.clone()));
+                        continue;
                     }
                 }
-                vals.push(p);
+                let p_opt = permute_fast(x, perm)?;
+                if cmp == std::cmp::Ordering::Equal {
+                    match (&p_opt, &min) {
+                        (None, None) => {
+                            // `x` is unchanged and current min is `s`: equal without comparing.
+                        }
+                        _ => {
+                            let p_ref = p_opt.as_ref().unwrap_or(x);
+                            let cur = min.as_ref().map(|m| &m[j]).unwrap_or(x);
+                            cmp = p_ref.cmp_tlc(cur)?;
+                            if cmp == std::cmp::Ordering::Greater {
+                                continue 'next;
+                            }
+                        }
+                    }
+                }
+                cand.push(p_opt.unwrap_or_else(|| x.clone()));
             }
             if cmp == std::cmp::Ordering::Less {
-                min = Some(vals);
+                match &mut min {
+                    Some(m) => std::mem::swap(m, &mut cand),
+                    None => {
+                        let mut m = Vec::with_capacity(s.len());
+                        std::mem::swap(&mut m, &mut cand);
+                        min = Some(m);
+                    }
+                }
             }
         }
-    }
+        Ok((min, f.view.clone()))
+    })?;
     let vals: &[Value] = min.as_deref().unwrap_or(s);
     let mut fp = fp64.new_fp();
-    match &f.view {
+    match &view {
         None => {
             for v in vals {
                 fp = v.fingerprint(fp64, fp)?;
