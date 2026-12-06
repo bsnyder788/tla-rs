@@ -1133,6 +1133,101 @@ pub fn tlc_eval_const(v: Value) -> VResult<Value> {
     })
 }
 
+/// Try to sort `keys` into an index permutation by `cmp_tlc`. Returns `None` if
+/// any two keys are mutually incomparable (caller falls back to linear `equals`).
+fn sorted_index(keys: &[Value]) -> Option<Vec<usize>> {
+    let n = keys.len();
+    if n < 2 {
+        return Some((0..n).collect());
+    }
+    // Fast check: already sorted (true for normalized Fcn / Tuple domains).
+    let mut already_sorted = true;
+    for i in 1..n {
+        match keys[i - 1].cmp_tlc(&keys[i]) {
+            Ok(std::cmp::Ordering::Greater) => {
+                already_sorted = false;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    if already_sorted {
+        return Some(order);
+    }
+    let mut ok = true;
+    order.sort_by(|&a, &b| match keys[a].cmp_tlc(&keys[b]) {
+        Ok(o) => o,
+        Err(_) => {
+            ok = false;
+            std::cmp::Ordering::Equal
+        }
+    });
+    if ok { Some(order) } else { None }
+}
+
+/// Binary search `keys` via `order` (from [`sorted_index`]) for `target`.
+/// Returns `Ok(Some(orig_idx))` if found, `Ok(None)` if absent, or `Err(())` if
+/// `target` is incomparable with an element (caller falls back to linear `equals`).
+fn bsearch_by_order(keys: &[Value], order: &[usize], target: &Value) -> Result<Option<usize>, ()> {
+    let (mut lo, mut hi) = (0i64, order.len() as i64 - 1);
+    while lo <= hi {
+        let mid = ((lo + hi) as u64 >> 1) as usize;
+        let idx = order[mid];
+        match keys[idx].cmp_tlc(target) {
+            Ok(std::cmp::Ordering::Less) => lo = mid as i64 + 1,
+            Ok(std::cmp::Ordering::Greater) => hi = mid as i64 - 1,
+            Ok(std::cmp::Ordering::Equal) => {
+                return match keys[idx].equals(target) {
+                    Ok(true) => Ok(Some(idx)),
+                    Ok(false) => Ok(None),
+                    Err(_) => Err(()),
+                };
+            }
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(None)
+}
+
+/// Binary search a `cmp_tlc`-sorted slice `keys` for `target`.
+fn bsearch_sorted(keys: &[Value], target: &Value) -> Result<Option<usize>, ()> {
+    let (mut lo, mut hi) = (0i64, keys.len() as i64 - 1);
+    while lo <= hi {
+        let mid = ((lo + hi) as u64 >> 1) as usize;
+        match keys[mid].cmp_tlc(target) {
+            Ok(std::cmp::Ordering::Less) => lo = mid as i64 + 1,
+            Ok(std::cmp::Ordering::Greater) => hi = mid as i64 - 1,
+            Ok(std::cmp::Ordering::Equal) => {
+                return match keys[mid].equals(target) {
+                    Ok(true) => Ok(Some(mid)),
+                    Ok(false) => Ok(None),
+                    Err(_) => Err(()),
+                };
+            }
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(None)
+}
+
+/// Look up `target` in `keys` using `order` when `keys.len() >= 16`, falling back
+/// to exact linear `equals` if `order` is `None` or `target` is incomparable.
+fn find_key(keys: &[Value], order: Option<&[usize]>, target: &Value) -> VResult<Option<usize>> {
+    if let Some(ord) = order {
+        if let Ok(found) = bsearch_by_order(keys, ord, target) {
+            return Ok(found);
+        }
+    }
+    for (j, e) in keys.iter().enumerate() {
+        if target.equals(e)? {
+            return Ok(Some(j));
+        }
+    }
+    Ok(None)
+}
+
 /// `UnionValue.union`.
 fn eval_builtin_union(v: &Value) -> VResult<Value> {
     if is_reducible(v) && !matches!(v, Value::Interval(..)) {
@@ -1141,8 +1236,34 @@ fn eval_builtin_union(v: &Value) -> VResult<Value> {
             matches!(e, Value::Set(_))
                 || matches!(e, Value::Lazy(l) if matches!(&**l, LazySet::Unnorm(_)))
         }) {
-            let mut out: Vec<Value> = vec![];
             let lim = vv_limit(VV_DEFAULT);
+            let mut all: Vec<Value> = vec![];
+            for e in outer.iter() {
+                all.extend(raw_elems(e)?);
+            }
+            if all.len() >= 16 {
+                let mut comparable = true;
+                all.sort_by(|a, b| match a.cmp_tlc(b) {
+                    Ok(o) => o,
+                    Err(_) => {
+                        comparable = false;
+                        std::cmp::Ordering::Equal
+                    }
+                });
+                if comparable {
+                    let mut deduped: Vec<Value> = Vec::with_capacity(all.len());
+                    for x in all {
+                        if let Some(last) = deduped.last() {
+                            if last.equals(&x)? {
+                                continue;
+                            }
+                        }
+                        vv_push(&mut deduped, x, lim)?;
+                    }
+                    return Ok(Value::set_sorted(deduped));
+                }
+            }
+            let mut out: Vec<Value> = vec![];
             for e in outer.iter() {
                 for x in raw_elems(e)? {
                     if !linear_member(&out, &x)? {
@@ -1200,6 +1321,54 @@ fn reducible_cup0(r: &Value, other: &Value) -> VResult<Value> {
     if crate::coverage::on() {
         crate::covcost::cup(r, other);
     }
+    // Fast O(|a| + |b|) sorted two-pointer merge when both sides are normalized sets.
+    if let (Value::Set(a), Value::Set(b)) = (r, other) {
+        if a.is_empty() {
+            return Ok(other.clone());
+        }
+        if b.is_empty() {
+            return Ok(r.clone());
+        }
+        let lim = vv_limit(VV_DEFAULT);
+        if a.len() > lim {
+            return Err(too_many_elements());
+        }
+        let mut out = Vec::with_capacity(a.len() + b.len());
+        let (mut i, mut j) = (0, 0);
+        let mut comparable = true;
+        while i < a.len() && j < b.len() {
+            match a[i].cmp_tlc(&b[j]) {
+                Ok(std::cmp::Ordering::Less) => {
+                    vv_push(&mut out, a[i].clone(), lim)?;
+                    i += 1;
+                }
+                Ok(std::cmp::Ordering::Greater) => {
+                    vv_push(&mut out, b[j].clone(), lim)?;
+                    j += 1;
+                }
+                Ok(std::cmp::Ordering::Equal) => {
+                    vv_push(&mut out, a[i].clone(), lim)?;
+                    i += 1;
+                    j += 1;
+                }
+                Err(_) => {
+                    comparable = false;
+                    break;
+                }
+            }
+        }
+        if comparable {
+            while i < a.len() {
+                vv_push(&mut out, a[i].clone(), lim)?;
+                i += 1;
+            }
+            while j < b.len() {
+                vv_push(&mut out, b[j].clone(), lim)?;
+                j += 1;
+            }
+            return Ok(Value::set_sorted(out));
+        }
+    }
     let elems = raw_elems(r)?;
     if elems.is_empty() {
         return Ok(other.clone());
@@ -1237,9 +1406,74 @@ fn reducible_filter(r: &Value, other: &Value, keep_members: bool) -> VResult<Val
 }
 
 fn reducible_filter0(r: &Value, other: &Value, keep_members: bool) -> VResult<Value> {
+    let lim = vv_limit(VV_DEFAULT);
+    // Fast O(|a| + |b|) sorted two-pointer merge when both sides are normalized sets.
+    if let (Value::Set(a), Value::Set(b)) = (r, other) {
+        if a.is_empty() {
+            return Ok(Value::set_sorted(vec![]));
+        }
+        if b.is_empty() {
+            return Ok(if keep_members {
+                Value::set_sorted(vec![])
+            } else {
+                r.clone()
+            });
+        }
+        // Only use two-pointer merge when sizes are comparable; if `a` is much
+        // smaller than `b`, binary search per element of `a` is faster.
+        if a.len() * 4 >= b.len() {
+            let mut out = Vec::with_capacity(if keep_members {
+                a.len().min(b.len())
+            } else {
+                a.len()
+            });
+            let (mut i, mut j) = (0, 0);
+            let mut comparable = true;
+            while i < a.len() && j < b.len() {
+                match a[i].cmp_tlc(&b[j]) {
+                    Ok(std::cmp::Ordering::Less) => {
+                        if !keep_members {
+                            vv_push(&mut out, a[i].clone(), lim)?;
+                        }
+                        i += 1;
+                    }
+                    Ok(std::cmp::Ordering::Greater) => {
+                        j += 1;
+                    }
+                    Ok(std::cmp::Ordering::Equal) => {
+                        if keep_members {
+                            vv_push(&mut out, a[i].clone(), lim)?;
+                        }
+                        i += 1;
+                        j += 1;
+                    }
+                    Err(_) => {
+                        comparable = false;
+                        break;
+                    }
+                }
+            }
+            if comparable {
+                if !keep_members {
+                    while i < a.len() {
+                        vv_push(&mut out, a[i].clone(), lim)?;
+                        i += 1;
+                    }
+                }
+                return Ok(Value::set_sorted(out));
+            }
+        } else {
+            let mut out = Vec::with_capacity(a.len());
+            for x in a.iter() {
+                if other.member(x)? == keep_members {
+                    vv_push(&mut out, x.clone(), lim)?;
+                }
+            }
+            return Ok(Value::set_sorted(out));
+        }
+    }
     let mut v = vec![];
     // new ValueVec()
-    let lim = vv_limit(VV_DEFAULT);
     let elems = match r {
         Value::Lazy(l) => match &**l {
             LazySet::Unnorm(e) => SetElems::Ref(e),
@@ -1758,15 +1992,13 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             if len1 > lim {
                 return Err(too_many_elements());
             }
+            let ord = if len1 >= 16 && !g.0.is_empty() {
+                sorted_index(&d[..len1])
+            } else {
+                None
+            };
             for (k, x) in g.0.into_iter().zip(g.1) {
-                let mut present = false;
-                for e in d[..len1].iter() {
-                    if k.equals(e)? {
-                        present = true;
-                        break;
-                    }
-                }
-                if !present {
+                if find_key(&d[..len1], ord.as_deref(), &k)?.is_none() {
                     vv_push(&mut d, k, lim)?;
                     v.push(x);
                 }
@@ -1968,18 +2200,64 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             Value::Int(n)
         }
         BagIn | CopiesIn => {
-            let (d, v) = to_fcn(&a[1])?.ok_or_else(|| npe("values", "fcn"))?;
-            for (k, x) in d.iter().zip(v.iter()) {
-                if a[0].equals(k)? {
-                    return match x {
-                        Value::Int(c) => Ok(if b == BagIn {
-                            Value::Bool(*c > 0)
-                        } else {
-                            x.clone()
-                        }),
-                        _ => Err(arg_err("second", b.name(), "bag", &a[1])),
-                    };
+            let found_val: Option<Value> = match &a[1] {
+                Value::Fcn(f) => match &f.domain {
+                    FcnDomain::Interval(lo, hi) => match a[0] {
+                        Value::Int(k) if k >= *lo && k <= *hi => {
+                            Some(f.values[(k as i64 - *lo as i64) as usize].clone())
+                        }
+                        _ => None,
+                    },
+                    FcnDomain::Values(d) => match bsearch_sorted(d, &a[0]) {
+                        Ok(Some(i)) => Some(f.values[i].clone()),
+                        Ok(None) => None,
+                        Err(()) => {
+                            let mut found = None;
+                            for (k, x) in d.iter().zip(f.values.iter()) {
+                                if a[0].equals(k)? {
+                                    found = Some(x.clone());
+                                    break;
+                                }
+                            }
+                            found
+                        }
+                    },
+                },
+                Value::Tuple(t) => match a[0] {
+                    Value::Int(k) if k >= 1 && (k as usize) <= t.len() => {
+                        Some(t[k as usize - 1].clone())
+                    }
+                    _ => None,
+                },
+                Value::Record(r) => match &a[0] {
+                    Value::Str(s) => r
+                        .names
+                        .iter()
+                        .position(|n| n == s)
+                        .map(|i| r.values[i].clone()),
+                    _ => None,
+                },
+                _ => {
+                    let (d, v) = to_fcn(&a[1])?.ok_or_else(|| npe("values", "fcn"))?;
+                    let mut found = None;
+                    for (k, x) in d.iter().zip(v.iter()) {
+                        if a[0].equals(k)? {
+                            found = Some(x.clone());
+                            break;
+                        }
+                    }
+                    found
                 }
+            };
+            if let Some(x) = found_val {
+                return match x {
+                    Value::Int(c) => Ok(if b == BagIn {
+                        Value::Bool(c > 0)
+                    } else {
+                        x
+                    }),
+                    _ => Err(arg_err("second", b.name(), "bag", &a[1])),
+                };
             }
             if b == BagIn {
                 FALSE
@@ -2002,20 +2280,20 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             }
             let (d1, v1) = f1.unwrap();
             let (d2, v2) = f2.unwrap();
-            let mut d = d1.clone();
-            let mut v = v1.clone();
-            for (k, x) in d2.iter().zip(v2.iter()) {
-                let mut found = false;
-                for j in 0..d1.len() {
-                    if k.equals(&d1[j])? {
-                        v[j] = Value::Int(add_counts(cast_int(&v1[j])?, cast_int(x)?)?);
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    d.push(k.clone());
-                    v.push(x.clone());
+            let len1 = d1.len();
+            let ord1 = if len1 >= 16 && !d2.is_empty() {
+                sorted_index(&d1)
+            } else {
+                None
+            };
+            let mut d = d1;
+            let mut v = v1;
+            for (k, x) in d2.into_iter().zip(v2) {
+                if let Some(j) = find_key(&d[..len1], ord1.as_deref(), &k)? {
+                    v[j] = Value::Int(add_counts(cast_int(&v[j])?, cast_int(&x)?)?);
+                } else {
+                    d.push(k);
+                    v.push(x);
                 }
             }
             make_fcn(d, v)?
@@ -2023,18 +2301,20 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
         BagDiff => {
             let (d1, v1) = to_fcn(&a[0])?.ok_or_else(|| arg_err("first", "(-)", "bag", &a[0]))?;
             let (d2, v2) = to_fcn(&a[1])?.ok_or_else(|| arg_err("second", "(-)", "bag", &a[1]))?;
+            let ord2 = if d2.len() >= 16 && !d1.is_empty() {
+                sorted_index(&d2)
+            } else {
+                None
+            };
             let mut d = vec![];
             let mut v = vec![];
-            for (k, x) in d1.iter().zip(v1.iter()) {
-                let mut n = cast_int(x)?;
-                for (k2, x2) in d2.iter().zip(v2.iter()) {
-                    if k.equals(k2)? {
-                        n = n.wrapping_sub(cast_int(x2)?);
-                        break;
-                    }
+            for (k, x) in d1.into_iter().zip(v1) {
+                let mut n = cast_int(&x)?;
+                if let Some(j) = find_key(&d2, ord2.as_deref(), &k)? {
+                    n = n.wrapping_sub(cast_int(&v2[j])?);
                 }
                 if n > 0 {
-                    d.push(k.clone());
+                    d.push(k);
                     v.push(Value::Int(n));
                 }
             }
@@ -2050,27 +2330,65 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
                 return Ok(s[0].clone());
             }
             let bag_union1 = || EvalError::code(ec::TLC_MODULE_BAG_UNION1, vec![ppr(&a[0])]);
-            let (mut d, mut v) = to_fcn(&s[0])?.ok_or_else(bag_union1)?;
             // dVec and vVec are `new ValueVec()`s.
             let lim = vv_limit(VV_DEFAULT);
-            if d.len() > lim {
-                return Err(too_many_elements());
-            }
-            for e in s[1..].iter() {
+            let mut pairs: Vec<(Value, Value)> = vec![];
+            for (bi, e) in s.iter().enumerate() {
                 let (d2, v2) = to_fcn(e)?.ok_or_else(bag_union1)?;
-                for (k, x) in d2.iter().zip(v2.iter()) {
-                    let mut found = false;
-                    for j in 0..d.len() {
-                        if k.equals(&d[j])? {
-                            v[j] = Value::Int(add_counts(cast_int(&v[j])?, cast_int(x)?)?);
-                            found = true;
-                            break;
-                        }
+                if bi == 0 && d2.len() > lim {
+                    return Err(too_many_elements());
+                }
+                pairs.extend(d2.into_iter().zip(v2));
+            }
+            if pairs.len() >= 16 {
+                let mut order: Vec<usize> = (0..pairs.len()).collect();
+                let mut comparable = true;
+                order.sort_by(|&i, &j| match pairs[i].0.cmp_tlc(&pairs[j].0) {
+                    Ok(o) => o,
+                    Err(_) => {
+                        comparable = false;
+                        std::cmp::Ordering::Equal
                     }
-                    if !found {
+                });
+                if comparable {
+                    let mut d: Vec<Value> = vec![];
+                    let mut v: Vec<Value> = vec![];
+                    for idx in order {
+                        let (k, x) = &pairs[idx];
+                        if let Some(last) = d.last() {
+                            if last.equals(k)? {
+                                let last_v = v.last_mut().unwrap();
+                                *last_v = Value::Int(add_counts(cast_int(last_v)?, cast_int(x)?)?);
+                                continue;
+                            }
+                        }
                         vv_push(&mut d, k.clone(), lim)?;
                         v.push(x.clone());
                     }
+                    return Ok(if d.is_empty() {
+                        Value::Fcn(VArc::new(Fcn {
+                            domain: FcnDomain::Interval(1, 0),
+                            values: vec![],
+                        }))
+                    } else {
+                        make_fcn_sorted_domain(VArc::new(d), v)
+                    });
+                }
+            }
+            let mut d: Vec<Value> = vec![];
+            let mut v: Vec<Value> = vec![];
+            for (k, x) in pairs {
+                let mut found = false;
+                for j in 0..d.len() {
+                    if k.equals(&d[j])? {
+                        v[j] = Value::Int(add_counts(cast_int(&v[j])?, cast_int(&x)?)?);
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    vv_push(&mut d, k, lim)?;
+                    v.push(x);
                 }
             }
             make_fcn(d, v)?
@@ -2082,13 +2400,15 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             let (d2, v2) = to_fcn(&a[1])?.ok_or_else(|| {
                 wrong_value("\\sqsubseteq", "a function with a finite domain", &a[1])
             })?;
+            let ord2 = if d2.len() >= 16 && !d1.is_empty() {
+                sorted_index(&d2)
+            } else {
+                None
+            };
             for (k, x) in d1.iter().zip(v1.iter()) {
                 let mut n = cast_int(x)?;
-                for (k2, x2) in d2.iter().zip(v2.iter()) {
-                    if k.equals(k2)? {
-                        n = n.wrapping_sub(cast_int(x2)?);
-                        break;
-                    }
+                if let Some(j) = find_key(&d2, ord2.as_deref(), k)? {
+                    n = n.wrapping_sub(cast_int(&v2[j])?);
                 }
                 if n > 0 {
                     return Ok(FALSE);
@@ -2104,23 +2424,62 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             let (d, v) = to_fcn(&a[1])?.ok_or_else(|| {
                 arg_err("second", "BagOfAll", "function with a finite domain", &a[1])
             })?;
-            let mut dd: Vec<Value> = vec![];
-            let mut vv: Vec<Value> = vec![];
             // dVec and vVec are `new ValueVec()`s.
             let lim = vv_limit(VV_DEFAULT);
-            for (k, x) in d.iter().zip(v.iter()) {
+            let mut pairs: Vec<(Value, Value)> = Vec::with_capacity(d.len());
+            for (k, x) in d.iter().zip(v.into_iter()) {
                 let val = f.call(std::slice::from_ref(k))?;
+                pairs.push((val, x));
+            }
+            if pairs.len() >= 16 {
+                let mut order: Vec<usize> = (0..pairs.len()).collect();
+                let mut comparable = true;
+                order.sort_by(|&i, &j| match pairs[i].0.cmp_tlc(&pairs[j].0) {
+                    Ok(o) => o,
+                    Err(_) => {
+                        comparable = false;
+                        std::cmp::Ordering::Equal
+                    }
+                });
+                if comparable {
+                    let mut dd: Vec<Value> = vec![];
+                    let mut vv: Vec<Value> = vec![];
+                    for idx in order {
+                        let (k, x) = &pairs[idx];
+                        if let Some(last) = dd.last() {
+                            if last.equals(k)? {
+                                let last_v = vv.last_mut().unwrap();
+                                *last_v = Value::Int(add_counts(cast_int(last_v)?, cast_int(x)?)?);
+                                continue;
+                            }
+                        }
+                        vv_push(&mut dd, k.clone(), lim)?;
+                        vv.push(x.clone());
+                    }
+                    return Ok(if dd.is_empty() {
+                        Value::Fcn(VArc::new(Fcn {
+                            domain: FcnDomain::Interval(1, 0),
+                            values: vec![],
+                        }))
+                    } else {
+                        make_fcn_sorted_domain(VArc::new(dd), vv)
+                    });
+                }
+            }
+            let mut dd: Vec<Value> = vec![];
+            let mut vv: Vec<Value> = vec![];
+            for (val, x) in pairs {
                 let mut found = false;
                 for j in 0..dd.len() {
                     if val.equals(&dd[j])? {
-                        vv[j] = Value::Int(add_counts(cast_int(&vv[j])?, cast_int(x)?)?);
+                        vv[j] = Value::Int(add_counts(cast_int(&vv[j])?, cast_int(&x)?)?);
                         found = true;
                         break;
                     }
                 }
                 if !found {
                     vv_push(&mut dd, val, lim)?;
-                    vv.push(x.clone());
+                    vv.push(x);
                 }
             }
             make_fcn(dd, vv)?

@@ -44,7 +44,7 @@ fn call(b: Bi, args: Vec<Value>) -> VResult<Value> {
         "Randomization",
     ]);
     let ctx = Ctx::new(&sp, StateView::None, StateView::None);
-    tlc::modules::eval_builtin(&ctx, b, args)
+    tlc::modules::eval_builtin(&ctx, b, &args)
 }
 
 /// `EvalException.getErrorCode()`.
