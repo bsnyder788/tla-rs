@@ -409,6 +409,11 @@ static FEATURES_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 static PLAIN_FP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static HAS_POSSIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[inline]
+pub(crate) fn has_possible() -> bool {
+    HAS_POSSIBLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 thread_local! {
     static FEATURES_CACHE: std::cell::RefCell<(u64, Arc<Features>)> = std::cell::RefCell::new((0, Arc::default()));
 }
