@@ -53,6 +53,18 @@ impl OrderOfSolution {
             .map(|e| eval_le(spec, e, s0, Some(s1)))
             .collect()
     }
+    pub fn check_action_into(
+        &self,
+        spec: &Arc<Spec>,
+        s0: &[Value],
+        s1: &[Value],
+        out: &mut Vec<bool>,
+    ) -> VResult<()> {
+        for e in &self.check_action {
+            out.push(eval_le(spec, e, s0, Some(s1))?);
+        }
+        Ok(())
+    }
     pub fn has_empty_pem(&self) -> bool {
         self.pems.iter().any(|p| p.is_empty())
     }

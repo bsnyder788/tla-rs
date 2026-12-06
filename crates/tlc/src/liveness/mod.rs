@@ -221,11 +221,18 @@ impl SetOfStates {
     pub fn items(&self) -> Vec<(u64, State)> {
         self.slots.iter().flatten().cloned().collect()
     }
+    pub fn into_items(self) -> Vec<(u64, State)> {
+        let mut out = Vec::with_capacity(self.count);
+        for s in self.slots.into_iter().flatten() {
+            out.push(s);
+        }
+        out
+    }
 }
 
 pub struct LiveCheck {
     pub tool: LiveTool,
-    pub oss: Vec<OrderOfSolution>,
+    pub oss: Arc<Vec<OrderOfSolution>>,
     graphs: Vec<BGraph>,
     /// Implied temporals (properties), for violation attribution.
     pub checks: Vec<TemporalPred>,
@@ -288,7 +295,7 @@ impl LiveCheck {
             .collect();
         LiveCheck {
             tool,
-            oss,
+            oss: Arc::new(oss),
             graphs,
             checks,
             has_fairness: false,
@@ -329,28 +336,74 @@ impl LiveCheck {
         }
         Ok(())
     }
+}
 
-    /// `LiveCheck.addNextState`: `succs` includes the stuttering step.
+/// Pre-evaluated action/state/tableau predicates for one `OrderOfSolution`,
+/// computed lock-free across workers before inserting into the shared `BGraph`.
+pub struct PreparedOos {
+    acts: Vec<bool>,
+    cs: Vec<bool>,
+    consistency: Vec<bool>,
+}
+
+/// Evaluate all read-only liveness predicates (`check_action`, `check_state`,
+/// and tableau `is_consistent`) for `(s0, succs)` without holding the `LiveCheck` lock.
+pub fn prepare_next_state(
+    spec: &Arc<Spec>,
+    oss: &[OrderOfSolution],
+    s0: &State,
+    succs: &[(u64, State)],
+) -> VResult<Vec<PreparedOos>> {
+    let mut out = Vec::with_capacity(oss.len());
+    let n = succs.len();
+    for oos in oss {
+        let alen = oos.check_action.len();
+        let mut acts = Vec::with_capacity(n * alen);
+        if alen > 0 {
+            for (_, s1) in succs {
+                oos.check_action_into(spec, s0, s1, &mut acts)?;
+            }
+        }
+        let cs = oos.check_state(spec, s0)?;
+        let consistency = if let Some(tb) = &oos.tableau {
+            let tb_len = tb.nodes.len();
+            let mut c = vec![false; tb_len * n];
+            for t in 0..tb_len {
+                for (sidx, (_, s1)) in succs.iter().enumerate() {
+                    if tb.nodes[t].is_consistent(spec, s1)? {
+                        c[t * n + sidx] = true;
+                    }
+                }
+            }
+            c
+        } else {
+            Vec::new()
+        };
+        out.push(PreparedOos {
+            acts,
+            cs,
+            consistency,
+        });
+    }
+    Ok(out)
+}
+
+impl LiveCheck {
+    /// Insert pre-evaluated `(s0, fp0, succs)` into the behavior graphs.
     /// Returns true if an error trace has been printed.
-    pub fn add_next_state(
+    pub fn insert_prepared_next_state(
         &mut self,
         s0: &State,
         fp0: u64,
         succs: &[(u64, State)],
+        prepared: &[PreparedOos],
     ) -> VResult<bool> {
-        let spec = self.tool.spec.clone();
-        for i in 0..self.oss.len() {
-            let oos = &self.oss[i];
-            let mut acts: Vec<Vec<bool>> = Vec::with_capacity(succs.len());
-            for (_, s1) in succs {
-                acts.push(oos.check_action(&spec, s0, s1)?);
-            }
-            let cs = oos.check_state(&spec, s0)?;
-            let printed = if oos.tableau.is_none() {
-                self.add_next_plain(i, fp0, succs, &acts, &cs);
+        for (i, p) in prepared.iter().enumerate() {
+            let printed = if self.oss[i].tableau.is_none() {
+                self.add_next_plain(i, fp0, succs, &p.acts, &p.cs);
                 false
             } else {
-                self.add_next_tableau(i, s0, fp0, succs, &acts, &cs)?
+                self.add_next_tableau(i, s0, fp0, succs, &p.acts, &p.cs, &p.consistency)?
             };
             if printed {
                 return Ok(true);
@@ -363,21 +416,45 @@ impl LiveCheck {
         Ok(false)
     }
 
+    /// `LiveCheck.addNextState`: `succs` includes the stuttering step.
+    /// Returns true if an error trace has been printed.
+    pub fn add_next_state(
+        &mut self,
+        s0: &State,
+        fp0: u64,
+        succs: &[(u64, State)],
+    ) -> VResult<bool> {
+        let prepared = prepare_next_state(&self.tool.spec, &self.oss, s0, succs)?;
+        self.insert_prepared_next_state(s0, fp0, succs, &prepared)
+    }
+
     fn add_next_plain(
         &mut self,
         i: usize,
         fp0: u64,
         succs: &[(u64, State)],
-        acts: &[Vec<bool>],
+        acts: &[bool],
         cs: &[bool],
     ) {
         let g = &mut self.graphs[i];
+        let alen = g.alen;
+        if !g.is_written(fp0, -1) {
+            let mut node0 = GNode::with_capacity(alen, succs.len());
+            node0.set_check_state(cs);
+            for (sidx, (fp1, _)) in succs.iter().enumerate() {
+                let slice = &acts[sidx * alen..(sidx + 1) * alen];
+                node0.add_transition(*fp1, -1, Some(slice));
+            }
+            g.add_node(fp0, -1, node0);
+            return;
+        }
         let mut node0 = g.get_node(fp0, -1);
         let s = node0.succ_size();
         node0.set_check_state(cs);
         for (sidx, (fp1, _)) in succs.iter().enumerate() {
             if !g.is_written(*fp1, -1) || !node0.trans_exists(*fp1, -1) {
-                node0.add_transition(*fp1, -1, Some(&acts[sidx]));
+                let slice = &acts[sidx * alen..(sidx + 1) * alen];
+                node0.add_transition(*fp1, -1, Some(slice));
             }
         }
         if (s == 0 && node0.succ_size() == 0) || s < node0.succ_size() {
@@ -391,38 +468,31 @@ impl LiveCheck {
         _s0: &State,
         fp0: u64,
         succs: &[(u64, State)],
-        acts: &[Vec<bool>],
+        acts: &[bool],
         cs: &[bool],
+        consistency: &[bool],
     ) -> VResult<bool> {
-        let spec = self.tool.spec.clone();
-        let tb_len = self.oss[i].tableau.as_ref().unwrap().nodes.len();
         let n = succs.len();
-        let mut consistency = vec![false; tb_len * n];
-        for t in 0..tb_len {
-            for (sidx, (_, s1)) in succs.iter().enumerate() {
-                if self.oss[i].tableau.as_ref().unwrap().nodes[t].is_consistent(&spec, s1)? {
-                    consistency[t * n + sidx] = true;
-                }
-            }
-        }
+        let alen = self.graphs[i].alen;
         let tidxs = self.graphs[i].set_done(fp0);
         let mut error_node: Option<(u64, i32)> = None;
         for tidx0 in tidxs {
             let mut node0 = self.graphs[i].get_node(fp0, tidx0);
             let s = node0.succ_size();
             node0.set_check_state(cs);
+            let nexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx0 as usize]
+                .nexts
+                .clone();
             for (sidx, (fp1, s1)) in succs.iter().enumerate() {
                 let is_done = self.graphs[i].is_done(*fp1);
-                let nexts = self.oss[i].tableau.as_ref().unwrap().nodes[tidx0 as usize]
-                    .nexts
-                    .clone();
-                for t1 in nexts {
+                let act_slice = &acts[sidx * alen..(sidx + 1) * alen];
+                for &t1 in &nexts {
                     let t1 = t1 as i32;
                     let recorded = self.graphs[i].is_recorded(*fp1, t1);
                     if consistency[t1 as usize * n + sidx]
-                        && (!recorded || !node0.trans_exists(*fp1, t1))
+                        && (!recorded || s == 0 || !node0.trans_exists(*fp1, t1))
                     {
-                        node0.add_transition(*fp1, t1, Some(&acts[sidx]));
+                        node0.add_transition(*fp1, t1, Some(act_slice));
                         if !recorded {
                             self.graphs[i].record_node(*fp1, t1);
                             if is_done {

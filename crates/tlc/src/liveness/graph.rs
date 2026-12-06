@@ -2,7 +2,34 @@
 //! `AbstractDiskGraph`, `DiskGraph`, `TableauDiskGraph`, `GraphNode` and the
 //! node pointer tables, with Java's insertion orders preserved.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Fast hasher for 64-bit Rabin fingerprints (`u64`) and `(u64, i32)` keys.
+#[derive(Default)]
+pub(crate) struct FpKeyHasher(u64);
+
+impl Hasher for FpKeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, _bytes: &[u8]) {
+        unreachable!("FpKeyHasher only hashes u64 and i32");
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 ^= (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+pub(crate) type FpMap<K, V> = HashMap<K, V, BuildHasherDefault<FpKeyHasher>>;
+pub(crate) type FpSet<K> = HashSet<K, BuildHasherDefault<FpKeyHasher>>;
 
 pub const MAX_PTR: i64 = 0x4000000000000000;
 pub const MAX_LINK: i64 = 0x7FFFFFFFFFFFFFFF;
@@ -26,6 +53,14 @@ impl GNode {
             check_state: vec![],
             succ: vec![],
             acts: vec![],
+            alen,
+        }
+    }
+    pub fn with_capacity(alen: usize, succ_cap: usize) -> Self {
+        GNode {
+            check_state: vec![],
+            succ: Vec::with_capacity(succ_cap),
+            acts: Vec::with_capacity(succ_cap * alen),
             alen,
         }
     }
@@ -73,13 +108,13 @@ struct StateEntry {
 pub struct BGraph {
     pub tableau: bool,
     /// Recorded nodes; `Some(i)` once written (index into `arena`).
-    nodes: HashMap<(u64, i32), Option<usize>>,
+    nodes: FpMap<(u64, i32), Option<usize>>,
     pub arena: Vec<GNode>,
-    states: HashMap<u64, StateEntry>,
+    states: FpMap<u64, StateEntry>,
     pub init_nodes: Vec<(u64, i32)>,
     pub alen: usize,
-    /// SCC links (`putLink` / `setMaxLink`), reset by `make_node_ptr_tbl`.
-    links: HashMap<(u64, i32), i64>,
+    /// SCC links (`putLink` / `setMaxLink`), indexed by arena slot; 0 = unvisited.
+    links: Vec<i64>,
     /// `sizeAtCheck`: the size when liveness was last checked.
     pub size_at_check: usize,
 }
@@ -88,12 +123,12 @@ impl BGraph {
     pub fn new(tableau: bool, alen: usize) -> Self {
         BGraph {
             tableau,
-            nodes: HashMap::new(),
+            nodes: FpMap::default(),
             arena: vec![],
-            states: HashMap::new(),
+            states: FpMap::default(),
             init_nodes: vec![],
             alen,
-            links: HashMap::new(),
+            links: vec![],
             size_at_check: 0,
         }
     }
@@ -130,6 +165,14 @@ impl BGraph {
     pub fn node_ref(&self, fp: u64, tidx: i32) -> Option<&GNode> {
         match self.nodes.get(&(fp, tidx)) {
             Some(Some(i)) => Some(&self.arena[*i]),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn node_index(&self, fp: u64, tidx: i32) -> Option<usize> {
+        match self.nodes.get(&(fp, tidx)) {
+            Some(Some(i)) => Some(*i),
             _ => None,
         }
     }
@@ -219,31 +262,44 @@ impl BGraph {
 
     pub fn make_node_ptr_tbl(&mut self) {
         self.links.clear();
+        self.links.resize(self.arena.len(), 0);
     }
 
     /// `getLink`: >= 0 and < MAX_PTR for unvisited written nodes, a link
     /// number (>= MAX_PTR) for visited ones, negative otherwise.
-    pub fn get_link(&self, fp: u64, tidx: i32) -> i64 {
-        if let Some(l) = self.links.get(&(fp, tidx)) {
-            return *l;
-        }
+    #[inline]
+    pub fn get_link_with_idx(&self, fp: u64, tidx: i32) -> (i64, usize) {
         match self.nodes.get(&(fp, tidx)) {
-            Some(Some(_)) => 0,
-            Some(None) => -2,
-            None => -1,
+            Some(Some(i)) => (self.links.get(*i).copied().unwrap_or(0), *i),
+            Some(None) => (-2, 0),
+            None => (-1, 0),
         }
     }
 
-    pub fn put_link(&mut self, fp: u64, tidx: i32, link: i64) -> i64 {
-        if let Some(l) = self.links.get(&(fp, tidx)) {
-            return *l;
+    #[inline]
+    pub fn link_at(&self, idx: usize) -> i64 {
+        self.links.get(idx).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn put_link_at(&mut self, idx: usize, link: i64) -> i64 {
+        if idx >= self.links.len() {
+            self.links.resize(self.arena.len(), 0);
         }
-        self.links.insert((fp, tidx), link);
+        let cur = self.links[idx];
+        if cur != 0 {
+            return cur;
+        }
+        self.links[idx] = link;
         -1
     }
 
-    pub fn set_max_link(&mut self, fp: u64, tidx: i32) {
-        self.links.insert((fp, tidx), MAX_LINK);
+    #[inline]
+    pub fn set_max_link_at(&mut self, idx: usize) {
+        if idx >= self.links.len() {
+            self.links.resize(self.arena.len(), 0);
+        }
+        self.links[idx] = MAX_LINK;
     }
 
     // ------------------------------------------------------------ paths
@@ -257,7 +313,7 @@ impl BGraph {
                 return Some(vec![s0]);
             }
         }
-        let mut parent: HashMap<(u64, i32), Option<(u64, i32)>> = HashMap::new();
+        let mut parent: FpMap<(u64, i32), Option<(u64, i32)>> = FpMap::default();
         let mut queue = std::collections::VecDeque::new();
         for &(s0, t0) in &self.init_nodes {
             let k = key(s0, t0);

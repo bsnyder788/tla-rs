@@ -2078,6 +2078,9 @@ pub(crate) struct Shared {
     result: std::sync::Mutex<Option<ParError>>,
     /// The behavior graph (`ModelChecker.liveCheck`).
     live: std::sync::Mutex<Option<crate::liveness::LiveCheck>>,
+    /// Immutable liveness predicates shared lock-free across workers so
+    /// `prepare_next_state` runs outside the `live` mutex.
+    live_oss: Option<Arc<Vec<crate::liveness::OrderOfSolution>>>,
     has_live: bool,
     /// Number of workers that terminated.
     finished: std::sync::Mutex<usize>,
@@ -3651,6 +3654,7 @@ impl Checker {
             err_cv: std::sync::Condvar::new(),
             result: std::sync::Mutex::new(None),
             has_live: self.live.is_some(),
+            live_oss: self.live.as_ref().map(|l| l.oss.clone()),
             live: std::sync::Mutex::new(self.live.take()),
             finished: std::sync::Mutex::new(0),
             finished_cv: std::sync::Condvar::new(),
@@ -4078,20 +4082,34 @@ impl Checker {
         }
         // Finally, add the state to the behavior graph (Worker.doNextCheckLiveness).
         if let Some(mut ls) = live_set {
-            let cur_fp = self.trace_rec(cur_idx).fp;
             ls.put(cur_fp, cur.clone());
             if self.dump {
                 crate::dump::write_stuttering(spec, &cur, cur_fp, level);
             }
-            let items = ls.items();
+            let ls_cap = ls.capacity();
+            let items = ls.into_items();
             if has_post_conditions() {
                 // A violation found here runs the POSTCONDITIONs: TLCGet
                 // statistics include cur's successors (Worker.statesGenerated).
                 self.publish_runtime();
             }
-            let r = self
-                .with_live(|l| l.add_next_state(&cur, cur_fp, &items))
-                .unwrap_or(Ok(false));
+            let r = if let Some(oss) = self.par.as_ref().and_then(|p| p.sh.live_oss.clone()) {
+                // Evaluate read-only liveness predicates lock-free across workers,
+                // then acquire `sh.live` only for the in-memory graph insertion.
+                match crate::debug::without(|| {
+                    crate::liveness::prepare_next_state(spec, &oss, &cur, &items)
+                }) {
+                    Ok(prepared) => self
+                        .with_live(|l| {
+                            l.insert_prepared_next_state(&cur, cur_fp, &items, &prepared)
+                        })
+                        .unwrap_or(Ok(false)),
+                    Err(e) => Err(e),
+                }
+            } else {
+                self.with_live(|l| l.add_next_state(&cur, cur_fp, &items))
+                    .unwrap_or(Ok(false))
+            };
             match r {
                 Ok(false) => {}
                 Ok(true) => {
@@ -4131,7 +4149,7 @@ impl Checker {
                     return Ok(Some(Outcome::Error(code)));
                 }
             }
-            if ls.capacity() > self.live_multiplier * 16 {
+            if ls_cap > self.live_multiplier * 16 {
                 self.live_multiplier += 1;
             }
         }
