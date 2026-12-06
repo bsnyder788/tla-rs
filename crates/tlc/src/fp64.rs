@@ -473,6 +473,10 @@ impl Fp64 {
             fp = self.extend8(fp, 0);
             n -= 8;
         }
+        if n >= 4 {
+            fp = self.extend4(fp, 0);
+            n -= 4;
+        }
         while n > 0 {
             fp = self.extend_byte(fp, 0);
             n -= 1;
@@ -516,9 +520,13 @@ impl Fp64 {
     pub fn extend_str(&self, mut fp: u64, s: &str) -> u64 {
         if s.is_ascii() {
             let b = s.as_bytes();
-            let (chunks, rest) = b.as_chunks::<8>();
+            let (chunks, mut rest) = b.as_chunks::<8>();
             for c in chunks {
                 fp = self.extend8(fp, u64::from_le_bytes(*c));
+            }
+            if rest.len() >= 4 {
+                fp = self.extend4(fp, u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]));
+                rest = &rest[4..];
             }
             for &x in rest {
                 fp = self.extend_byte(fp, x);
