@@ -138,9 +138,34 @@ cargo bench -p tlc                                   # criterion micro/meso benc
 TLA2TOOLS_JAR=/path/to/tla2tools.jar scripts/bench_vs_java.sh 5   # Rust vs Java, end to end
 ```
 
-`bench_vs_java.sh` runs every spec in `benchmarks/specs/` with both tools (single
-worker, `-fp 0`), reports median wall-clock times and fails if the reported state
-counts differ.
+`bench_vs_java.sh` runs every spec in `benchmarks/specs/` with both tools
+(`-deadlock -fp 0`, `WORKERS=1` by default), reports median wall-clock times
+(including process/JVM startup), and fails if the reported state counts differ.
+
+Measured on Apple M5 Pro (15 cores, macOS 26.5.2, `rustc 1.99.1`, OpenJDK 27.0.1
+with `-XX:+UseParallelGC`), median of 3 runs, with identical generated/distinct
+state counts on every run:
+
+### Single worker (`WORKERS=1`)
+
+| Spec | States (gen / distinct) | `tla-rs` | Java TLC | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| `Counter2D` | 1,470,001 / 490,000 | 0.201 s | 0.611 s | **3.04×** |
+| `Hanoi` | 177,145 / 59,049 | 0.147 s | 0.478 s | **3.25×** |
+| `LazySubset` | 20,200 / 10,201 | 0.850 s | 2.420 s | **2.85×** |
+| `Philosophers` | 685,090 / 92,205 | 0.369 s | 1.145 s | **3.10×** |
+| `TwoPhase` | 2,744,706 / 296,448 | 1.924 s | 4.122 s | **2.14×** |
+
+### Multi-worker scaling (`WORKERS=4` and `WORKERS=8`)
+
+| Spec | 4w `tla-rs` | 4w Java TLC | 4w Speedup | 8w `tla-rs` | 8w Java TLC | 8w Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Counter2D` | 0.105 s | 1.007 s | **9.59×** | 0.090 s | 0.863 s | **9.59×** |
+| `Hanoi` | 0.065 s | 0.426 s | **6.55×** | 0.058 s | 0.427 s | **7.36×** |
+| `Philosophers` | 0.127 s | 0.675 s | **5.31×** | 0.098 s | 0.638 s | **6.51×** |
+| `TwoPhase` | 0.561 s | 1.665 s | **2.97×** | 0.355 s | 1.474 s | **4.15×** |
+
+*(`LazySubset` halts on an invariant violation, so multi-worker runs stop at slightly different state counts depending on thread scheduling and are omitted from the multi-worker parity table.)*
 
 ## License
 
