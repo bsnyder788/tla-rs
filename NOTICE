@@ -1,0 +1,10 @@
+tla-rs
+Copyright (c) 2026 Brett Snyder
+
+This project is a Rust port of the TLA+ Tools (SANY, PlusCal, TLC, and the TLA+
+formatter) from tlaplus/tlaplus (https://github.com/tlaplus/tlaplus) and
+includes test models and standard/community modules derived from
+tlaplus/tlaplus and tlaplus/CommunityModules
+(https://github.com/tlaplus/CommunityModules), which are distributed under the
+MIT License. Upstream copyright notices in vendored test fixtures under
+`crates/tlc/tests/` are retained as originally provided.
