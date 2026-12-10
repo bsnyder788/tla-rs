@@ -2028,8 +2028,7 @@ CHECK_DEADLOCK TRUE
 
     // --- Real configuration files from the Java test suite -------------------
 
-    const TEST_MODEL: &str =
-        "/Users/bsnyder/code/tla-rs-ref/tlaplus/tlatools/org.lamport.tlatools/test-model";
+    const TEST_MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test-model");
 
     fn read(rel: &str) -> Option<String> {
         std::fs::read_to_string(format!("{}/{}", TEST_MODEL, rel)).ok()
