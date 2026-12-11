@@ -229,12 +229,20 @@ fn integers_loaded(ctx: &Ctx) -> bool {
 /// `Method#toString` without the parameter list): wraps every exception.
 pub(crate) fn wrap_evaluation(method: &str, mut e: EvalError) -> EvalError {
     e.eval_exception = false;
+    // A FingerprintException's trace is lost in the wrapping exception.
+    if crate::eval::fpsrc::has_frames() {
+        let _ = crate::eval::fpsrc::take_frames();
+    }
     wrap_override(&format!("{}({})", method, TOOL_ARGS), e)
 }
 
 /// `MethodValue.eval`: pass `EvalException`s through, wrap everything else.
 pub(crate) fn wrap_override(sig: &str, e: EvalError) -> EvalError {
-    if e.eval_exception {
+    // A FingerprintException (a failure inside a method of a value with a
+    // source) is no EvalException: wrapped, and its trace is lost.
+    if crate::eval::fpsrc::has_frames() {
+        let _ = crate::eval::fpsrc::take_frames();
+    } else if e.eval_exception {
         return e;
     }
     let text = match e.code {

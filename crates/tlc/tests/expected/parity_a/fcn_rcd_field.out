@@ -1,0 +1,4 @@
+Error: Evaluating assumption line 4, col 8 to line 4, col 19 of module FcnRcdField failed.
+Attempted to apply function:
+[a |-> 2, b |-> 1]
+to argument "zz", which is not in the domain of the function.

@@ -1,0 +1,9 @@
+1
+7
+1
+3
+2
+4
+Error: Evaluating assumption line 14, col 8 to line 14, col 47 of module LiteralOps failed.
+The second argument of SelectSeq should be a operator, but instead it is:
+1
