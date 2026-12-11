@@ -285,3 +285,10 @@ fn post_condition_workers() {
     }
     assert!(seen_late, "no worker found a violation after the first one");
 }
+
+/// An INSTANCE substitution `Op <- F` (or a LAMBDA) with a numeral or
+/// string body: `Op(42)` is the value, and `Op` passed on is no operator.
+#[test]
+fn inst_subst() {
+    check("inst_subst", "InstSubst", "InstSubst");
+}
