@@ -841,9 +841,7 @@ impl<'a> Lexer<'a> {
                 }
                 if matches!(ch, 'ℕ' | 'ℤ' | 'ℝ') {
                     self.bump_n(ch.len_utf8());
-                    let s = ch.to_string();
-                    crate::intern::intern(&s);
-                    return Ok(Tok::Ident(s));
+                    return Ok(Tok::Ident(ch.to_string()));
                 }
             }
             return Err(self.lex_err(ch));
@@ -950,17 +948,12 @@ impl<'a> Lexer<'a> {
             let n = s.iter().take_while(|c| c.is_ascii_digit()).count();
             let digits = String::from_utf8_lossy(&s[..n]).into_owned();
             self.bump_n(n);
-            // SANY interns every token image as it parses.
-            crate::intern::intern(&digits);
             return Tok::Number(strip_zeros(&digits));
         }
         let w = String::from_utf8_lossy(&s[..run]).into_owned();
         self.bump_n(run);
         if let Some(k) = keyword(&w) {
             return Tok::Kw(k);
-        }
-        if !matches!(w.as_str(), "TRUE" | "FALSE" | "BOOLEAN" | "STRING") {
-            crate::intern::intern(&w);
         }
         Tok::Ident(w)
     }

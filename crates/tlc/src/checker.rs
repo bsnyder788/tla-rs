@@ -463,8 +463,9 @@ pub struct Features {
     /// Label of initial states under `-debugger`.
     pub init_label: Option<String>,
     /// `RecordValue(Action)` of the initial predicate (the action of initial
-    /// states under `-debugger`).
-    pub init_action: Option<Value>,
+    /// states under `-debugger`), built when first needed (its strings take
+    /// their `UniqueString` tokens then, as in Java).
+    pub init_action: Option<Arc<dyn Fn() -> Value + Send + Sync>>,
     /// `-view`: states are printed through the VIEW.
     pub use_view: bool,
 }
@@ -1805,7 +1806,7 @@ const ALIAS_EVAL_ERROR: &str = "_ALIASEvalError";
 
 /// `Tool.evalAlias(current, successor)`. `level` is `TLCGet("level")` of `cur`.
 pub fn eval_alias(spec: &Arc<Spec>, cur: &VArc<Vec<Value>>, succ: &[Value], level: usize) -> Shown {
-    eval_alias_inner(spec, cur, Some(succ), level, None)
+    eval_alias_inner(spec, cur, Some(succ), level, None, false)
 }
 
 /// `TLCState.toString()` of `TLCState.evalStateLevelAlias()`: the state
@@ -1815,7 +1816,7 @@ pub fn state_level_alias_string(spec: &Arc<Spec>, s: &[Value], level: usize) -> 
         return state_to_string(spec, s);
     }
     let cur = VArc::new(s.to_vec());
-    let shown = eval_alias_inner(spec, &cur, None, level, None);
+    let shown = eval_alias_inner(spec, &cur, None, level, None, false);
     shown_to_string(spec, &shown, None)
 }
 
@@ -1827,7 +1828,14 @@ pub fn eval_alias_trace(
     level: usize,
     trace: &[VArc<Vec<Value>>],
 ) -> Shown {
-    eval_alias_inner(spec, cur, Some(succ), level, Some(trace))
+    eval_alias_inner(spec, cur, Some(succ), level, Some(trace), true)
+}
+
+/// [`eval_alias_trace`] where Java calls `Tool.evalAlias(TLCState,
+/// TLCState)` (an initial state's violation), which does not look up
+/// TLCExt.
+pub fn eval_alias_initial(spec: &Arc<Spec>, s: &VArc<Vec<Value>>) -> Shown {
+    eval_alias_inner(spec, s, Some(s), 1, Some(std::slice::from_ref(s)), false)
 }
 
 fn eval_alias_inner(
@@ -1836,6 +1844,7 @@ fn eval_alias_inner(
     succ: Option<&[Value]>,
     level: usize,
     trace: Option<&[VArc<Vec<Value>>]>,
+    tlcext_lookup: bool,
 ) -> Shown {
     let f = features();
     let alias = match &f.alias {
@@ -1851,6 +1860,13 @@ fn eval_alias_inner(
         succ.map(StateView::Full).unwrap_or(StateView::None),
     );
     TRACE_OVERRIDE.with(|t| *t.borrow_mut() = trace.map(|t| t.to_vec()));
+    if tlcext_lookup {
+        // `UniqueString.of("TLCExt")` (and "Trace", if TLCExt is loaded).
+        crate::value::intern("TLCExt");
+        if spec.module_names.iter().any(|m| m == "TLCExt") {
+            crate::value::intern("Trace");
+        }
+    }
     // Tool.evalAlias(current, successor, prefix): TLCExt!Trace is bound to
     // a LazySupplierValue in the alias' context (if TLCExt is loaded).
     let root = match trace {
@@ -1886,6 +1902,10 @@ fn eval_alias_inner(
     });
     runtime().level.store(saved, Relaxed);
     TRACE_OVERRIDE.with(|t| *t.borrow_mut() = None);
+    if matches!(r, Ok(Value::Record(_)) | Err(_)) {
+        // `RecordValue.toState()` loads `RecordValue.PrintTLCState`.
+        tla_front::intern::intern_all(tla_front::intern_java::PRINT_TLC_STATE);
+    }
     match r {
         Ok(Value::Record(r)) => Shown {
             state: cur.clone(),
@@ -4569,7 +4589,7 @@ impl Checker {
                 .holds_cov(root, inv, ienv, &s, None)
                 .map_err(|e| fail(e, &s))?;
             if !ok {
-                let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
+                let shown = eval_alias_initial(&spec, &s);
                 mp::print_error(
                     ec::TLC_INVARIANT_VIOLATED_INITIAL,
                     &[name.clone(), shown_to_string(&spec, &shown, None)],
@@ -4587,7 +4607,7 @@ impl Checker {
                 .holds_cov(root, p, penv, &s, None)
                 .map_err(|e| fail(e, &s))?;
             if !ok {
-                let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
+                let shown = eval_alias_initial(&spec, &s);
                 mp::print_error(
                     ec::TLC_PROPERTY_VIOLATED_INITIAL,
                     &[name.clone(), shown_to_string(&spec, &shown, None)],
@@ -5523,12 +5543,14 @@ impl Checker {
         };
         // The ALIAS is evaluated on each state (also without postconditions).
         if !has_post && features().alias.is_none() {
+            crate::ce::intern_unbuilt();
             return;
         }
         let curs: Vec<crate::modules::CurState> = all.iter().map(|x| x.2).collect();
         let all: Vec<(VArc<Vec<Value>>, String)> = all.into_iter().map(|x| (x.0, x.1)).collect();
         let steps = ce_steps(spec, &m.actions, &all, Some(&curs));
         if !has_post {
+            crate::ce::intern_unbuilt();
             return;
         }
         let _ = check_post_conditions_ce(spec, crate::ce::build(&steps, None, console));

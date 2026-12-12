@@ -7,7 +7,7 @@ Writes a per-test report to target/test-report.txt (status, binary, test, first
 failure line). Requires `cargo test --release -p tlc --no-run` to be current
 (this script runs it first).
 """
-import argparse, concurrent.futures as cf, json, os, re, subprocess, sys
+import argparse, concurrent.futures as cf, json, os, re, signal, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = os.environ.get('CARGO_TARGET_DIR', os.path.join(ROOT, 'target'))
@@ -43,13 +43,44 @@ def list_tests(exe):
     return tests
 
 
-def run_one(exe, test, timeout):
+def _killpg(pgid):
     try:
-        p = subprocess.run([exe, '--exact', test, '--test-threads=1', '-q'], capture_output=True, text=True,
-                           timeout=timeout, env={**os.environ, 'TLC_TEST_TIMEOUT': str(int(timeout))})
-    except subprocess.TimeoutExpired:
-        return 'TIMEOUT', ''
-    out = p.stdout + p.stderr
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_one(exe, test, timeout):
+    # The test runs in its own session / process group so that on timeout the
+    # whole tree (including spawned `tlc` / TLCWorker children) is killed, not
+    # just the test binary. Output goes to temp files rather than pipes: a
+    # grandchild inheriting a pipe would otherwise keep communicate() blocked
+    # after the test binary exited or was killed.
+    with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
+        p = subprocess.Popen([exe, '--exact', test, '--test-threads=1', '-q'], stdin=subprocess.DEVNULL,
+                             stdout=fo, stderr=fe, start_new_session=True,
+                             env={**os.environ, 'TLC_TEST_TIMEOUT': str(int(timeout))})
+        try:
+            p.wait(timeout=timeout)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        # Kill whatever is left of the group (on timeout: everything; on
+        # normal exit: orphaned children the test leaked).
+        _killpg(p.pid)
+        try:
+            # Bounded: a SIGKILLed process with a huge heap can take a long
+            # time to be torn down; don't let that stall the run.
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        if timed_out:
+            return 'TIMEOUT', ''
+        fo.seek(0)
+        fe.seek(0)
+        stdout = fo.read().decode(errors='replace')
+        stderr = fe.read().decode(errors='replace')
+    out = stdout + stderr
     if p.returncode == 0 and re.search(r'test result: ok\. 1 passed', out):
         return 'PASS', ''
     if p.returncode < 0:

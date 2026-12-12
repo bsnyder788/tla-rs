@@ -360,7 +360,7 @@ fn sim_tlcget(key: &str) -> Option<VResult<Value>> {
             ("seed", Value::str(&s.seed.to_string())),
             ("aril", Value::str(&s.aril.to_string())),
             ("worker", Value::Int(s.workers)),
-            ("install", Value::str("")),
+            ("install", Value::str(&crate::driver::install_location())),
             ("sched", Value::str("random")),
         ])),
         "stats" => {
@@ -1836,6 +1836,20 @@ pub fn simulate(
     cfg: &SimConfig,
     mut rng: RandomGenerator,
 ) -> i32 {
+    // Simulator.createConfig (at the end of its constructor): the strings of
+    // the TLCGet("config") record take their UniqueString tokens (the record
+    // itself is built by `sim_tlcget`); its `aril` is still 0 then. (Before `Sim::new`, which builds
+    // the action records Java creates later.)
+    {
+        use tla_front::intern::{intern, intern_all};
+        intern_all(tla_front::intern_java::TLCGETSET);
+        intern(if cfg.generate { "generate" } else { "simulate" });
+        intern(&cfg.seed.to_string());
+        intern("0");
+        intern(&crate::driver::install_location());
+        intern("random");
+        crate::value::record_value_clinit();
+    }
     let sim = Sim::new(m);
     // Without liveness checking, the simulator does not fingerprint states.
     crate::value::set_unfingerprinted_states(live.is_none());
