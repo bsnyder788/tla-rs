@@ -360,7 +360,8 @@ fn rec_fcn_inv() {
 }
 
 /// A cyclic redefinition whose recursion leaves through a guard (also
-/// through an operator argument) terminates as in Java: the reference is a
+/// through an operator argument, and in the enumerated initial predicate and
+/// next-state action) terminates as in Java: the reference is a
 /// recursive call of the replacement, not an unconditional overflow.
 #[test]
 fn cyclic_redefine_terminating() {

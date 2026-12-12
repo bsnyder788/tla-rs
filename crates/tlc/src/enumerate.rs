@@ -730,6 +730,15 @@ impl<'a, 's> Gen<'a, 's> {
                     None => Ok(()),
                 }
             }
+            // The reference of a cyclic redefinition (`CONSTANT F <- RF` in
+            // RF): Tool.getInitStates/getNextStates expand the recursive call
+            // of RF like any operator application, until Java's
+            // StackOverflowError.
+            StackOverflow(call) => {
+                let (call, _g) = crate::eval::cyclic_redefinition_enter(call.as_ref())?;
+                let call = call.clone();
+                self.gen(&call, env, cont)
+            }
             CallLocal(k, args) => {
                 if let SlotRef::Let(defs, j, _) = env.resolved(*k) {
                     let n = defs.len();

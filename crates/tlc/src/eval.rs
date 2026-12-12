@@ -4898,21 +4898,42 @@ fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) 
 /// smallest evaluation stack, the 8 MB main thread).
 pub const CYCLIC_REDEFINITION_DEPTH: u32 = 1000;
 
+thread_local! {
+    static CYCLIC_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One nesting level of a cyclic redefinition's recursive call (shared by
+/// evaluation and the state enumerators); restores the depth when dropped.
+pub struct CyclicRedefinitionGuard(u32);
+
+impl Drop for CyclicRedefinitionGuard {
+    fn drop(&mut self) {
+        CYCLIC_DEPTH.with(|c| c.set(self.0));
+    }
+}
+
+/// Enter the recursive call of a cyclic redefinition: the call to evaluate
+/// (or enumerate) and the guard of its nesting level, or Java's
+/// `StackOverflowError` when there is no call or it nests too deeply.
 #[cold]
 #[inline(never)]
-fn eval_cyclic_redefinition(ctx: &Ctx, call: Option<&IrRef>, env: &Env) -> VResult<Value> {
-    thread_local! {
-        static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
+pub fn cyclic_redefinition_enter(
+    call: Option<&IrRef>,
+) -> VResult<(&IrRef, CyclicRedefinitionGuard)> {
     let Some(call) = call else {
         return Err(EvalError::stack_overflow());
     };
-    let d = DEPTH.with(|c| c.get());
+    let d = CYCLIC_DEPTH.with(|c| c.get());
     if d >= CYCLIC_REDEFINITION_DEPTH {
         return Err(EvalError::stack_overflow());
     }
-    DEPTH.with(|c| c.set(d + 1));
-    let r = eval(ctx, call, env);
-    DEPTH.with(|c| c.set(d));
-    r
+    CYCLIC_DEPTH.with(|c| c.set(d + 1));
+    Ok((call, CyclicRedefinitionGuard(d)))
+}
+
+#[cold]
+#[inline(never)]
+fn eval_cyclic_redefinition(ctx: &Ctx, call: Option<&IrRef>, env: &Env) -> VResult<Value> {
+    let (call, _g) = cyclic_redefinition_enter(call)?;
+    eval(ctx, call, env)
 }

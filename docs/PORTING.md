@@ -346,6 +346,9 @@ exit codes. Tests are ported from the Java suite so coverage matches.
     (1000; Java's limit is its thread stack, ~850-900 levels of a simple
     RF on the main thread), so a recursion that leaves through a guard
     (`RF(n) == IF n = 0 THEN 0 ELSE F(n-1) + 1`) terminates as in Java.
+    The initial-state and next-state enumerators (enumerate.rs) expand that
+    call like any operator application under the same depth counter, so a
+    terminating cyclic redefinition in Init or Next generates states.
     Passes over the IR structure (action splitting, subscript collection)
     treat it as a leaf that overflows, as Java's recursion through them
     does unconditionally. The error is reported as
