@@ -1271,13 +1271,34 @@ constant definitions; all their output is swallowed, Java's
 state (`TLCState.Empty`: level 1, no variable values, no `IdThread`,
 `mainChecker` or `simulator`, so `TLCGet`/`TLCSet` behave as in
 distributed TLC) and printed with `toString` (no pretty-printing).
-Before printing, the port expands function constructors over reducible
-domains (Java's `Tool.eval` does `toFcnRcd()` at construction, also inside
-tuples, records and set elements), deep-normalizes the value (Java's
-`toString` normalizes sets, `SUBSET`, `[S -> T]`) and normalizes the
-parameter domains of functions it keeps lazy (their symbolic `toString`
-prints them), so `{1, "a"}`, `[x \in {1,"a"} |-> x]` or
-`[x \in {1,2} |-> 1 \div 0]` are evaluation errors as in Java.
+The REPL evaluates with TLC's construction-time conversion of function
+constructors (`eval::HOOK_EAGER`, set only while the REPL evaluates; the
+model checker keeps them lazy): like `Tool.evalAppl` OPCODE_nrfs with
+`EvalControl.Clear`, a function constructor whose parameter domains are all
+`Reducible` (enumerated sets, intervals) becomes a `FcnRcdValue` when it is
+constructed, its body evaluated for every argument at once, wherever it
+occurs (nested in another function's body, in set elements, records,
+`SUBSET`/`[S -> T]` operands). `f[x]` (OPCODE_fa) evaluates `f` with
+`KeepLazy`, which reaches everything evaluated for `f`, then the argument,
+and applies `f` with the caller's control; `r.a` (OPCODE_rs) does not set
+`KeepLazy`; a recursive function keeps `KeepLazy` in its control
+(`makeRecursive`); `toFcnRcd` evaluates the body with the function's own
+control. So `[x \in {1,2} |-> [y \in {1} |-> 1 \div 0]]`,
+`SUBSET {[x \in {1} |-> 1 \div 0]}` or `[r |-> [x \in {1} |-> 1 \div 0]].r`
+are evaluation errors, `Print`s happen in TLC's order (`<<Print(1, TRUE),
+[x \in {1} |-> 1 \div 0], Print(2, TRUE)>>` prints only `1`), and
+`[x \in Nat |-> ...]` stays symbolic. Before printing, the port
+deep-normalizes the value (Java's `toString` normalizes sets, `SUBSET`,
+`[S -> T]`) and normalizes the parameter domains of functions left lazy
+(their symbolic `toString` prints them), so `{1, "a"}` or
+`[x \in {1,"a"} |-> x]` are evaluation errors as in Java. A set
+`{x \in S : P}` that cannot be enumerated prints as `SetPredValue.toString`
+does: `{x \in Nat : <expression line 6, col 27 to line 6, col 31 of module
+tlarepl> }` (the bound names, those of a tuple pattern `<<a, b>>` as
+`a, b`, the predicate's location, a space before `}`; also with `-terse`
+and in TLC's states and messages), and `e \in {x \in S : P}` whose
+predicate throws an `EvalException` is "Cannot decide if element: ..."
+(`SetPredValue.member`).
 `Print`/`PrintT` go to the REPL (`TLC.OUTPUT`, a buffered writer flushed
 after the result or after the error message; `PrintT` is not
 pretty-printed there because Java's `ppr` of `toString("\n")` gives up).
@@ -1350,6 +1371,17 @@ including the prime.
   history file makes Java's REPL end with a stack trace; the port ignores
   the file like other malformed files.
 
+* `-terse`: Java's `SetPredValue.toSetEnum` (e.g. fingerprinting a state)
+  replaces the set's `inVal` by the filtered result, so a `{x \in S : P}`
+  kept lazy in a state (`S` not `Reducible`, e.g. `(1..2) \X (1..2)`)
+  prints its result as the domain in a `-terse` trace
+  (`{p, q \in {<<1, 2>>} : <expression ...> }`); the port prints `S`.
+* `{<<p, q>> \in Nat \X Nat : P}` in a state: Java reports "Attempted to
+  enumerate a set of the form s1 \X s2 ... \X sn, but can't enumerate s0"
+  and "TLC was unable to fingerprint" with a fingerprint stack trace; the
+  port reports "TLC threw an unexpected exception" (sizing `Nat`). For
+  `{x \in Nat : P}` in a state both report "Attempted to enumerate
+  { x \in S : p(x) } ...", but the port's nested-expressions list is empty.
 * A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
   passed by Java as the numeral itself (see `ModulesOverrides.tla`).
 * EXCEPT on a missing key does not print `TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD`.

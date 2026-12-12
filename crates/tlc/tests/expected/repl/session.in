@@ -106,4 +106,70 @@ SUBSET {1, "a"}
 {[x \in {1,2} |-> 1 \div 0]}
 <<[x \in {1,"a"} |-> x]>>
 {1, [x \in {1} |-> x]}
+[x \in {1,2} |-> [y \in {1} |-> 1 \div 0]]
+[p \in {"a","b"} |-> [q \in {"a","b"} |-> 1 \div 0]]
+SUBSET {[x \in {1} |-> 1 \div 0]}
+[a |-> {[x \in {1} |-> 1 \div 0]}]
+[x \in {1} |-> {[y \in {1} |-> 1 \div 0]}]
+[{1} -> {[x \in {1} |-> 1 \div 0]}]
+[x \in {1,2} |-> [y \in {1} |-> 1]]
+[p \in {"a","b"} |-> [q \in {"a","b"} |-> 1]]
+SUBSET {[x \in {1} |-> 1]}
+[a |-> {[x \in {1} |-> 1]}]
+[x \in {1} |-> {[y \in {1} |-> 1]}]
+[{1} -> {[x \in {1} |-> 1]}]
+{x \in Nat : x < 3}
+{x \in Int : TRUE}
+{x \in SUBSET Nat : TRUE}
+<<Print(1,TRUE), [x \in {1} |-> 1 \div 0], Print(2,TRUE)>>
+[x \in {1,2} |-> x][3]
+[x \in Nat |-> [y \in {1} |-> 1 \div 0]]
+[x \in {1} |-> [y \in Nat |-> 1 \div 0]]
+{[x \in Nat |-> x]}
+[x \in {1,2} |-> [y \in {1} |-> 1 \div 0]][1]
+LET f[n \in {1,2}] == [y \in {1} |-> 1 \div 0] IN f
+{{x \in Nat : x < 3}}
+ToString({x \in Nat : x < 3})
+[a |-> {x \in Nat : x < 3}]
+<<{x \in Nat : x < 3}, {y \in {1,2} : y > 1}>>
+{<<x, y>> \in Nat \X Nat : x < y}
+{x \in Nat : x > 1} \cup {1}
+SUBSET {x \in Nat : TRUE}
+[{x \in Nat : TRUE} -> {1}]
+{x \in Nat : TRUE} \X {1}
+Print({x \in Nat : x < 3}, TRUE)
+PrintT({x \in Nat : x < 3})
+{x \in {1,2} : x \div 0 = 1}
+{x \in Nat : x \div 0 = 1}
+1 \in {x \in Nat : x \div 0 = 1}
+[x \in {1} \cup {2} |-> 1 \div 0]
+[x \in 1..2 |-> 1 \div 0]
+[x \in {1}, y \in {2} |-> 1 \div 0]
+[<<x, y>> \in {<<1, 2>>} |-> 1 \div 0]
+[r |-> [x \in {1} |-> 1 \div 0]].r
+[r |-> [x \in {1} |-> [y \in {1} |-> 1 \div 0]]].r
+<<[x \in {1} |-> 1 \div 0]>>[1]
+(IF TRUE THEN [x \in {1} |-> [y \in {1} |-> 1 \div 0]] ELSE 0)[1]
+[x \in {1} |-> Print(1, x)][Print(2, 1)]
+LET f[n \in 0..3] == IF n = 0 THEN 1 ELSE n * f[n-1] IN f
+LET f[n \in 0..2] == IF n = 0 THEN 1 \div 0 ELSE f[n-1] IN f
+LET f[n \in 0..2] == IF n = 0 THEN [y \in {1} |-> 1 \div 0] ELSE f[n-1] IN f
+DOMAIN [x \in {1,2} |-> 1 \div 0]
+[x \in {1,2} |-> 1 \div 0] = [x \in {1,2} |-> 1 \div 0]
+[[x \in {1} |-> 1 \div 0] EXCEPT ![1] = 2]
+[x \in {1} |-> [y \in {1} |-> 1]][1]
+[z \in {1} |-> {x \in Nat : x < 3}]
+{y \in {[x \in {1} |-> 1 \div 0]} : TRUE}
+{[x \in {1} |-> 1 \div 0] : y \in {1}}
+CHOOSE f \in {[x \in {1} |-> 1]} : TRUE
+1 \in {x \in Nat : x \div 0 = 1}
+1 \in {x \in {1} : x \div 0 = 1}
+1 \in {x \in Nat : 7}
+<<1,2>> \in {<<a, b>> \in Nat \X Nat : a \div 0 = b}
+2 \in {x \in Nat : x < 3}
+-1 \in {x \in Int : x < 3}
+{x \in {[a |-> 1]} : x.b = 1}
+{f \in [{1} -> {1,2}] : f[1] = 2}
+{x \in Nat : x < 3} = {x \in Nat : x < 3}
+{x \in Nat : x < 3} \subseteq {x \in Nat : x < 3}
 partial

@@ -185,4 +185,113 @@ tlc2.tool.EvalException: The second argument of \div is 0.
 Attempted to compare string "a" with non-string: 1
 (tla+) Error evaluating expression: '{1, [x \in {1} |-> x]}'
 Attempted to compare the function <<1>> with the value: 1
+(tla+) Error evaluating expression: '[x \in {1,2} |-> [y \in {1} |-> 1 \div 0]]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[p \in {"a","b"} |-> [q \in {"a","b"} |-> 1 \div 0]]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: 'SUBSET {[x \in {1} |-> 1 \div 0]}'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[a |-> {[x \in {1} |-> 1 \div 0]}]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[x \in {1} |-> {[y \in {1} |-> 1 \div 0]}]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[{1} -> {[x \in {1} |-> 1 \div 0]}]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) <<<<1>>, <<1>>>>
+(tla+) [a |-> [a |-> 1, b |-> 1], b |-> [a |-> 1, b |-> 1]]
+(tla+) {{}, {<<1>>}}
+(tla+) [a |-> {<<1>>}]
+(tla+) <<{<<1>>}>>
+(tla+) {<<<<1>>>>}
+(tla+) {x \in Nat : <expression line 6, col 27 to line 6, col 31 of module tlarepl> }
+(tla+) {x \in Int : <expression line 6, col 27 to line 6, col 30 of module tlarepl> }
+(tla+) {x \in SUBSET Nat : <expression line 6, col 34 to line 6, col 37 of module tlarepl> }
+(tla+) Error evaluating expression: '<<Print(1,TRUE), [x \in {1} |-> 1 \div 0], Print(2,TRUE)>>'
+tlc2.tool.EvalException: The second argument of \div is 0.
+1  TRUE
+(tla+) Error evaluating expression: '[x \in {1,2} |-> x][3]'
+In applying the function <<1, 2>>, the first argument is: 3 which is not in its domain.
+(tla+) [x \in Nat |-> <expression line 6, col 29 to line 6, col 52 of module tlarepl>]
+(tla+) <<[y \in Nat |-> <expression line 6, col 44 to line 6, col 51 of module tlarepl>]>>
+(tla+) {[x \in Nat |-> <expression line 6, col 30 to line 6, col 30 of module tlarepl>]}
+(tla+) Error evaluating expression: '[x \in {1,2} |-> [y \in {1} |-> 1 \div 0]][1]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: 'LET f[n \in {1,2}] == [y \in {1} |-> 1 \div 0] IN f'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) {{x \in Nat : <expression line 6, col 28 to line 6, col 32 of module tlarepl> }}
+(tla+) Error evaluating expression: 'ToString({x \in Nat : x < 3})'
+[public static tlc2.value.impl.Value tlc2.module.TLC.ToString(tlc2.value.impl.Value), Attempted to enumerate { x \in S : p(x) } when S:
+Nat
+is not enumerable]
+(tla+) [a |-> {x \in Nat : <expression line 6, col 34 to line 6, col 38 of module tlarepl> }]
+(tla+) <<{x \in Nat : <expression line 6, col 29 to line 6, col 33 of module tlarepl> }, {2}>>
+(tla+) {x, y \in (Nat \X Nat) : <expression line 6, col 41 to line 6, col 45 of module tlarepl> }
+(tla+) ({1}) \cup ({x \in Nat : <expression line 6, col 27 to line 6, col 31 of module tlarepl> })
+(tla+) SUBSET {x \in Nat : <expression line 6, col 34 to line 6, col 37 of module tlarepl> }
+(tla+) [{x \in Nat : <expression line 6, col 28 to line 6, col 31 of module tlarepl> } -> {1}]
+(tla+) ({x \in Nat : <expression line 6, col 27 to line 6, col 30 of module tlarepl> } \X {1})
+(tla+) Error evaluating expression: 'Print({x \in Nat : x < 3}, TRUE)'
+[public static tlc2.value.impl.Value tlc2.module.TLC.Print(tlc2.value.impl.Value,tlc2.value.impl.Value), Attempted to enumerate { x \in S : p(x) } when S:
+Nat
+is not enumerable]
+(tla+) Error evaluating expression: 'PrintT({x \in Nat : x < 3})'
+[public static tlc2.value.impl.Value tlc2.module.TLC.PrintT(tlc2.value.impl.Value), Attempted to enumerate { x \in S : p(x) } when S:
+Nat
+is not enumerable]
+(tla+) Error evaluating expression: '{x \in {1,2} : x \div 0 = 1}'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) {x \in Nat : <expression line 6, col 27 to line 6, col 38 of module tlarepl> }
+(tla+) Error evaluating expression: '1 \in {x \in Nat : x \div 0 = 1}'
+Cannot decide if element: 1  is element of: Nat and satisfies the predicate line 6, col 33 to line 6, col 44 of module tlarepl
+(tla+) Error evaluating expression: '[x \in {1} \cup {2} |-> 1 \div 0]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[x \in 1..2 |-> 1 \div 0]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[x \in {1}, y \in {2} |-> 1 \div 0]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[<<x, y>> \in {<<1, 2>>} |-> 1 \div 0]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[r |-> [x \in {1} |-> 1 \div 0]].r'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[r |-> [x \in {1} |-> [y \in {1} |-> 1 \div 0]]].r'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) [x \in {1} |-> <expression line 6, col 31 to line 6, col 38 of module tlarepl>]
+(tla+) Error evaluating expression: '(IF TRUE THEN [x \in {1} |-> [y \in {1} |-> 1 \div 0]] ELSE 0)[1]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) 2  1
+1  1
+1
+(tla+) (0 :> 1 @@ 1 :> 1 @@ 2 :> 2 @@ 3 :> 6)
+(tla+) [n \in 0..2 |-> <expression line 6, col 35 to line 6, col 68 of module tlarepl>]
+(tla+) (0 :> [y \in {1} |-> <expression line 6, col 64 to line 6, col 71 of module tlarepl>] @@ 1 :> [y \in {1} |-> <expression line 6, col 64 to line 6, col 71 of module tlarepl>] @@ 2 :> [y \in {1} |-> <expression line 6, col 64 to line 6, col 71 of module tlarepl>])
+(tla+) Error evaluating expression: 'DOMAIN [x \in {1,2} |-> 1 \div 0]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[x \in {1,2} |-> 1 \div 0] = [x \in {1,2} |-> 1 \div 0]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '[[x \in {1} |-> 1 \div 0] EXCEPT ![1] = 2]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) <<1>>
+(tla+) <<{x \in Nat : <expression line 6, col 42 to line 6, col 46 of module tlarepl> }>>
+(tla+) Error evaluating expression: '{y \in {[x \in {1} |-> 1 \div 0]} : TRUE}'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '{[x \in {1} |-> 1 \div 0] : y \in {1}}'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) <<1>>
+(tla+) Error evaluating expression: '1 \in {x \in Nat : x \div 0 = 1}'
+Cannot decide if element: 1  is element of: Nat and satisfies the predicate line 6, col 33 to line 6, col 44 of module tlarepl
+(tla+) Error evaluating expression: '1 \in {x \in {1} : x \div 0 = 1}'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '1 \in {x \in Nat : 7}'
+The evaluation of predicate 7 yielded non-Boolean value.
+(tla+) Error evaluating expression: '<<1,2>> \in {<<a, b>> \in Nat \X Nat : a \div 0 = b}'
+Cannot decide if element: <<1, 2>>  is element of: (Nat \X Nat) and satisfies the predicate line 6, col 53 to line 6, col 64 of module tlarepl
+(tla+) TRUE
+(tla+) TRUE
+(tla+) Error evaluating expression: '{x \in {[a |-> 1]} : x.b = 1}'
+Attempted to select nonexistent field "b" from the record [a |-> 1]
+(tla+) {<<2>>}
+(tla+) Error evaluating expression: '{x \in Nat : x < 3} = {x \in Nat : x < 3}'
+Attempted to enumerate { x \in S : p(x) } when S: Nat is not enumerable
+(tla+) Error evaluating expression: '{x \in Nat : x < 3} \subseteq {x \in Nat : x < 3}'
+Attempted to enumerate { x \in S : p(x) } when S: Nat is not enumerable
 (tla+) 

@@ -1307,6 +1307,8 @@ impl<'a> Compiler<'a> {
             ExprKind::SetFilter(b, p) => {
                 let mut bs = self.bounds(ctx, scope, std::slice::from_ref(b))?;
                 let p = self.expr(ctx, scope, p)?;
+                // SetPredValue.vars, for its toString.
+                crate::ir::set_param_names(&p, bound_names(std::slice::from_ref(b)), false);
                 Self::pop(scope, &bs);
                 IrKind::SetFilter(bs.pop().unwrap(), p)
             }

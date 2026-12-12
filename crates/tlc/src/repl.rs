@@ -270,17 +270,20 @@ impl Repl {
         let ctx = Ctx::new(spec, StateView::Partial(&empty), StateView::None);
         use std::sync::atomic::Ordering::Relaxed;
         let saved = crate::eval::runtime().level.swap(1, Relaxed);
-        // `exprVal.toString()`: sets (SetEnumValue, SubsetValue, SetOfFcnsValue,
-        // ...) normalize themselves and FcnLambdaValue becomes a FcnRcdValue
-        // while printing, so a failing comparison (mixed-type elements) is an
-        // EvalException reported like an evaluation error.
-        // Tool.eval with EvalControl.Clear: a function constructor over
-        // reducible domains is expanded right away (`fval.toFcnRcd()`), so
-        // an error in its body is an evaluation error; the port keeps it lazy.
+        // Tool.eval with EvalControl.Clear converts function constructors
+        // over reducible domains when they are constructed (HOOK_EAGER), so
+        // an error in such a body is an evaluation error and side effects
+        // happen in TLC's order. `exprVal.toString()`: sets (SetEnumValue,
+        // SubsetValue, SetOfFcnsValue, ...) normalize themselves and the
+        // FcnLambdaValues left (KeepLazy, recursive, non-reducible domains)
+        // try `toFcnRcd` while printing, so a failing comparison
+        // (mixed-type elements) is an EvalException reported like an
+        // evaluation error.
+        let hooks = crate::eval::HOOKS.fetch_or(crate::eval::HOOK_EAGER, Relaxed);
         let r = crate::eval::eval(&ctx, &body, &Env::empty())
-            .and_then(eager_fcns)
             .and_then(|v| v.deep_normalize())
             .and_then(|v| check_lambda_domains(&v).map(|_| v.to_string()));
+        crate::eval::HOOKS.fetch_and(hooks | !crate::eval::HOOK_EAGER, Relaxed);
         crate::eval::runtime().level.store(saved, Relaxed);
         let printed = crate::modules::set_tlc_output(false);
         let _ = mp::end_capture();
@@ -299,33 +302,6 @@ impl Repl {
             }
         }
     }
-}
-
-/// The function constructors in `v` that Java expanded when they were built
-/// (`eager_constant_value`, which handles tuples and records), inside set
-/// elements too. The rebuilt set is normalized by `deep_normalize`.
-fn eager_fcns(v: crate::value::Value) -> Result<crate::value::Value, EvalError> {
-    use crate::value::{LazySet, Value};
-    let elems: &[Value] = match &v {
-        Value::Set(xs) => xs,
-        Value::Lazy(l) => match &**l {
-            LazySet::Unnorm(xs) => xs,
-            _ => return Ok(v),
-        },
-        _ => return crate::eval::eager_constant_value(v),
-    };
-    if !elems
-        .iter()
-        .any(|x| matches!(x, Value::FcnLambda(_) | Value::Set(_) | Value::Lazy(_)))
-    {
-        return Ok(v);
-    }
-    let w = elems
-        .iter()
-        .cloned()
-        .map(eager_fcns)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Value::lazy(LazySet::Unnorm(w)))
 }
 
 /// `FcnLambdaValue.toString`: when the function cannot be expanded
