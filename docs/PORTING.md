@@ -1271,6 +1271,13 @@ constant definitions; all their output is swallowed, Java's
 state (`TLCState.Empty`: level 1, no variable values, no `IdThread`,
 `mainChecker` or `simulator`, so `TLCGet`/`TLCSet` behave as in
 distributed TLC) and printed with `toString` (no pretty-printing).
+Before printing, the port expands function constructors over reducible
+domains (Java's `Tool.eval` does `toFcnRcd()` at construction, also inside
+tuples, records and set elements), deep-normalizes the value (Java's
+`toString` normalizes sets, `SUBSET`, `[S -> T]`) and normalizes the
+parameter domains of functions it keeps lazy (their symbolic `toString`
+prints them), so `{1, "a"}`, `[x \in {1,"a"} |-> x]` or
+`[x \in {1,2} |-> 1 \div 0]` are evaluation errors as in Java.
 `Print`/`PrintT` go to the REPL (`TLC.OUTPUT`, a buffered writer flushed
 after the result or after the error message; `PrintT` is not
 pretty-printed there because Java's `ppr` of `toString("\n")` gives up).

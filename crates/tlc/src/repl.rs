@@ -270,7 +270,17 @@ impl Repl {
         let ctx = Ctx::new(spec, StateView::Partial(&empty), StateView::None);
         use std::sync::atomic::Ordering::Relaxed;
         let saved = crate::eval::runtime().level.swap(1, Relaxed);
-        let r = crate::eval::eval(&ctx, &body, &Env::empty()).map(|v| v.to_string());
+        // `exprVal.toString()`: sets (SetEnumValue, SubsetValue, SetOfFcnsValue,
+        // ...) normalize themselves and FcnLambdaValue becomes a FcnRcdValue
+        // while printing, so a failing comparison (mixed-type elements) is an
+        // EvalException reported like an evaluation error.
+        // Tool.eval with EvalControl.Clear: a function constructor over
+        // reducible domains is expanded right away (`fval.toFcnRcd()`), so
+        // an error in its body is an evaluation error; the port keeps it lazy.
+        let r = crate::eval::eval(&ctx, &body, &Env::empty())
+            .and_then(eager_fcns)
+            .and_then(|v| v.deep_normalize())
+            .and_then(|v| check_lambda_domains(&v).map(|_| v.to_string()));
         crate::eval::runtime().level.store(saved, Relaxed);
         let printed = crate::modules::set_tlc_output(false);
         let _ = mp::end_capture();
@@ -288,6 +298,57 @@ impl Repl {
                 f.map(|_| String::new())
             }
         }
+    }
+}
+
+/// The function constructors in `v` that Java expanded when they were built
+/// (`eager_constant_value`, which handles tuples and records), inside set
+/// elements too. The rebuilt set is normalized by `deep_normalize`.
+fn eager_fcns(v: crate::value::Value) -> Result<crate::value::Value, EvalError> {
+    use crate::value::{LazySet, Value};
+    let elems: &[Value] = match &v {
+        Value::Set(xs) => xs,
+        Value::Lazy(l) => match &**l {
+            LazySet::Unnorm(xs) => xs,
+            _ => return Ok(v),
+        },
+        _ => return crate::eval::eager_constant_value(v),
+    };
+    if !elems
+        .iter()
+        .any(|x| matches!(x, Value::FcnLambda(_) | Value::Set(_) | Value::Lazy(_)))
+    {
+        return Ok(v);
+    }
+    let w = elems
+        .iter()
+        .cloned()
+        .map(eager_fcns)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::lazy(LazySet::Unnorm(w)))
+}
+
+/// `FcnLambdaValue.toString`: when the function cannot be expanded
+/// (`toFcnRcd` fails, the failure is swallowed) the symbolic form prints its
+/// parameter domains, whose `toString` normalizes them and throws for
+/// mixed-type elements. `deep_normalize` keeps lazy functions as they are, so
+/// normalize their domains here (nested values too) to raise that error.
+fn check_lambda_domains(v: &crate::value::Value) -> Result<(), EvalError> {
+    use crate::value::{FcnDomain, Value};
+    match v {
+        Value::Set(xs) | Value::Tuple(xs) => xs.iter().try_for_each(check_lambda_domains),
+        Value::Record(r) => r.values.iter().try_for_each(check_lambda_domains),
+        Value::Fcn(f) => {
+            if let FcnDomain::Values(d) = &f.domain {
+                d.iter().try_for_each(check_lambda_domains)?;
+            }
+            f.values.iter().try_for_each(check_lambda_domains)
+        }
+        Value::FcnLambda(f) => {
+            let d = f.domain().deep_normalize()?;
+            check_lambda_domains(&d)
+        }
+        _ => Ok(()),
     }
 }
 

@@ -163,4 +163,26 @@ Attempted to compare equality of boolean TRUE with non-boolean: 1
 (tla+) Error evaluating expression: 'Head(<<"z">>) \o Tail(<<"z">>)'
 tlc2.tool.EvalException: Evaluating an expression of the form t \o s when s is not a string:
 <<>>
+(tla+) Error evaluating expression: '{1, "a"}'
+Attempted to compare string "a" with non-string: 1
+(tla+) Error evaluating expression: 'SUBSET {1, "a"}'
+Attempted to compare string "a" with non-string: 1
+(tla+) Error evaluating expression: '[{1,"a"} -> {1}]'
+Attempted to compare string "a" with non-string: 1
+(tla+) Error evaluating expression: '[x \in {1,"a"} |-> x]'
+Attempted to compare string "a" with non-string: 1
+(tla+) Error evaluating expression: '<<{2, "b"}>>'
+Attempted to compare string "b" with non-string: 2
+(tla+) Error evaluating expression: '[a |-> {1, "a"}]'
+Attempted to compare string "a" with non-string: 1
+(tla+) <<1, 2, 3>>
+(tla+) {{3}, {1, 2}}
+(tla+) Error evaluating expression: '[x \in {1,2} |-> 1 \div 0]'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '{[x \in {1,2} |-> 1 \div 0]}'
+tlc2.tool.EvalException: The second argument of \div is 0.
+(tla+) Error evaluating expression: '<<[x \in {1,"a"} |-> x]>>'
+Attempted to compare string "a" with non-string: 1
+(tla+) Error evaluating expression: '{1, [x \in {1} |-> x]}'
+Attempted to compare the function <<1>> with the value: 1
 (tla+) 
