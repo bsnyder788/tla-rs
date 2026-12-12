@@ -822,10 +822,13 @@ loop (no overhead). The shared structures (`Shared` in `checker.rs`,
   states than the producer takes back), or else after returning workers
   took states 64 times (a hand-off per state would cost a thread wake-up
   per state on a chain); a woken worker always takes states. All workers
-  are created before they start (`ModelChecker`), and until every worker
-  has started, states are left to the ones not started yet (otherwise the
-  first worker would explore alone for a while: Java's first states take
-  long enough that the others are waiting). The search ends exactly when
+  are created before they start (`ModelChecker`); worker 0 takes the first
+  states, and until every worker has made its first dequeue, states are
+  left to the ones not started yet (Java starts the workers in order and
+  its first states take long enough that the others are waiting: otherwise
+  one worker would explore alone for a while, and another worker than the
+  first exploring the initial states changes what `TLCGet("all")` shows,
+  e.g. Github866 with 2 workers generates 3 states instead of 4). The search ends exactly when
   the queue is empty and every worker waits;
 * fingerprint set: 256 mutex-protected shards;
 * trace: one record vector per worker (`Worker.raf`); a trace index holds the

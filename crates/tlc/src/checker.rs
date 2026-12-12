@@ -4135,12 +4135,15 @@ impl Checker {
         };
         // States taken from the queue in batches (fewer lock round trips).
         let mut inbox: std::collections::VecDeque<QItem> = std::collections::VecDeque::new();
-        sh.queue.start();
         // Successors of the last batch were enqueued early (see below).
         let mut flushed = false;
+        let mut started = false;
         'outer: loop {
             self.flush_traces();
-            let got = if let Some(p) = &mut self.par {
+            let got = if !started {
+                started = true;
+                sh.queue.start(wid == 0, DEQUEUE_BATCH, &mut inbox)
+            } else if let Some(p) = &mut self.par {
                 p.sh.queue.exchange_batch(&mut p.out, flushed, DEQUEUE_BATCH, &mut inbox)
             } else {
                 sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox)

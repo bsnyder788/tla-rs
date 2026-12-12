@@ -355,9 +355,10 @@ fn one_state_frontier_reaches_every_worker() {
             "{}",
             t.output
         );
-        // Java hands each new state to a waiting worker: with 2 workers
-        // always 4 generated / 3 distinct; with 4 (8) workers 5 (9) to
-        // about 70 (80) distinct states, depending on which workers run.
+        // Java: worker 1 explores the initial state (both `\E w` cases hold
+        // there) and hands each new state to a waiting worker: with 2
+        // workers always 4 generated / 3 distinct; with 4 (8) workers
+        // usually 5 (9-11) distinct, up to about 70 (80) or more under load.
         let stats = t.recorder.get_records(ec::TLC_STATS);
         let num = |i: usize| -> u64 { stats[0][i].replace(',', "").parse().unwrap() };
         let (generated, distinct) = (num(0), num(1));
