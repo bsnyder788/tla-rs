@@ -12,9 +12,12 @@ pub mod compare;
 pub mod config;
 pub mod doc;
 pub mod format;
-pub mod kinds;
 pub mod log;
-pub mod st;
+
+/// SANY's concrete syntax tree and its node kinds (in tla-front, which also
+/// uses them to intern strings in SANY's order).
+pub use tla_front::st;
+pub use tla_front::st_kinds as kinds;
 
 pub use compare::AstResult;
 pub use config::{FormatConfig, ListFormatStrategy};

@@ -439,8 +439,8 @@ fn ewd998_trace_debugger_test() {
     let expected: &str = "<<[color |-> (0 :> \"white\" @@ 1 :> \"white\" @@ 2 :> \"white\" @@ 3 :> \"white\" @@ 4 :> \"white\"), pending |-> (0 :> 0 @@ 1 :> 0 @@ 2 :> 0 @@ 3 :> 0 @@ 4 :> 0), active |-> (0 :> FALSE @@ 1 :> FALSE @@ 2 :> FALSE @@ 3 :> FALSE @@ 4 :> FALSE), counter |-> (0 :> 0 @@ 1 :> 0 @@ 2 :> 0 @@ 3 :> 0 @@ 4 :> 0), token |-> [color |-> \"black\", pos |-> 0, q |-> 0]], [color |-> (0 :> \"white\" @@ 1 :> \"white\" @@ 2 :> \"white\" @@ 3 :> \"white\" @@ 4 :> \"white\"), pending |-> (0 :> 0 @@ 1 :> 0 @@ 2 :> 0 @@ 3 :> 0 @@ 4 :> 0), active |-> (0 :> FALSE @@ 1 :> FALSE @@ 2 :> FALSE @@ 3 :> FALSE @@ 4 :> FALSE), counter |-> (0 :> 0 @@ 1 :> 0 @@ 2 :> 0 @@ 3 :> 0 @@ 4 :> 0), token |-> [color |-> \"white\", pos |-> 4, q |-> 0]]>>";
     let actual = var.result.clone().unwrap_or_default();
     // Records print their fields in intern order; a test process that ran
-    // other specs before has a different intern order (see "Known
-    // divergences"): compare the fields then.
+    // other specs before has a different intern order (see
+    // `assert_rec_eq`): compare the fields then.
     if actual != expected {
         let mut a: Vec<char> = actual.chars().collect();
         let mut e: Vec<char> = expected.chars().collect();
@@ -1284,9 +1284,11 @@ fn frame_eval(s: &Session, f: &tlc::debug::Frame, e: Option<&str>) -> tlc::debug
 }
 
 /// `assertEquals(expected, actual)` for a value printing records: records
-/// print their fields in `UniqueString` (intern) order, which differs between
-/// Java (SANY interns every token in parse order) and the port (see "Known
-/// divergences" in docs/PORTING.md); compare the characters then.
+/// print their fields in `UniqueString` (intern) order. A TLC run interns
+/// its strings in Java's order (see "UniqueString tokens" in
+/// docs/PORTING.md), but these tests run many specs in one process, whose
+/// intern table keeps the strings of the specs run before (Java runs each
+/// in a fresh JVM): compare the characters then.
 #[track_caller]
 fn assert_rec_eq(expected: &str, actual: Option<&str>) {
     let actual = actual.unwrap_or_default();
