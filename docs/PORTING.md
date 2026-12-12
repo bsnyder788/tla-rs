@@ -297,6 +297,58 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   StackOverflowError it swallows). Tests: `tests/java_order.rs`
   (`wrong_kind`).
 
+* **Batch-B model-checking details** (`tests/divergences_b.rs`, against
+  Java output recorded in `tests/expected/batchb`):
+  - Out-degree statistics: a worker's `FixedSizedBucketStatistics(32)`
+    counts out-degrees above 31 in the last bucket, so the summary's
+    maximum is at most 31 (and the mean/percentile use the capped values).
+  - `processConfigProps` names each conjunct of a split property after its
+    location (`conj.toString()`), and a property reached through an
+    operator parameter (`x1(def_arg(_)) == def_arg(..)`) or a LET
+    definition after the name applied (`def_arg`, `x2`). `P(3)!Op` of a
+    parameterized INSTANCE is a zero-arity application for TLC and always
+    inlined. TLC's own `getLevelBound` (the level of an application is at
+    least each argument's, even of an argument the body ignores) decides
+    `processConstantDefns` and the property/spec classification
+    (`Leveler::new_bound`); SANY's `getLevel` stays for invariants and
+    `[]S`. The level of a recursive function definition is its body's (an
+    invariant using one is not evaluated at startup).
+  - `Liveness.processLiveness` returns before TLC_LIVE_IMPLIED for a
+    formula that simplifies to FALSE (`<>[]TRUE => TRUE`). The
+    `SubscriptCollector` ignores a constant definition (its startup value)
+    substituted for a variable (no "could not determine" warning).
+  - An exception of `liveCheck.addInitState` is the initial state's failure
+    (TLC_INITIAL_STATE with the state, replay, statistics); an undefined
+    primed variable is located without the prime. The `CallStackTool`
+    replay of the initial states keeps the initial predicate's frames when
+    the functor (a constraint) throws a `StatefulRuntimeException` (not
+    for a FingerprintException, which the functor stores). `CallStackTool`
+    records a `SubstInNode` as a frame of its own: the body of every
+    definition of an INSTANCE'd module with declarations, and every
+    property predicate found inside one (`Specs.addSubsts`), is preceded by
+    a frame at the INSTANCE (`callstack::set_inst_frames`, consulted only
+    while the call stack is recorded).
+  - `IntervalValue.equals`/`compareTo` convert to a `SetEnumValue`, which
+    reports the failure (`{1, 2}`, not `1..2`). A missing field in `r.a` is
+    Tool OPCODE_rs's error ("Attempted to select nonexistent field "a"
+    from the record ... <location>"); `r["a"]` keeps `RecordValue.apply`'s.
+  - The ALIAS is looked up whenever it is evaluated (`Spec.getAliasSpec`):
+    an undefined ALIAS gives every printed state an `_ALIASEvalError`
+    field instead of a startup error, so e.g. an undefined SPECIFICATION is
+    reported first.
+  - Cyclic redefinitions (`CONSTANT F <- RF` where RF's definition refers
+    to F): with `-Dtlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions=true`
+    (the environment variable of that name) F inside RF is the original
+    definition; by default TLC resolves it to RF again and recurses until
+    a `StackOverflowError`. The port compiles that reference to
+    `IrKind::StackOverflow`, which raises the error when evaluated
+    (EC.SYSTEM_STACK_OVERFLOW: GENERAL plus an empty call stack for the
+    initial predicate, the trace without replay in the next-state
+    relation, exit 255 at startup when it is part of the behavior spec's
+    subscript). The ported tests that set the property pass it with
+    `Setup::system_property` (the generator reads literal
+    `System.setProperty` calls of test constructors).
+
 ## Status / roadmap
 
 Last updated 2026-11-18.
@@ -1259,6 +1311,18 @@ own test resources are all identical.
   (e.g. `TLCModelValue`), or a second TLC run in the same process, can still
   get tokens that differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
+* Stack overflows: only a *direct* cyclic redefinition (the replaced name
+  used in the replacing definition itself) is emulated (see "Batch-B
+  model-checking details"). Unbounded recursion otherwise (an indirect
+  cyclic redefinition through another operator, a RECURSIVE operator or
+  recursive function that never terminates) overflows the port's native
+  stack and aborts the process, where Java reports a StackOverflowError;
+  a general guard would cost a check on every operator application.
+  Side effects before Java's overflow repeat once per recursion level (a
+  number that varies between Java runs, e.g. `CyclicRedefineSubAction`'s
+  `Print`); the port performs them once. A cyclic reference that Java's
+  recursion would leave through a guard (`IF ... THEN F ELSE ..`) is an
+  overflow in the port.
 * `-fpmem`/`-fpbits` are
   only validated (the fingerprint set has no configured memory).
 * Lazy sets in states: Java's `DiskStateQueue` writes states beyond its

@@ -1869,6 +1869,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         actions,
         invariants: triple(&p.invariants),
         implied_actions: triple(&p.implied_actions),
+        cfg_names: Arc::new(p.cfg_names.clone()),
         implied_inits: triple(&p.implied_inits),
         constraints: c.constraints,
         action_constraints: c.action_constraints,
@@ -2387,7 +2388,14 @@ fn spec_info_value(
         set(v
             .iter()
             .enumerate()
-            .map(|(i, (n, ir, _))| prop(action_record(spec, Some(n), &body(ir)), &roots, i))
+            .map(|(i, (n, ir, _))| {
+                // The Action's name: the PROPERTY's for a predicate from one.
+                let n = m
+                    .cfg_names
+                    .get(&(Arc::as_ptr(ir) as *const u8 as usize))
+                    .unwrap_or(n);
+                prop(action_record(spec, Some(n), &body(ir)), &roots, i)
+            })
             .collect())
     };
     let temporal = |v: &[TemporalPred], named: bool| {

@@ -146,6 +146,9 @@ pub struct Model {
     pub actions: Vec<Action>,
     pub invariants: Vec<(String, IrRef, Env)>,
     pub implied_actions: Vec<(String, IrRef, Env)>,
+    /// The configuration names of predicates from properties (see
+    /// `specproc::Processed::cfg_names`).
+    pub cfg_names: Arc<std::collections::HashMap<usize, String>>,
     /// State-level properties checked on initial states only.
     pub implied_inits: Vec<(String, IrRef, Env)>,
     pub constraints: Vec<IrRef>,

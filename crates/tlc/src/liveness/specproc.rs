@@ -51,6 +51,11 @@ pub struct Processed {
     /// is inside the body of an operator of an INSTANCE with substitutions
     /// (`Specs.addSubsts`).
     pub prop_preds: std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
+    /// The configuration name (`PROPERTY P`) of the predicates found in a
+    /// property, by IR node: the name of their `Action` (`new Action(..,
+    /// configName)`, e.g. in `TLCGet("spec")`), while the violation messages
+    /// use the name processConfigProps derived.
+    pub cfg_names: std::collections::HashMap<usize, String>,
 }
 
 pub type PErr = (i32, Vec<String>);
@@ -433,6 +438,12 @@ impl<'a> Proc<'a> {
         r
     }
 
+    fn note_cfg_name(&mut self, ir: &IrRef, cname: &str) {
+        self.out
+            .cfg_names
+            .insert(Arc::as_ptr(ir) as *const u8 as usize, cname.to_string());
+    }
+
     /// Remember a property's predicate and its SubstInNode (`prop_preds`).
     fn note_subst(&mut self, ir: &IrRef) {
         let l = if self.in_subs { self.subst_loc } else { None };
@@ -583,6 +594,7 @@ impl<'a> Proc<'a> {
             Always(arg) => {
                 self.note_subst(arg);
                 if let BoxAction(..) = &arg.kind {
+                    self.note_cfg_name(arg, cname);
                     self.out.implied_actions.push(TemporalPred {
                         name: name.into(),
                         ir: arg.clone(),
@@ -593,6 +605,7 @@ impl<'a> Proc<'a> {
                         Call(id, a) if a.is_empty() => self.spec.ops[*id].name.clone(),
                         _ => name.to_string(),
                     };
+                    self.note_cfg_name(arg, cname);
                     self.out.invariants.push(TemporalPred {
                         name: n,
                         ir: arg.clone(),
@@ -612,6 +625,7 @@ impl<'a> Proc<'a> {
         let level = self.level(ir, env);
         if level <= 1 {
             self.note_subst(ir);
+            self.note_cfg_name(ir, cname);
             self.out.implied_inits.push(TemporalPred {
                 name: name.into(),
                 ir: ir.clone(),
