@@ -411,7 +411,7 @@ impl<'a> Proc<'a> {
             // The SubscriptCollector recurses through the cyclic
             // redefinition until a StackOverflowError, which is no Exception
             // it catches.
-            IrKind::StackOverflow => self.overflow.set(true),
+            IrKind::StackOverflow(_) => self.overflow.set(true),
             _ => {}
         }
     }

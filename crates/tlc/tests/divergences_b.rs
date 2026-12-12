@@ -358,3 +358,17 @@ fn rec_fcn_inv() {
         false,
     );
 }
+
+/// A cyclic redefinition whose recursion leaves through a guard (also
+/// through an operator argument) terminates as in Java: the reference is a
+/// recursive call of the replacement, not an unconditional overflow.
+#[test]
+fn cyclic_redefine_terminating() {
+    check(
+        "cyclic_redefine_terminating",
+        "../expected/batchb",
+        "CyclicRedefineTerminating",
+        "CyclicRedefineTerminating",
+        false,
+    );
+}

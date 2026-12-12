@@ -341,7 +341,14 @@ exit codes. Tests are ported from the Java suite so coverage matches.
     (the environment variable of that name) F inside RF is the original
     definition; by default TLC resolves it to RF again and recurses until
     a `StackOverflowError`. The port compiles that reference to
-    `IrKind::StackOverflow`, which raises the error when evaluated
+    `IrKind::StackOverflow`, a recursive call of RF that raises the error
+    when these calls nest deeper than `eval::CYCLIC_REDEFINITION_DEPTH`
+    (1000; Java's limit is its thread stack, ~850-900 levels of a simple
+    RF on the main thread), so a recursion that leaves through a guard
+    (`RF(n) == IF n = 0 THEN 0 ELSE F(n-1) + 1`) terminates as in Java.
+    Passes over the IR structure (action splitting, subscript collection)
+    treat it as a leaf that overflows, as Java's recursion through them
+    does unconditionally. The error is reported as
     (EC.SYSTEM_STACK_OVERFLOW: GENERAL plus an empty call stack for the
     initial predicate, the trace without replay in the next-state
     relation, exit 255 at startup when it is part of the behavior spec's
@@ -1320,9 +1327,9 @@ own test resources are all identical.
   a general guard would cost a check on every operator application.
   Side effects before Java's overflow repeat once per recursion level (a
   number that varies between Java runs, e.g. `CyclicRedefineSubAction`'s
-  `Print`); the port performs them once. A cyclic reference that Java's
-  recursion would leave through a guard (`IF ... THEN F ELSE ..`) is an
-  overflow in the port.
+  `Print`); the port performs them once. A terminating recursion between
+  roughly 850 and 1000 levels deep overflows in Java but not in the port
+  (Java's depth limit depends on its thread stack and JIT state).
 * `-fpmem`/`-fpbits` are
   only validated (the fingerprint set has no configured memory).
 * Lazy sets in states: Java's `DiskStateQueue` writes states beyond its

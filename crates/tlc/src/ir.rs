@@ -249,8 +249,13 @@ pub enum IrKind {
     /// A cyclic redefinition `F <- RF` referenced in RF's own definition
     /// (without `-Dtlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions`):
     /// TLC resolves the reference to RF again and recurses until a
-    /// `StackOverflowError`, which evaluating this raises at once.
-    StackOverflow,
+    /// `StackOverflowError`. Evaluating this evaluates the recursive call
+    /// of RF (`None` if it cannot be formed: raise at once) and raises the
+    /// `StackOverflowError` when these calls nest deeper than
+    /// `eval::CYCLIC_REDEFINITION_DEPTH`. Structural passes (action and
+    /// subscript collection, coverage) treat it as a leaf, as Java's
+    /// recursion through them overflows unconditionally.
+    StackOverflow(Option<IrRef>),
     SetEnum(Vec<IrRef>),
     SetFilter(BoundIr, IrRef),
     SetMap(IrRef, Vec<BoundIr>),

@@ -838,7 +838,7 @@ impl<'a> Creator<'a> {
             pushed = true;
         }
         match &ir.kind {
-            Lit(_) | Var(_) | PrimedVar(_) | Fail(_) | StackOverflow | BuiltinRef(_) => {}
+            Lit(_) | Var(_) | PrimedVar(_) | Fail(_) | StackOverflow(_) | BuiltinRef(_) => {}
             Local(k) => {
                 if let Sc::Let(defs, j, base) = self.scope_at(*k) {
                     self.walk_let_def(&defs, j, base);

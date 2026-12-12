@@ -3663,7 +3663,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
         }
         Fail(m) => Err(EvalError::new(m.clone())),
-        StackOverflow => Err(EvalError::stack_overflow()),
+        StackOverflow(call) => eval_cyclic_redefinition(ctx, call.as_ref(), env),
         ChooseUnbounded(_) => Err(gen_err(format!(
             "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\n{}",
             crate::checker::location(ctx.spec, ir)
@@ -4890,4 +4890,29 @@ fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) 
         return eval_builtin_slice(ctx, ir, b, &vals);
     }
     eval_builtin_general(ctx, ir, b, args, env)
+}
+
+/// How deeply the calls of a cyclic redefinition ([`IrKind::StackOverflow`])
+/// may nest before evaluating them raises Java's `StackOverflowError`
+/// (Java's limit is its thread stack; this keeps well inside the port's
+/// smallest evaluation stack, the 8 MB main thread).
+pub const CYCLIC_REDEFINITION_DEPTH: u32 = 1000;
+
+#[cold]
+#[inline(never)]
+fn eval_cyclic_redefinition(ctx: &Ctx, call: Option<&IrRef>, env: &Env) -> VResult<Value> {
+    thread_local! {
+        static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let Some(call) = call else {
+        return Err(EvalError::stack_overflow());
+    };
+    let d = DEPTH.with(|c| c.get());
+    if d >= CYCLIC_REDEFINITION_DEPTH {
+        return Err(EvalError::stack_overflow());
+    }
+    DEPTH.with(|c| c.set(d + 1));
+    let r = eval(ctx, call, env);
+    DEPTH.with(|c| c.set(d));
+    r
 }
