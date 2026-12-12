@@ -3940,15 +3940,36 @@ fn build_op_app(name: &str, mut args: Vec<Expr>, span: Span) -> Expr {
 }
 
 pub fn parse_module(src: &str, file: &str) -> Result<Module, ParseError> {
+    parse_module_impl(src, file, false)
+}
+
+/// [`parse_module`], interning the strings SANY's parser interns in its
+/// order (a module file SANY parses; see [`crate::st::intern_tokens`]).
+pub fn parse_module_interning(src: &str, file: &str) -> Result<Module, ParseError> {
+    parse_module_impl(src, file, true)
+}
+
+fn parse_module_impl(src: &str, file: &str, intern: bool) -> Result<Module, ParseError> {
     LAST_SANY_REPORT.with(|c| *c.borrow_mut() = None);
     let toks = crate::lexer::tokenize(src).map_err(|e| ParseError {
         msg: e.msg,
         line: e.line,
         col: e.col,
     })?;
+    // `new TLAplusParser(...)`: its fields intern "[" (with the Operators
+    // table) and "@".
+    let copy = if intern {
+        crate::intern::intern_all(crate::intern_java::PARSER_INIT);
+        Some(toks.clone())
+    } else {
+        None
+    };
     OUTER_SPANS.with(|m| m.borrow_mut().clear());
     let mut p = Parser::new(toks, file);
     let r = p.parse_compilation_unit();
+    if let (Ok(_), Some(toks)) = (&r, copy) {
+        intern_parsed(toks);
+    }
     OUTER_SPANS.with(|m| m.borrow_mut().clear());
     if let Err(e) = &r {
         // SANY's msgStackToString.
@@ -3964,6 +3985,20 @@ pub fn parse_module(src: &str, file: &str) -> Result<Module, ParseError> {
         LAST_SANY_REPORT.with(|c| *c.borrow_mut() = None);
     }
     r
+}
+
+/// Intern the strings SANY interns while parsing a module (in its order:
+/// `st::intern_tokens`), or, should that parser not follow the module, the
+/// identifier, number and string images in source order.
+fn intern_parsed(toks: Vec<Token>) {
+    if let Err(e) = crate::st::intern_tokens(toks.clone()) {
+        debug_assert!(false, "st::intern_tokens: {e}");
+        for t in &toks {
+            if matches!(t.tok, Tok::Ident(_) | Tok::Number(_) | Tok::Str(_)) {
+                crate::intern::intern(&t.image);
+            }
+        }
+    }
 }
 
 thread_local! {

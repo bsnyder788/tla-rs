@@ -211,7 +211,13 @@ impl Mv {
     pub fn new(name: &str) -> Mv {
         static TABLE: std::sync::Mutex<Option<HashMap<u32, &'static ModelValue>>> =
             std::sync::Mutex::new(None);
-        let name = intern(name);
+        // The port's internal sentinels (named "\0...") take no token of
+        // Java's sequence.
+        let name = if name.starts_with('\u{0}') {
+            tla_front::intern::intern_private(name)
+        } else {
+            intern(name)
+        };
         let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
         let m = t
             .get_or_insert_with(HashMap::new)
@@ -229,6 +235,24 @@ impl Mv {
             });
         Mv(m)
     }
+}
+
+static RECORD_VALUE_INIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `RecordValue.<clinit>`: Java interns the strings of the class's static
+/// fields when TLC creates its first record (or builds `TLCGet("config")`).
+#[inline]
+pub fn record_value_clinit() {
+    if !RECORD_VALUE_INIT.load(std::sync::atomic::Ordering::Relaxed) {
+        record_value_clinit_slow();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn record_value_clinit_slow() {
+    tla_front::intern::intern_all(tla_front::intern_java::RECORD_VALUE);
+    RECORD_VALUE_INIT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Shared field names and intern-order permutation for [`Record`] values.

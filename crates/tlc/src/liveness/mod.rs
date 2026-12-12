@@ -840,6 +840,8 @@ impl LiveCheck {
                 spec,
                 crate::ce::build(&steps, None, true),
             );
+        } else {
+            crate::ce::intern_unbuilt();
         }
         Ok(())
     }
@@ -918,6 +920,8 @@ impl LiveCheck {
             let back = crate::ce::label_action(spec, acts, &back_info);
             let ce = crate::ce::build(&steps, Some((&back, state_number)), true);
             let _ = crate::checker::check_post_conditions_ce(spec, ce);
+        } else {
+            crate::ce::intern_unbuilt();
         }
         Ok(())
     }

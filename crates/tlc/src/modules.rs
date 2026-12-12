@@ -2759,7 +2759,27 @@ fn distributed() -> bool {
 }
 
 /// `TLCGetSet.TLCSet`.
+/// `TLCGetSet.<clinit>` has run (its strings are interned).
+static TLCGETSET_INIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The first call of `TLCGet`/`TLCSet` initializes the `TLCGetSet` class
+/// (whose fields intern their names) unless the model checker's config
+/// record already did.
+#[inline]
+fn tlcgetset_clinit() {
+    if !TLCGETSET_INIT.load(AtOrd::Relaxed) {
+        tlcgetset_clinit_slow();
+    }
+}
+
+#[cold]
+fn tlcgetset_clinit_slow() {
+    tla_front::intern::intern_all(tla_front::intern_java::TLCGETSET);
+    TLCGETSET_INIT.store(true, AtOrd::Relaxed);
+}
+
 fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
+    tlcgetset_clinit();
     if distributed() {
         match k {
             // `TLCGlobals.simulator.setAllValues(idx, val)` with a null
@@ -2853,6 +2873,7 @@ fn jvm_property(name: &str) -> Option<&'static str> {
 }
 
 fn tlc_get(k: &Value) -> VResult<Value> {
+    tlcgetset_clinit();
     if let Value::Str(s) = k {
         let hook = *TLCGET_HOOK.read().unwrap();
         if let Some(h) = hook {
