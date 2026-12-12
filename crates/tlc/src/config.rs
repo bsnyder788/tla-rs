@@ -96,6 +96,11 @@ pub struct ModelConfig {
     /// Names of the model values created while parsing (`ModelValue.make`
     /// for every identifier value), in creation order (`ModelValue.mvs`).
     pub model_values: Vec<String>,
+    /// The strings parsing interns (`UniqueString`), in order: the names of
+    /// model values (`ModelValue.make`) and the contents of strings
+    /// (`new StringValue`). `ModelConfig.parse()` runs before SANY, so these
+    /// take the first tokens.
+    pub interned: Vec<String>,
 }
 
 pub const CONSTANT: &str = "CONSTANT";
@@ -1270,6 +1275,8 @@ struct Parser {
     begin_line: u32,
     /// Model values in creation order (`ModelValue.mvTable`).
     model_values: Vec<String>,
+    /// See `ModelConfig::interned`.
+    interned: Vec<String>,
 }
 
 impl Parser {
@@ -1278,6 +1285,7 @@ impl Parser {
             lexer: Lexer::new(text),
             begin_line: 1,
             model_values: Vec::new(),
+            interned: Vec::new(),
         }
     }
 
@@ -1393,6 +1401,7 @@ impl Parser {
         }
         cfg.raw_constants = raw_constants;
         cfg.model_values = std::mem::take(&mut self.model_values);
+        cfg.interned = std::mem::take(&mut self.interned);
         Ok(())
     }
 
@@ -1524,6 +1533,7 @@ impl Parser {
                         )],
                     ));
                 }
+                self.interned.push(contents.to_string());
                 return Ok(CfgValue::Str(contents.to_string()));
             }
             _ => {}
@@ -1564,6 +1574,7 @@ impl Parser {
             if !self.model_values.contains(&tt.image) {
                 self.model_values.push(tt.image.clone());
             }
+            self.interned.push(tt.image.clone());
             Ok(CfgValue::ModelValue(tt.image))
         } else {
             Err(cfg_err(ec::CFG_EXPECTED_SYMBOL, &[&self.line(), "a value"]))

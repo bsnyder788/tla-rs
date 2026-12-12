@@ -2869,6 +2869,7 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 let p = cov::get_tagged(cm, v, cov::TAG_PAIR);
                 values.push(cov::with_cur(p, || eval(ctx, v, env))?);
             }
+            crate::value::record_value_clinit();
             Ok(Value::Record(VArc::new(crate::value::Record::with_shape(
                 shape, values,
             ))))
@@ -3706,6 +3707,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             for v in vals {
                 values.push(eval(ctx, v, env)?);
             }
+            crate::value::record_value_clinit();
             Ok(Value::Record(VArc::new(crate::value::Record::with_shape(
                 shape, values,
             ))))

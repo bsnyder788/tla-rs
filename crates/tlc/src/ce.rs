@@ -43,10 +43,21 @@ fn k(s: &str) -> IStr {
     intern(s)
 }
 
+/// What Java interns for a counterexample TLC does not build here (there are
+/// no postconditions to bind it for): `CounterExample.<clinit>` and the
+/// lookup of the `CounterExample` definition
+/// (`Tool.checkPostConditionWithCounterExample`).
+pub fn intern_unbuilt() {
+    tla_front::intern::intern_all(tla_front::intern_java::COUNTER_EXAMPLE);
+    intern("CounterExample");
+}
+
 /// `new CounterExample(trace, action, loopOrdinal, isConsole)`. `back` is the
 /// action that closes the lasso and the (1-based) number of the state it
 /// leads back to.
 pub fn build(trace: &[Step], back: Option<(&Value, usize)>, console: bool) -> Value {
+    // CounterExample.<clinit>
+    tla_front::intern::intern_all(tla_front::intern_java::COUNTER_EXAMPLE);
     let mut states: Vec<Value> = Vec::with_capacity(trace.len());
     let mut actions: Vec<Value> = Vec::with_capacity(trace.len());
     for (i, st) in trace.iter().enumerate() {
@@ -88,6 +99,9 @@ pub fn current() -> Value {
 /// Evaluate `f` (the POSTCONDITION check) with `ce` bound to
 /// `TLCExt!CounterExample`.
 pub fn with_counter_example<R>(ce: Value, f: impl FnOnce() -> R) -> R {
+    // Tool.checkPostConditionWithCounterExample: Spec.getCounterExampleDef
+    // looks the definition up by name.
+    intern("CounterExample");
     let saved = CURRENT.with(|c| c.borrow_mut().replace(ce));
     let r = f();
     CURRENT.with(|c| *c.borrow_mut() = saved);
@@ -224,7 +238,7 @@ pub fn label_action(spec: &Spec, actions: &[Action], label: &str) -> Value {
     let f = features();
     if f.debugger && f.init_label.as_deref() == Some(label) {
         if let Some(r) = &f.init_action {
-            return r.clone();
+            return r();
         }
     }
     unknown_action()
