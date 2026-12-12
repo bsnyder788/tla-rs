@@ -1834,7 +1834,8 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             .map(|t| (t.name.clone(), t.ir.clone(), t.env.clone()))
             .collect()
     };
-    let cnames = |v: &[TemporalPred]| -> Vec<String> { v.iter().map(|t| t.cname.clone()).collect() };
+    let cnames =
+        |v: &[TemporalPred]| -> Vec<String> { v.iter().map(|t| t.cname.clone()).collect() };
     let spec_names = Arc::new([
         cnames(&p.invariants),
         cnames(&p.implied_inits),
@@ -2448,11 +2449,19 @@ fn spec_info_value(
         (k("temporals"), temporal(temporals, false)),
         (
             k("invariants"),
-            named(&m.invariants, &spec_names[0], covm(&|m| m.invariants.clone())),
+            named(
+                &m.invariants,
+                &spec_names[0],
+                covm(&|m| m.invariants.clone()),
+            ),
         ),
         (
             k("impliedinits"),
-            named(&m.implied_inits, &spec_names[1], covm(&|m| m.implied_inits.clone())),
+            named(
+                &m.implied_inits,
+                &spec_names[1],
+                covm(&|m| m.implied_inits.clone()),
+            ),
         ),
         (k("impliedtemporals"), temporal(implied_temporals, true)),
         (
@@ -2486,7 +2495,11 @@ fn spec_info_value(
         ),
         (
             k("impliedactions"),
-            named(&m.implied_actions, &spec_names[2], covm(&|m| m.implied_actions.clone())),
+            named(
+                &m.implied_actions,
+                &spec_names[2],
+                covm(&|m| m.implied_actions.clone()),
+            ),
         ),
     ])
 }
