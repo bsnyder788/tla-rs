@@ -1645,7 +1645,24 @@ impl<'a> Compiler<'a> {
         {
             if let Some(rhs) = self.ov.subst.get(name).cloned() {
                 // Inside the replacing operator itself, the name refers to the
-                // original definition (SpecProcessor.allowCyclicRedefinitions).
+                // original definition with
+                // -Dtlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions;
+                // without, TLC resolves it to the replacement again and
+                // recurses until a StackOverflowError.
+                if rhs != name
+                    && self.current_op.as_deref() == Some(rhs.as_str())
+                    && !allow_cyclic_redefinitions()
+                {
+                    let own = match self.ctxs[ctx].ns.get(name) {
+                        Some((Entry::Op(id), _)) => self.ops[*id].own_params,
+                        _ => 0,
+                    };
+                    let so = self.mk(ctx, IrKind::StackOverflow, sp);
+                    if args.is_empty() && own > 0 {
+                        return Ok(self.mk(ctx, IrKind::Lambda(own, so), sp));
+                    }
+                    return Ok(so);
+                }
                 if rhs != name && self.current_op.as_deref() != Some(rhs.as_str()) {
                     let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp)?;
                     let r = self.subst_alias_ref(r);
@@ -2849,4 +2866,10 @@ fn refers_to(ir: &IrRef, id: OpId) -> bool {
     let mut any = false;
     for_children(ir, &mut |c| any = any || refers_to(c, id));
     any
+}
+
+/// `Boolean.getBoolean("tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions")`.
+fn allow_cyclic_redefinitions() -> bool {
+    crate::checkpoint::system_property("tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }

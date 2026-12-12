@@ -4916,6 +4916,10 @@ impl Checker {
         let code = e.code.unwrap_or(ec::GENERAL);
         report_failure(&e);
         self.print_trace(cur_idx, cur, None)?;
+        if e.is_stack_overflow() {
+            // No CallStackTool replay (see next_failed_inner).
+            return Ok(Outcome::Error(code));
+        }
         if deadlocked {
             // Worker.run then finds no successor: doNextSetErr(curState, null,
             // .., TLC_DEADLOCK_REACHED) reports nothing (the error state is
@@ -4947,6 +4951,11 @@ impl Checker {
         self.print_trace(cur_idx, &cur[..], succ.as_deref())?;
         if fp_succ {
             report_failure(&e);
+        }
+        if e.is_stack_overflow() {
+            // doNextFailed: a StackOverflowError is kept (setErrState with
+            // keepCallStack = false), so there is no CallStackTool replay.
+            return Ok(Outcome::Error(code));
         }
         self.after_next_failed(cur, cur_idx, code, live_set)
     }

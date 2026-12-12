@@ -3648,6 +3648,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
         }
         Fail(m) => Err(EvalError::new(m.clone())),
+        StackOverflow => Err(EvalError::stack_overflow()),
         ChooseUnbounded(_) => Err(gen_err(format!(
             "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\n{}",
             crate::checker::location(ctx.spec, ir)

@@ -246,6 +246,11 @@ pub enum IrKind {
     /// An expression TLC compiles but cannot evaluate (e.g. an unbounded
     /// quantifier): evaluating it raises `Assert.fail(msg)`.
     Fail(String),
+    /// A cyclic redefinition `F <- RF` referenced in RF's own definition
+    /// (without `-Dtlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions`):
+    /// TLC resolves the reference to RF again and recurses until a
+    /// `StackOverflowError`, which evaluating this raises at once.
+    StackOverflow,
     SetEnum(Vec<IrRef>),
     SetFilter(BoundIr, IrRef),
     SetMap(IrRef, Vec<BoundIr>),

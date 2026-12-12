@@ -108,6 +108,9 @@ struct Proc<'a> {
     /// property after the formal parameter an operator argument is applied
     /// through (`opNode.getName()` of `def_arg(..)`).
     pnames: Vec<Option<String>>,
+    /// The subscript of the next-state relation reached a cyclic
+    /// redefinition (see [`IrKind::StackOverflow`]).
+    overflow: std::cell::Cell<bool>,
 }
 
 impl<'a> Proc<'a> {
@@ -292,7 +295,7 @@ impl<'a> Proc<'a> {
             }
             Always(arg) => {
                 if let BoxAction(a, v) = &arg.kind {
-                    self.check_subscript(v, env);
+                    self.check_subscript(v, env)?;
                     if self.out.next.is_some() {
                         return Err(perr(ec::TLC_CANT_HANDLE_TOO_MANY_NEXT_STATE_RELS, &[]));
                     }
@@ -336,19 +339,23 @@ impl<'a> Proc<'a> {
     }
 
     /// Warn if the subscript of `[][Next]_v` does not contain all variables.
-    fn check_subscript(&mut self, sub: &IrRef, env: &Env) {
+    fn check_subscript(&mut self, sub: &IrRef, env: &Env) -> Result<(), PErr> {
         let mut vars = vec![];
         let mut ok = true;
         self.collect_vars(sub, env, &mut vars, &mut ok, 0);
+        if self.overflow.get() {
+            return Err(perr(ec::SYSTEM_STACK_OVERFLOW, &[]));
+        }
         if !ok {
             let _ = mp::print_warning(ec::TLC_COULD_NOT_DETERMINE_SUBSCRIPT, &[]);
-            return;
+            return Ok(());
         }
         for (i, v) in self.spec.vars.iter().enumerate() {
             if !vars.contains(&i) {
                 let _ = mp::print_warning(ec::TLC_SUBSCRIPT_CONTAIN_NO_STATE_VAR, &[v.to_string()]);
             }
         }
+        Ok(())
     }
 
     fn collect_vars(&self, e: &IrRef, env: &Env, out: &mut Vec<usize>, ok: &mut bool, depth: u32) {
@@ -396,6 +403,10 @@ impl<'a> Proc<'a> {
                 depth + 1,
             ),
             IrKind::Lit(_) => *ok = false,
+            // The SubscriptCollector recurses through the cyclic
+            // redefinition until a StackOverflowError, which is no Exception
+            // it catches.
+            IrKind::StackOverflow => self.overflow.set(true),
             _ => {}
         }
     }
@@ -777,6 +788,7 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
         subst_loc: None,
         spec_subs: 0,
         pnames: vec![],
+        overflow: Default::default(),
     };
     p.invariants(&names.invariants)?;
 

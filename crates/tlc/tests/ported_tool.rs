@@ -707,9 +707,9 @@ fn bugzilla_bug279_test() {
     expected_trace.push(format!(
         "/\\ set = {}\n/\\ pc = 2\n/\\ fun = {{5}}",
         tlc::value::ppr(&tlc::value::Value::Set(
-            tlc::value::Value::lazy(tlc::value::LazySet::Subset(
-                tlc::value::Value::Interval(1, 8)
-            ))
+            tlc::value::Value::lazy(tlc::value::LazySet::Subset(tlc::value::Value::Interval(
+                1, 8
+            )))
             .to_set_vec()
             .unwrap()
         ))
@@ -1033,6 +1033,10 @@ fn cyclic_redefine_init_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1087,6 +1091,10 @@ fn cyclic_redefine_instance_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1134,6 +1142,10 @@ fn cyclic_redefine_next_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1164,6 +1176,10 @@ fn cyclic_redefine_op_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1194,6 +1210,10 @@ fn cyclic_redefine_sub_action_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1223,6 +1243,10 @@ fn cyclic_redefine_vars_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
