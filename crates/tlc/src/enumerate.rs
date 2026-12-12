@@ -577,14 +577,15 @@ impl<'a, 's> Gen<'a, 's> {
     #[cold]
     #[inline(never)]
     fn gen_cov_callstack(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        let subst = crate::eval::callstack::inst_frame(ir);
+        if let Some(f) = &subst {
+            crate::eval::callstack::push(f);
+        }
         crate::eval::callstack::push(ir);
         let saved = std::mem::replace(&mut self.cs_top, Arc::as_ptr(ir));
         let r = self.gen_cov(ir, env, cont);
         self.cs_top = saved;
-        match &r {
-            Ok(_) => crate::eval::callstack::pop(),
-            Err(e) => crate::eval::callstack::on_error(e),
-        }
+        cs_leave(&r, subst.is_some());
         r
     }
 
@@ -594,12 +595,13 @@ impl<'a, 's> Gen<'a, 's> {
                 self.cs_top = std::ptr::null();
                 return self.gen_inner(ir, env, cont);
             }
+            let subst = crate::eval::callstack::inst_frame(ir);
+            if let Some(f) = &subst {
+                crate::eval::callstack::push(f);
+            }
             crate::eval::callstack::push(ir);
             let r = self.gen_inner(ir, env, cont);
-            match &r {
-                Ok(_) => crate::eval::callstack::pop(),
-                Err(e) => crate::eval::callstack::on_error(e),
-            }
+            cs_leave(&r, subst.is_some());
             return r;
         }
         self.gen_inner(ir, env, cont)
@@ -974,7 +976,10 @@ impl<'a, 's> Gen<'a, 's> {
                     }
                 } else if fv.is_fcn_like() {
                     let arg = self.eval_v(a, env)?;
-                    if let Value::Bool(b) = fv.apply(&arg)? {
+                    let v = fv
+                        .apply(&arg)
+                        .map_err(|e| crate::eval::select_err(&self.ctx(), ir, &fv, e))?;
+                    if let Value::Bool(b) = v {
                         return if b { self.resume(cont) } else { Ok(()) };
                     }
                 }
@@ -1525,7 +1530,10 @@ impl<'a, 's> Gen<'a, 's> {
                     }
                 }
                 let arg = self.eval_v(a, env)?;
-                match fv.apply(&arg)? {
+                let v = fv
+                    .apply(&arg)
+                    .map_err(|e| crate::eval::select_err(&self.ctx(), ir, &fv, e))?;
+                match v {
                     Value::Bool(true) => self.resume(cont),
                     Value::Bool(false) => Ok(()),
                     _ => self.gen_nocov(ir, env, cont),
@@ -1996,4 +2004,16 @@ fn enabled0(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VResul
     drop(g);
     r?;
     Ok(found)
+}
+
+/// Leave the call-stack frame of an expression (and of the `SubstInNode`
+/// around it, see `callstack::inst_frame`).
+#[cold]
+fn cs_leave(r: &VResult<()>, subst: bool) {
+    for _ in 0..1 + subst as usize {
+        match r {
+            Ok(_) => crate::eval::callstack::pop(),
+            Err(e) => crate::eval::callstack::on_error(e),
+        }
+    }
 }

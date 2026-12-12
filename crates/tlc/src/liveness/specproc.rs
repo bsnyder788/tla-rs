@@ -506,6 +506,16 @@ impl<'a> Proc<'a> {
                             p.props_in(inst, &opname, cname, &body, &Env::empty())
                         });
                     }
+                } else if let (Some(body), 0) = (op.body.clone(), op.own_params) {
+                    // Only the parameters of a parameterized INSTANCE
+                    // (`P(n) == INSTANCE M`): for TLC, `P(3)!Op` applies the
+                    // zero-arity Op of M (the parameters are bound by the
+                    // SubstInNode's context), which is always inlined.
+                    let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
+                    let e2 = bind_lazy(args, env);
+                    return self.with_pnames(vec![], |p| {
+                        p.props_in(inst, &opname, cname, &body, &e2)
+                    });
                 } else if let (Some(body), false) = (op.body.clone(), self.in_subs) {
                     // Parameterized operators are inlined only outside a
                     // SubstInNode (`subs.isEmpty()`).

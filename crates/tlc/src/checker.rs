@@ -3721,6 +3721,19 @@ impl Checker {
                     match self.do_init_state(st, true) {
                         Ok(_) => Ok(true),
                         Err(f) => {
+                            // DoInitFunctor rethrows the exception through the
+                            // frames of the initial predicate being enumerated:
+                            // CallStackTool freezes the stack with them (an
+                            // error inside an evaluation froze it already).
+                            // (A FingerprintException is caught by the functor's
+                            // `catch (Throwable)`, rethrown only after the init
+                            // states: the frames are gone.)
+                            let fp_failed = f.1.as_ref().is_some_and(|s| {
+                                state_fingerprint(&spec, &self.m.fp, s).is_err()
+                            });
+                            if f.0.is_stateful() && !fp_failed {
+                                crate::eval::callstack::freeze();
+                            }
                             replay_failed = true;
                             replay_err = Some(f);
                             Ok(false)
@@ -4536,8 +4549,10 @@ impl Checker {
                 }
                 self.queue.push_back((s.clone(), idx, 1, fp));
                 if let Some(live) = self.live.as_mut() {
+                    // DoInitFunctor: an exception of liveCheck.addInitState is
+                    // the initial state's failure (TLC_INITIAL_STATE, replay).
                     if let Err(e) = crate::debug::without(|| live.add_init_state(&s, fp)) {
-                        return Ok(Some(Outcome::Error(crate::liveness::report_error(&e))));
+                        return Err(fail(e, &s));
                     }
                 }
             }

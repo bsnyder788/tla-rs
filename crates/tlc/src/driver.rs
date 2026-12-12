@@ -1246,7 +1246,21 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
                 }
             };
         if !cfg.get_alias().is_empty() {
-            extra.alias = Some(def(&mut comp, "alias", cfg.get_alias())?);
+            let n = cfg.get_alias();
+            extra.alias = Some(match name_ref(&mut comp, n) {
+                // Spec.getAliasSpec looks the alias up whenever it is
+                // evaluated: Tool.evalAlias turns the failure into the
+                // state's _ALIASEvalError.
+                NameRef::Undefined => Ir::new(
+                    IrKind::Fail(format!(
+                        "The alias {} specified in the configuration file\nis not defined in the specification.",
+                        n
+                    )),
+                    Default::default(),
+                    0,
+                ),
+                _ => def(&mut comp, "alias", n)?,
+            });
         }
         if !cfg.get_view().is_empty() {
             extra.view = Some(def(&mut comp, "view function", cfg.get_view())?);
@@ -1864,6 +1878,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
     crate::eval::runtime()
         .checker
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::eval::callstack::set_inst_frames(&model.spec, &p.prop_preds);
     Ok(Built {
         model,
         cfg: c.cfg,
