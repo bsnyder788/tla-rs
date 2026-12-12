@@ -68,8 +68,10 @@ Fixes made for it that also affect SANY's analysis: the scope of an ASSUME/PROVE
 
 Differences found while porting the remaining SANY/PlusCal unit tests (fixed): an undefined compound name (`A!B!%(x, y)`, `A(x)!B(y)`) is reported once, as the names up to the first selector at the location of those names, without analyzing the arguments (`selectorToNode`'s `curNameLoc`); the `<EOF>` token is at the last character read and an end-of-line comment, an unfinished string or a block comment at the end of the input give JavaCC's lexical errors (`after : "..."` text, `(10),` form, the open-comment message only for a token spanning lines, and none if the input ends between two comment segments); `ErrorCode.INTERNAL_ERROR` is 4003.
 
+`UniqueString` tokens: SANY's interning is reproduced in order (its class initializers, the token images in the order the parser creates its syntax nodes via `st::intern_tokens`, the Generator's strings, the Linter's), so strings and model values get Java's tokens; see "UniqueString tokens" in PORTING.md for the test, the tools and what still differs.
+
 ## Missing
-- Full syntax-tree comparison of the corpus tests (needs SANY's concrete tree / the tree-sitter translator); only acceptance is compared. (SANY's concrete tree is now built by `crates/formatter/src/st.rs`, identical to Java's on all test-model specs, but not used by these tests.)
+- Full syntax-tree comparison of the corpus tests (needs SANY's concrete tree / the tree-sitter translator); only acceptance is compared. (SANY's concrete tree is now built by `crates/tla-front/src/st.rs`, identical to Java's on all test-model specs, but not used by these tests.)
 - Java-API tests: RefersTo/IsLevel assertions of SemanticCorpusTests, TestSubexpressionSelectors, TestInstanceNode, `Context`/`SymbolTable` tests.
 - The semantic graph explorer (`SANY -d`) is not ported (the option is accepted).
 - Parse-error details still differing from the jar: a dangling `!` (`op == A!B!` before `====`: Java reports the error in "Bang Extension" without a "Was expecting" line) and an unknown character such as `?` (Java's token manager reports it at the following character).
@@ -77,4 +79,3 @@ Differences found while porting the remaining SANY/PlusCal unit tests (fixed): a
 - Known differences from the reference jar (`tla2tools.jar`), checked with Java SANY over `crates/tlc/tests/test-model` (630 of 632 semantic outputs identical):
   `IllegalOperatorTest` (the jar reports the extra OpApplNode check "Argument number 1 to operator ... should be a 1-parameter operator" at the whole application; the upstream test this port follows expects the argument's location) and `sany/NestedModuleLetInstance` (the jar's monolith extraction reports the nested module as multiply defined).
   On the semantic error corpus several error messages of the jar differ from the source tree the tests come from (e.g. "check for warnings about multiple declarations", the extra OpApplNode arity errors, locations of multiply-defined parameters); those follow the source tree.
-- Model-value fingerprints use the Rust intern ids, which differ from Java's absolute `UniqueString` ids (Java pre-interns many strings), so traces that depend on fingerprint order (e.g. `examples/SpanningTree/SpanTree.cfg`) can differ.

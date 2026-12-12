@@ -1,0 +1,3 @@
+Error: Evaluating assumption line 4, col 8 to line 4, col 20 of module FcnRcdEq failed.
+Attempted to check equality of the function [a |-> 2, b |-> 1] with the value:
+3

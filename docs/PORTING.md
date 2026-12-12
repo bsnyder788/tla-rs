@@ -16,7 +16,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 |------|------------------|
 | `crates/tla-front/src/lexer.rs`, `parser.rs`, `ast.rs` | `javacc/tla+.jj`, `tla2sany/parser/*` |
 | `crates/tla-front/src/lib.rs` (module loading) | `tla2sany/modanalyzer/*`, `util/FilenameToStream` |
-| `crates/tla-front/src/intern.rs` | `util/UniqueString` |
+| `crates/tla-front/src/intern.rs`, `intern_java.rs` (generated) | `util/UniqueString`, `util/InternTable`; the strings Java's class initializers intern (see "UniqueString tokens") |
+| `crates/tla-front/src/st.rs`, `st_kinds.rs` | `tla2sany/st/SyntaxTreeConstants`, the tree-building actions of `javacc/tla+.jj`, `OperatorStack` (SANY's concrete tree: the formatter, and the order in which SANY interns token images) |
 | `crates/tla-front/src/semantic.rs` | `tla2sany/semantic/*` (name resolution, generation-time errors, linter) |
 | `crates/tla-front/src/generator.rs`, `gen_expr.rs`, `level.rs` | `tla2sany/semantic/Generator.java`, `levelCheck` methods of the semantic nodes |
 | `crates/tla-front/src/xml.rs`, `xsd.rs`, `xml/sany.xsd` | `tla2sany/xml/*` (`XMLExporter`, `SymbolContext`, `XMLExporterExitCode`, `XMLExportingException`, `sany.xsd`), the `export`/`exportDefinition`/`getLevelElement`/`getSymbolElement` methods of `tla2sany/semantic/*`, the JDK `Transformer` output and the schema validation |
@@ -53,9 +54,14 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 
 ## Parity rules that are easy to get wrong
 
-* **String ordering** is by intern order (`UniqueString.tok`), not lexicographic.
-  The lexer interns identifiers and string literals in source order. This affects
-  set enumeration order, printing order, record field order and CHOOSE results.
+* **String ordering** is by intern order (`UniqueString.tok`), not lexicographic,
+  and a model value's fingerprint is its token. The port interns every string
+  Java interns, in Java's order, so that every string gets Java's token (see
+  "UniqueString tokens"). This affects set enumeration order, printing order,
+  record field order, CHOOSE results and the exploration order of specs with
+  model values. A new `intern(...)` call (or a removed one) on a path Java does
+  not intern on shifts the tokens of every later string:
+  `scripts/intern_tokens.py compare` shows the first difference.
 * **Integers are 32-bit**; overflow is an error (`EC.TLC_MODULE_OVERFLOW`).
 * **Cross-type comparisons** raise errors (e.g. `1 = "a"`), except untyped model
   values, which compare unequal / sort first.
@@ -73,6 +79,34 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `EvalException`s through.
 * **Lazy operator arguments** (TLC `LazyValue`): arguments are thunks; caching is
   disabled while a partial state is being built.
+* **Operators whose body is a numeral or a string are that value.** Java's
+  `lookup` of a user-defined operator returns its body's tool object, which
+  `SpecProcessor.processConstants` sets for `NumeralNode`s and `StringNode`s,
+  whatever the operator's arity. So `F` with `F(a) == 1` (also a LAMBDA, a
+  LET or an instance's operator) passed as an argument is the value `1`, not
+  an operator (`SelectSeq(s, LAMBDA x : 1)`: "should be a operator, but
+  instead it is:\n1"), and applying an operator parameter bound to such a
+  value yields it without evaluating the arguments (`compile::literal_body`,
+  `eval::call_local`). A configuration substitution `F <- G` stays an
+  operator (its tool object is `G`'s `OpDefNode`). Operator values print as
+  `<Operator F>` (`OpLambdaValue.toString`; a LAMBDA is `<Operator LAMBDA>`).
+  Tests: `tests/parity_batch_a.rs`.
+* **String-keyed functions built with `:>`/`@@`** (Java `FcnRcdValue`s) are
+  `Value::Record`s with `Record::fcn` set: they print, compare and
+  fingerprint like records, but Json treats them as functions
+  (`ToJsonArray` gives an object, a record literal fails), errors are the
+  function's (`Attempted to apply function: ... not in the domain`, a
+  non-string argument fails in the domain search, equality with a
+  non-function, `tlc2.value.impl.FcnRcdValue` in ClassCastExceptions), and
+  EXCEPT keeps the flag. Their `.vos` form is still a `RecordValue`.
+* **FingerprintExceptions of lazy sets.** `elements()` and `size()` of a lazy
+  set (and the enumeration of a quantifier bound) that fail inside the
+  `CallStackTool` replay become a FingerprintException when the set has a
+  source, so `x' \in SUBSET 3` (next state, initial predicate, quantifier
+  bounds) reports "TLC was unable to fingerprint" with the call stack plus
+  the sources of the sets. A Java override (`MethodValue`, `@Evaluation`)
+  wraps a FingerprintException, whose trace is then lost (nested
+  expressions).
 * **Lazily represented sets stay lazy in states.** TLC binds a variable to the
   value exactly as evaluated (`TLCStateMut.bind`): `SubsetValue`,
   `SetOfFcnsValue`, `SetOfRcdsValue`, `SetOfTuplesValue`, `UnionValue`,
@@ -216,7 +250,10 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   counterexample once more after every violation reported through
   `doNextSetErr` (invariants, implied actions, deadlock -- also the
   deadlock a worker finds after a failed next-state evaluation, whose
-  report is suppressed), with or without POSTCONDITIONs, evaluating the
+  report is suppressed; with several workers also the violations other
+  workers find after the first one was reported, inside `synchronized
+  (tlc)` with `isConsole` false, i.e. `CounterExample.console = FALSE`:
+  `Checker::claim_set_err`), with or without POSTCONDITIONs, evaluating the
   ALIAS on every state; if a state cannot be regenerated (different random
   draws) the postconditions are not checked (Java's NullPointerException).
   `Print` output and random draws follow from Java's random generators,
@@ -783,9 +820,10 @@ variables are identical. What this needed (all gated on `-debugger`):
 * Stack variables are named by the node's image (`getHumanReadableImage`),
   `@` has the location of its EXCEPT clause.
 
-Remaining differences: records print their fields in intern order, which
-differs from Java's (SANY interns every token in parse order), so the ports
-compare such values modulo field order; the location of `@` for a
+Remaining differences: records print their fields in intern order, which is
+Java's for a TLC run, but the ported tests run many specs in one process
+(whose intern table keeps the strings of the specs before; Java runs each in a
+fresh JVM), so they compare such values modulo field order; the location of `@` for a
 `!.field` clause is the `@` itself; trace reconstruction for an error trace
 does not push frames (Java's `getState` does).
 
@@ -935,12 +973,37 @@ checkpoints, see `tests/checkpoint.rs`):
 
 | File | Java | Interoperable |
 |---|---|---|
-| `vars.chkpt` | `InternTable.beginChkpt` (token counter, `UniqueString.write`) | yes; recovered first (`TLC.process`), so runtime-created strings keep their tokens. The port's tokens differ from Java's, and variable locations are written as -1 (Java assigns them again) |
+| `vars.chkpt` | `InternTable.beginChkpt` (token counter, `UniqueString.write`) | yes; recovered first (`TLC.process`), so runtime-created strings keep their tokens. The tokens are Java's (see "UniqueString tokens"), the strings are written in the order of Java's hash table (`intern::java_table_order`, checked against a Java checkpoint), and variable locations are written as -1 (Java assigns them again) |
 | `<root>-<w>.st`, `<root>-<w>.chkpt`, `<root>.st.chkpt` | `Worker.raf` trace files (`LongNat` predecessor pointer, `ShortNat` worker, fingerprint), `Worker.beginChkpt` | yes, byte-identical to Java's for the same run. The port keeps the trace in memory and appends the records added since the previous checkpoint (Java writes them as the states are found) |
 | `queue.chkpt`, pool files `<n>` | `DiskStateQueue` (`len`, `loPool`, `hiPool`, buffers; 8192 states per pool file; `TLCState.write` with Java pointers into the trace files, `.vos` values) | yes (also with `-gzip`). The port's queue is in memory: each checkpoint writes all queued states (the first 8192 in the dequeue buffer, full pool files numbered after the previous checkpoint's, the rest in the enqueue buffer) |
 | fingerprint set | `DiskFPSet.recover(TLCTrace)` | nothing is written; recovery re-inserts the trace's fingerprints (a duplicate is `SYSTEM_CHECKPOINT_RECOVERY_CORRUPT`) |
 | `nodes_<i>`, `ptrs_<i>`, `dgraph_<i>.chkpt` | `AbstractDiskGraph` (`GraphNode.write`, node-pointer file) | yes. Java appends nodes as they are added; the port rewrites the files from its in-memory graph at each checkpoint (one record per node, in first-write order). Recovery rebuilds the graph like `makeNodePtrTbl`, including Java's loss of the tableau nodes that were only recorded and its "done" flags |
 | `settings.chkpt` | `CheckpointSettings` | yes (revision `development`, so Java warns about a revision mismatch, and vice versa) |
+
+Liveness after `-recover` (Java's behaviour, kept): the recovered behavior
+graph holds only the nodes written before the checkpoint (`makeNodePtrTbl`
+reads `ptrs_<i>` up to the checkpointed length) plus the initial states, which
+`ModelChecker.recover` adds again (`liveCheck.addInitState`, i.e.
+`recordNode`). The `(state, tableau node)` pairs that were only recorded in
+memory for successors (`TableauDiskGraph.recordNode`) are lost, so a queued
+non-initial state has no tableau node after recovery: `setDone` returns an
+entry without nodes and exploring the state adds nothing to the graph (nor
+does anything below it, unless it is reached again from a state that still
+has nodes). A checkpoint taken after the last initial state left the queue
+but before the violating cycle was written therefore loses a liveness
+violation, and the recovered run reports "No error has been found". This was
+verified against tla2tools.jar (an `AbstractDiskGraph.addNode` copy
+instrumented to log every write, compiled against the jar): for
+CodePlexBug08's `EWD840MC2`/`FalseLiveness2` with one worker, stopped by
+`TLCSet("exit", TRUE)` at a given number of distinct states in time-bound
+mode (so `cleanup` checkpoints), Java's recovered run from 1155 distinct /
+125 queued exits 0 with no error and writes no graph node. From 1165 / 92 the
+cycle is already in the checkpoint and it reports the violation. From 1152 /
+163 (initial states still queued) it writes 18269 nodes and also reports the
+violation. The port gives the same results at the same checkpoints
+(`checkpoint::round_trip_liveness_lost_after_recovery`). With several workers
+the last periodic checkpoint is timing-dependent, so either verdict can occur,
+in Java as well.
 
 Model values are serialized as their creation index (`ModelValue.index`),
 like Java. Java system properties are read from environment variables of the
@@ -1207,8 +1270,10 @@ How it is put together:
   `T_IN`/`T_EQUAL`), reusing tla-front's lexer
   (`lexer::tokenize_with_comments`) and operator table. It only runs on
   modules tla-front has accepted, mirrors the lookahead decisions of
-  tla-front's parser, and leaves the parser that TLC uses untouched (no
-  parsing-speed impact). `Tree::dump` and the `dump_st` example print the
+  tla-front's parser, and leaves the parser that TLC uses untouched. It lives
+  in tla-front (`tla_front::st`), because TLC also runs it on every module it
+  parses, for the order in which SANY interns token images (see
+  "UniqueString tokens"). `Tree::dump` and the `dump_st` example print the
   tree in the format of `scripts/DumpST.java`; `scripts/compare_format.py
   --tree` compares the two: the trees of all 654 test-model/tla-front specs
   SANY accepts are identical to Java's.
@@ -1317,6 +1382,100 @@ output in `tests/expected/stackoverflow`):
   subactions created before that point is JVM-dependent in Java (only
   observable in `-coverage` output and in which action simulation picks).
 
+## UniqueString tokens
+
+Java's `UniqueString` tokens (`InternTable`: `++tokenCnt`, from 1) order
+strings, record fields and model values, and are the fingerprints of model
+values (`ModelValue.fingerPrint`), so they decide e.g. the order in which a
+spec with model values is explored (SpanTree). The port reproduces Java's
+sequence: every string Java interns is interned at the corresponding point.
+`scripts/intern_tokens.py` compiles an instrumented `InternTable`
+(`-Dintern.log`, `-Dintern.all`, `-Dintern.trace`) and compares a Java run
+with the port's (`TLA_INTERN_LOG=<file>`, `TLA_INTERN_ALL`); `corpus` does
+it for every model of `tests/test-model`, `record` writes the reference files
+of `tests/intern_tokens.rs` (5 specs: plain, SpanTree, standard modules with
+overrides/INSTANCE/strings/`TLCModelValue`, a violation with ALIAS and
+SYMMETRY, `-simulate`).
+
+The sequence, in Java's order:
+
+* `ModelConfig.parse` (before SANY): the configuration's model values and
+  strings (`ModelConfig.interned`, `driver::pre_intern_model_values`).
+* Class initializers and fixed tables, generated from a Java run into
+  `tla_front::intern_java` by `scripts/gen_intern_tables.py`: SANY's
+  (`SANY_INIT`: built-in operators, `Context`, null nodes, `Formal_i`),
+  `TLAplusParser`'s (`PARSER_INIT`, at each parser construction),
+  `SyntaxTreeConstants` (at the first non-terminal node), the `Generator`'s,
+  `Action` (when `processConfig` creates the first action), `TLCGetSet`,
+  `RecordValue` (first record, or the `TLCGet("config")` record),
+  `CounterExample`, `RecordValue.PrintTLCState` (ALIAS), and the method names
+  `processModuleOverrides` interns for each module that has a class in
+  `tlc2.module`.
+* Parsing, file by file in `SpecObj.loadSpec` order: the token images in the
+  order SANY creates its syntax nodes (`st::intern_tokens` replays the
+  tree-building of `st.rs` over the module's tokens, with `reduceString`
+  results, corrected step numbers, `getMixfix` names such as `\in.`, and
+  `$$_void`), then `--unknown--` (`Location`, when the root module is
+  validated).
+* Semantic analysis, module by module (`intern_string_literals`): string
+  literals, the first `Selector`'s strings, the names `I!d` of `I == INSTANCE
+  M`, step numbers, then the `Linter`'s strings ("Integers", "Naturals",
+  "Reals" when its walk reaches an operator defined in a module, emulated by
+  `semantic::LintWalk`).
+* TLC: override method names, constant definitions (strings they create,
+  `RecordValue` for a record literal), `Action`, the module POSSIBLE
+  generates (and the modules it loads with `resolveDependencies`), the
+  `TLCGet("config")` record (`AbstractChecker`/`Simulator.createConfig`),
+  then the strings created while checking (`TLCGet`/`TLCSet`'s class, the
+  counterexample record, ALIAS, `ToString`, ...), which take their tokens when
+  Java's would.
+
+The port's own sentinel model values (named `"\0..."`) take private tokens
+(`intern::intern_private`, counting down from `u32::MAX`) that are not part of
+the sequence and not written to checkpoints.
+
+On `tests/test-model` (`scripts/intern_tokens.py corpus`, `-workers 1`), 511
+of the 546 runs that finish in Java intern exactly Java's sequence. The others (and what still
+differs in general):
+
+* `processModuleOverrides` interns the method names in
+  `Class.getDeclaredMethods()` order, which is unspecified (it varies between
+  JVM runs), and `processModuleDefinition` interns the names `I!d` in the
+  iteration order of a `Hashtable`: the port interns them in a fixed order
+  (sorted method names; extendees, then definitions in order). The tokens of
+  such a run of strings are Java's, but which string gets which may differ;
+  the comparison sorts such runs. Methods of user-provided override classes
+  are not interned (`UserModuleOverride`).
+* A record literal the compiler folds away (in an `IF` with a constant
+  condition, evaluated with a constant definition at startup) does not load
+  `RecordValue`'s strings when Java would (6 `suite/test*` specs).
+* `TLCGet` in the temporal formula processed by `liveness::specproc` (before
+  the constant definitions, where Java processes it after them and after the
+  first `Action`): `EWD840/MC02`, `suite/test51`.
+* Runs that stop with an error: a configuration that does not parse (Java
+  stops before SANY), a configuration or temporal-formula error that the port
+  reports before Java creates its first `Action` (or after Java stopped: cyclic
+  redefinitions), an undefined `M!d` (SANY interns the name while resolving
+  it), parse errors (SANY goes on with other modules), Java's error messages
+  that become strings (`TLCExtTraceAlias`), and specs whose behavior differs
+  (a liveness violation the port does not find: `symmetry/April22MC`,
+  `April29dMC`). (Some corpus pairs have no `.tla` of the cfg's name; Java
+  then still processes the config.)
+* There is no per-process reset: a second TLC run in the same process (the
+  in-process tests) continues the table of the first, like a second run in
+  the same JVM would.
+* Distributed TLC: workers take their tokens from the server
+  (`set_source`), which interns in the same order.
+
+Cost: the second parse (`st::intern_tokens`) runs on every module TLC loads,
+about +0.5 ms per run for a spec with the usual standard modules (median of
+40 runs: 9.8 -> 10.1 ms for `tests/intern/specs/modules`, 9.5 -> 10.3 ms for
+`suite/test1`). The hot paths are unchanged apart from a once-flag check when
+a record literal is evaluated: on `benchmarks/specs` with `-workers 1` (15
+interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
+0.526 -> 0.530 s, TwoPhase 2.75 -> 2.78 s, Hanoi 0.175 -> 0.181 s, LazySubset
+1.16 -> 1.14 s, all within the run-to-run noise (±4%).
+
 ## Known divergences (not yet ported)
 
 * Runaway recursion (see above): the recursion depth at which the port
@@ -1334,15 +1493,8 @@ output in `tests/expected/stackoverflow`):
   variable in a liveness property is constant-level for the port's
   `astToLive` (TLC's `getLevelBound` is ported by work item #8), so it is
   evaluated at startup.
-
-* A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
-  passed by Java as the numeral itself (see `ModulesOverrides.tla`).
-* EXCEPT on a missing key does not print `TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD`.
-* Model-value fingerprints use the `UniqueString` token. Like Java (whose
-  `ModelConfig.parse()` runs before SANY), the configuration's model values are
-  interned first, with tokens starting at 1; model values created otherwise
-  (e.g. `TLCModelValue`), or a second TLC run in the same process, can still
-  get tokens that differ from Java's.
+* `UniqueString` tokens (string order, model-value fingerprints): see
+  "UniqueString tokens" for the cases where they still differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
 * `-fpmem`/`-fpbits` are
   only validated (the fingerprint set has no configured memory).
@@ -1363,9 +1515,12 @@ output in `tests/expected/stackoverflow`):
   constraint regenerates the explored state once more than Java; DFID's
   call-stack replay of the initial states does not re-check the states
   that were not checked before the failure.
-* `x' \in SUBSET 3` (a lazy set whose elements cannot be computed) is
-  reported with the nested expressions where Java reports
-  "TLC was unable to fingerprint" (FingerprintException of the replay).
+* A builtin operator passed as an argument prints as its name; Java prints a
+  `MethodValue` as `<Java Method: <java.lang.reflect.Method>>`.
+* `x' = {y \in SUBSET 3 : TRUE}` (a lazy successor value that cannot be
+  fingerprinted): Java's second report of the failure is a
+  `NullPointerException` ("Cannot read field \"state\" because
+  \"currentStateInfo\" is null"); the port reports the evaluation error again.
 * `-simulate -continue`: the state counts in the summary after each violation
   are those at the time it is printed (Java's worker threads race ahead of the
   printing main thread).
@@ -1376,12 +1531,16 @@ output in `tests/expected/stackoverflow`):
   (when files are written, intern tokens, DFID).
 * `.vos`: Rust de-duplicates by `Arc` pointer/interned string (Java by object
   identity), writes the variable-location field as -1, and its gzip output for
-  larger data is valid but not zlib's exact encoding.
-* Json: a string-keyed function built with `:>`/`@@` is a `Value::Record` in the
-  port, so `ToJsonArray` rejects it like a record literal (Java: FcnRcdValue ->
-  JSON object). Unpaired UTF-16 surrogates in JSON strings become U+FFFD.
-* `-dumpTrace tlc` files: the `.vos` divergences below (string tokens of the
-  writing process, variable locations, gzip encoding) make them differ from
+  larger data is valid but not zlib's exact encoding. A string-keyed function
+  built with `:>`/`@@` is written as a `RecordValue` (Java: `FcnRcdValue`,
+  normalized or not) and reads back as a record.
+* Json: an unpaired UTF-16 surrogate read by `JsonDeserialize` cannot be held
+  by a Rust string; it becomes `?`, which is how Java's UTF-8 encoders
+  (console, files) write it, but such a string equals `"?"` (and two
+  different unpaired surrogates are equal) where Java's do not. An escaped
+  surrogate pair is one character, like in Java.
+* `-dumpTrace tlc` files: the `.vos` divergences above (variable locations,
+  gzip encoding; the string tokens are Java's) make them differ from
   Java's byte-wise; they read back identically (Java and the port read each
   other's files). `-dumpTrace dot` and `cbor` need the GraphViz/CBOR overrides
   of the CommunityModules, which are not ported (TLC reports the
@@ -1390,10 +1549,6 @@ output in `tests/expected/stackoverflow`):
   (`DotLivenessStateWriter`, `<file>_liveness.dot`) and is not written by DFID
   (`constrained`, the `IsNotInModel` states, is supported);
   `class,...` state writers are not supported.
-* With several workers, Java also checks the postconditions for a violation
-  found after the first one (with `console |-> FALSE`); the port does not.
-* `TLCEvalDefinition` of an operator with parameters prints its signature as
-  `Op(_, _)` (Java: the parameter names).
 * Debugger: see "Debugger" for the stepping differences.
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
   is ignored).

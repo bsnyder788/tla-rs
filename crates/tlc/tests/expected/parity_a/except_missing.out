@@ -1,0 +1,30 @@
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 8, col 16 to line 8, col 16 of module ExceptMissing
+(Use the -nowarning option to disable this warning.)
+[a |-> 1]
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 9, col 16 to line 9, col 16 of module ExceptMissing
+<<0, 2>>
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 10, col 16 to line 10, col 22 of module ExceptMissing
+<<1, 2>>
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 11, col 17 to line 11, col 24 of module ExceptMissing
+[a |-> 1]
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 12, col 16 to line 12, col 32 of module ExceptMissing
+2
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 5, col 15 to line 5, col 15 of module ExceptMissing
+Error: Deadlock reached.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = [a |-> 1]
+State 2: <Next line 5, col 9 to line 5, col 55 of module ExceptMissing>
+x = [a |-> 2]
+State 3: <Next line 5, col 9 to line 5, col 55 of module ExceptMissing>
+x = [a |-> 3]
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

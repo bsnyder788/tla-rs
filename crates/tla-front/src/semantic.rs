@@ -649,6 +649,99 @@ struct RecordInfo {
     field_locs: Vec<String>,
     /// Per field: is its value built from a declaration?
     built: Vec<bool>,
+    /// Per field: how the Linter's walk of its value ends (see [`LintWalk`]).
+    walk: Vec<Option<LintWalk>>,
+}
+
+/// How `Linter.isBuiltFromDeclarations` ends its walk of an expression, for
+/// the strings it interns: on reaching an application of an operator defined
+/// in a module, it interns "Integers" (and stops there for `Int`), then
+/// "Naturals" (and stops there for `Nat`), then "Reals". `None`: the walk
+/// reached no declaration and no such operator.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LintWalk {
+    /// Found a declaration (or `BOOLEAN`) after interning the first `n` of
+    /// "Integers", "Naturals".
+    Found(u8),
+    /// Reached another operator defined in a module: all three interned.
+    Reals,
+}
+
+impl LintWalk {
+    fn intern(w: Option<LintWalk>) {
+        let n = match w {
+            None | Some(LintWalk::Found(0)) => return,
+            Some(LintWalk::Found(n)) => n as usize,
+            Some(LintWalk::Reals) => 3,
+        };
+        for s in &["Integers", "Naturals", "Reals"][..n] {
+            crate::intern::intern(s);
+        }
+    }
+}
+
+/// The Linter's walk of `e` (SANY's preorder: an application, then its
+/// arguments), see [`LintWalk`]. `bound`: names bound in `e` around the
+/// current subexpression (their occurrences are `FormalParamNode`s); `lets`:
+/// LET-defined names (operators defined in the module).
+fn lint_walk(
+    sc: &Scope,
+    e: &Expr,
+    bound: &mut Vec<String>,
+    lets: &mut Vec<String>,
+) -> Option<LintWalk> {
+    use ExprKind::*;
+    let name_kind =
+        |n: &str, appl: bool, bound: &Vec<String>, lets: &Vec<String>| -> Option<LintWalk> {
+            if bound.iter().any(|b| b == n) {
+                return Some(LintWalk::Found(0));
+            }
+            if lets.iter().any(|b| b == n) {
+                return Some(LintWalk::Reals);
+            }
+            match sc.lookup(n).map(|s| &s.kind) {
+                Some(Kind::Constant | Kind::Variable | Kind::Param | Kind::Bound) => {
+                    Some(LintWalk::Found(0))
+                }
+                Some(Kind::BuiltIn) => (n == "BOOLEAN").then_some(LintWalk::Found(0)),
+                Some(_) => Some(match n {
+                    "Int" => LintWalk::Found(1),
+                    "Nat" => LintWalk::Found(2),
+                    _ => LintWalk::Reals,
+                }),
+                // An identifier bound in an enclosing scope that is gone.
+                None if appl => Some(LintWalk::Found(0)),
+                None => None,
+            }
+        };
+    let here = match &e.kind {
+        OpApp { path, .. } if !path.is_empty() => Some(LintWalk::Reals),
+        OpApp { name, .. } => name_kind(name, true, bound, lets),
+        Op { name, .. } => name_kind(name, false, bound, lets),
+        _ => None,
+    };
+    if here.is_some() {
+        return here;
+    }
+    let (nb, nl) = (bound.len(), lets.len());
+    match &e.kind {
+        Forall(bs, _) | Exists(bs, _) | SetMap(_, bs) | FunDef(bs, _) => {
+            bs.iter().for_each(|b| bound.extend(b.names()))
+        }
+        Choose(bd, _) | SetFilter(bd, _) => bound.extend(bd.names()),
+        Lambda(ps, _) => bound.extend(ps.iter().cloned()),
+        Let(ds, _) => lets.extend(ds.iter().map(|d| d.name.clone())),
+        _ => {}
+    }
+    let mut out = None;
+    for_children(e, &mut |c| {
+        if out.is_none() {
+            out = lint_walk(sc, c, bound, lets);
+        }
+    });
+    bound.truncate(nb);
+    lets.truncate(nl);
+    out
 }
 
 struct ModLint {
@@ -2147,10 +2240,15 @@ impl<'a> Analyzer<'a> {
                         .iter()
                         .map(|(_, v)| built_from_declarations(sc, v))
                         .collect();
+                    let walk = fs
+                        .iter()
+                        .map(|(_, v)| lint_walk(sc, v, &mut vec![], &mut vec![]))
+                        .collect();
                     sc.records.push(RecordInfo {
                         fields: fs.iter().map(|(n, _)| n.clone()).collect(),
                         field_locs: floc,
                         built,
+                        walk,
                     });
                 }
                 l
@@ -3429,6 +3527,7 @@ pub fn sany_report_opts(ms: &ModuleSet, ctl: &MessageControls, opts: ReportOptio
     let mut lint_output: Vec<Logged> = vec![];
     if linted {
         let mut lint: Vec<ErrorDetails> = vec![];
+        let mut reals_interned = false;
         // Linter.lintRecords for every non-standard module.
         for m in &order {
             let Some(md) = ms.get_parsed(m) else { continue };
@@ -3462,6 +3561,27 @@ pub fn sany_report_opts(ms: &ModuleSet, ctl: &MessageControls, opts: ReportOptio
             for r in &ml.records {
                 for (i, f) in r.fields.iter().enumerate() {
                     let Some(sloc) = ml.syms.get(f) else { continue };
+                    // The strings the Linter's walks intern (it walks the
+                    // value, then each value of the record, then each value
+                    // of the records with the same fields, until it finds a
+                    // declaration).
+                    if !reals_interned {
+                        let same: Vec<&RecordInfo> = all
+                            .iter()
+                            .copied()
+                            .filter(|r2| same_domain(r2, r))
+                            .collect();
+                        let walks = std::iter::once(&r.walk[i])
+                            .chain(r.walk.iter())
+                            .chain(same.iter().flat_map(|r2| r2.walk.iter()));
+                        for w in walks {
+                            LintWalk::intern(*w);
+                            reals_interned |= *w == Some(LintWalk::Reals);
+                            if w.is_some() {
+                                break;
+                            }
+                        }
+                    }
                     if r.built[i] || r.built.iter().any(|b| *b) {
                         continue;
                     }

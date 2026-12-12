@@ -32,6 +32,9 @@ pub struct OpInfo {
     pub own_params: usize,
     /// Names of the operator's own parameters (`OpDefNode.getParams()`).
     pub params: Vec<String>,
+    /// The parameters' syntax images (`getHumanReadableImage`: `a`,
+    /// `F(_,_)`, `_++_`), for `OpDefNode.getSignature`.
+    pub param_images: Vec<String>,
     pub body: Option<IrRef>,
     /// For function definitions `f[x \in S] == e`.
     pub fcn: Option<(Vec<BoundIr>, IrRef)>,
@@ -148,7 +151,10 @@ struct InstDefInfo {
 enum SK {
     Val,
     Op,
-    LetDef(usize),
+    /// A LET definition of the given arity; for an operator with parameters
+    /// whose body is a numeral or a string, that literal (see
+    /// [`literal_body`]).
+    LetDef(usize, Option<Value>),
     Hidden,
     /// LET-level `B == INSTANCE M`: occupies a (dummy) slot; used via `B!Op`.
     Inst(usize),
@@ -227,6 +233,9 @@ pub struct Compiler<'a> {
     /// Name of the operator whose body is being compiled (for cyclic
     /// redefinitions `Init <- ReDefInit` where ReDefInit refers to Init).
     current_op: Option<String>,
+    /// Nesting depth of configuration-substitution right-hand sides being
+    /// compiled.
+    subst_depth: u32,
     /// The location of the EXCEPT clauses being compiled (SANY's location
     /// of `@`: the clause `![e] = v`).
     at_spans: Vec<Span>,
@@ -279,6 +288,7 @@ impl<'a> Compiler<'a> {
             inline_depth: 0,
             nested_outer: HashMap::new(),
             current_op: None,
+            subst_depth: 0,
             at_spans: vec![],
             overridden_defs: HashMap::new(),
             fallback_overrides: HashMap::new(),
@@ -580,6 +590,7 @@ impl<'a> Compiler<'a> {
                     nargs: t.nargs,
                     own_params: t.own_params,
                     params: t.params.clone(),
+                    param_images: t.param_images.clone(),
                     body: None,
                     fcn: None,
                     module: t.module,
@@ -616,15 +627,19 @@ impl<'a> Compiler<'a> {
     fn new_op(&mut self, d: Rc<ast::OpDef>, ctx: usize, prefix: usize) -> OpId {
         let own = d.arity();
         let module = self.ctxs[ctx].mod_idx;
-        let params = match &d.kind {
-            DefKind::Op { params, .. } => params.iter().map(|p| p.name().to_string()).collect(),
-            _ => vec![],
+        let (params, param_images) = match &d.kind {
+            DefKind::Op { params, .. } => (
+                params.iter().map(|p| p.name().to_string()).collect(),
+                params.iter().map(param_image).collect(),
+            ),
+            _ => (vec![], vec![]),
         };
         self.ops.push(OpInfo {
             name: d.name.clone(),
             nargs: prefix + own,
             own_params: own,
             params,
+            param_images,
             body: None,
             fcn: None,
             module,
@@ -785,7 +800,7 @@ impl<'a> Compiler<'a> {
                     for p in params {
                         scope.push(ScopeEnt {
                             name: p.name().to_string(),
-                            kind: SK::LetDef(0),
+                            kind: SK::LetDef(0, None),
                         });
                     }
                     let b = self.expr(octx, scope, body);
@@ -1168,9 +1183,13 @@ impl<'a> Compiler<'a> {
                 // All LET definitions are in scope of each other (later ones
                 // after earlier ones; RECURSIVE permits forward references).
                 for d in defs {
+                    let lit = match &d.kind {
+                        DefKind::Op { params, body } if !params.is_empty() => literal_body(body),
+                        _ => None,
+                    };
                     scope.push(ScopeEnt {
                         name: d.name.clone(),
-                        kind: SK::LetDef(d.arity()),
+                        kind: SK::LetDef(d.arity(), lit),
                     });
                 }
                 let mut lets = vec![];
@@ -1486,6 +1505,11 @@ impl<'a> Compiler<'a> {
             ExprKind::WhilePlus(..) => {
                 return err("TLC cannot handle the -+-> operator.", &self.mname(ctx), sp)
             }
+            // See `literal_body`: a LAMBDA whose body is a numeral or a
+            // string is that value.
+            ExprKind::Lambda(_, body) if literal_body(body).is_some() => {
+                IrKind::Lit(literal_body(body).unwrap())
+            }
             ExprKind::Lambda(ps, body) => {
                 for p in ps {
                     scope.push(ScopeEnt {
@@ -1571,7 +1595,10 @@ impl<'a> Compiler<'a> {
                 if let Some((k, SK::Op)) = Self::lookup_scope(scope, name) {
                     return Ok(self.mk(ctx, IrKind::LocalOpRef(k), a.span));
                 }
-                if let Some((k, SK::LetDef(n))) = Self::lookup_scope(scope, name) {
+                if let Some((k, SK::LetDef(n, lit))) = Self::lookup_scope(scope, name) {
+                    if let Some(v) = lit {
+                        return Ok(self.mk(ctx, IrKind::Lit(v), a.span));
+                    }
                     if n > 0 {
                         return Ok(self.mk(ctx, IrKind::LocalOpRef(k), a.span));
                     }
@@ -1653,11 +1680,14 @@ impl<'a> Compiler<'a> {
                         IrKind::Local(k)
                     }
                     SK::Op => IrKind::CallLocal(k, self.args_ir(ctx, scope, args)?),
-                    SK::LetDef(n) => {
+                    SK::LetDef(n, lit) => {
                         if n == 0 {
                             IrKind::Local(k)
                         } else if args.is_empty() {
-                            IrKind::LocalOpRef(k)
+                            match lit {
+                                Some(v) => IrKind::Lit(v),
+                                None => IrKind::LocalOpRef(k),
+                            }
                         } else {
                             IrKind::CallLocal(k, self.args_ir(ctx, scope, args)?)
                         }
@@ -1676,8 +1706,10 @@ impl<'a> Compiler<'a> {
                 // Inside the replacing operator itself, the name refers to the
                 // original definition (SpecProcessor.allowCyclicRedefinitions).
                 if rhs != name && self.current_op.as_deref() != Some(rhs.as_str()) {
-                    let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp)?;
-                    let r = self.subst_alias_ref(r);
+                    self.subst_depth += 1;
+                    let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
+                    self.subst_depth -= 1;
+                    let r = self.subst_alias_ref(r?);
                     let r = mark_subst(r);
                     // The reference is located in this module (SANY's
                     // OpApplNode), not in the root module of the replacement.
@@ -1715,8 +1747,10 @@ impl<'a> Compiler<'a> {
                 .cloned()
                 .filter(|r| self.current_op.as_deref() != Some(r.as_str()))
             {
-                let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp)?;
-                return Ok(self.subst_alias_ref(r));
+                self.subst_depth += 1;
+                let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
+                self.subst_depth -= 1;
+                return Ok(self.subst_alias_ref(r?));
             }
         }
         let entry = self.ctxs[cur].ns.get(name).map(|x| x.0.clone());
@@ -1804,7 +1838,22 @@ impl<'a> Compiler<'a> {
                         let call = self.mk(ctx, IrKind::Call(id, all), sp);
                         return Ok(self.mk(ctx, IrKind::Lambda(own, call), sp));
                     }
-                    IrKind::OpRef(id)
+                    // Java's lookup of a user-defined operator returns its
+                    // body's tool object, a numeral's or string's value
+                    // (SpecProcessor.processConstants): the operator
+                    // argument is that value. Not for a configuration
+                    // substitution (its tool object is the replacing
+                    // OpDefNode).
+                    match self.subst_depth {
+                        0 => match &self.op_src[id].0.kind {
+                            DefKind::Op { body, .. } => match literal_body(body) {
+                                Some(v) => IrKind::Lit(v),
+                                None => IrKind::OpRef(id),
+                            },
+                            _ => IrKind::OpRef(id),
+                        },
+                        _ => IrKind::OpRef(id),
+                    }
                 } else {
                     if args.len() != own {
                         return err(
@@ -2829,6 +2878,34 @@ pub fn reset_debug_info() {
 /// The names of the environment slots visible at `ir` (outermost first).
 pub fn scope_names(ir: &IrRef) -> Option<Arc<Vec<String>>> {
     debug_info::with(|i| i.and_then(|i| i.names.get(&(Arc::as_ptr(ir) as usize)).cloned()))
+}
+
+/// SANY's `SyntaxTreeNode.getHumanReadableImage` of a parameter declaration:
+/// its tokens concatenated (`F(_,_)`, `_++_`, `-._`, `_^#`).
+fn param_image(p: &ast::Param) -> String {
+    match p {
+        ast::Param::Ident(s) => s.clone(),
+        ast::Param::Op(s, n) if s.chars().all(|c| c.is_alphanumeric() || c == '_') => {
+            format!("{}({})", s, vec!["_"; *n].join(","))
+        }
+        ast::Param::Op(s, 2) => format!("_{}_", s),
+        ast::Param::Op(s, _) if matches!(s.as_str(), "^+" | "^*" | "^#") => format!("_{}", s),
+        ast::Param::Op(s, _) => format!("{}_", s),
+    }
+}
+
+/// The value of an operator body that is a numeral or a string: Java's
+/// `lookup` of a user-defined operator (also one with parameters, a LAMBDA)
+/// returns its body's tool object, which `SpecProcessor.processConstants`
+/// sets for exactly these nodes. So such an operator passed as an argument is
+/// the value itself, not an operator (`SelectSeq(s, LAMBDA x : 1)` reports
+/// "should be a operator, but instead it is:\n1").
+fn literal_body(e: &ast::Expr) -> Option<Value> {
+    match &e.kind {
+        ExprKind::Num(n) => n.parse::<i32>().ok().map(Value::Int),
+        ExprKind::Str(s) => Some(Value::str(s)),
+        _ => None,
+    }
 }
 
 /// Is the literal `ir` an `OpApplNode` in SANY (TRUE, FALSE, a constant)

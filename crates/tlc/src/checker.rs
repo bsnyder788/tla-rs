@@ -475,8 +475,9 @@ pub struct Features {
     /// Label of initial states under `-debugger`.
     pub init_label: Option<String>,
     /// `RecordValue(Action)` of the initial predicate (the action of initial
-    /// states under `-debugger`).
-    pub init_action: Option<Value>,
+    /// states under `-debugger`), built when first needed (its strings take
+    /// their `UniqueString` tokens then, as in Java).
+    pub init_action: Option<Arc<dyn Fn() -> Value + Send + Sync>>,
     /// `-view`: states are printed through the VIEW.
     pub use_view: bool,
 }
@@ -1556,6 +1557,7 @@ fn permute_fast(v: &Value, perm: &FastPerm) -> VResult<Option<Value>> {
                 Value::Record(VArc::new(crate::value::Record {
                     names: r.names.clone(),
                     order: r.order.clone(),
+                    fcn: r.fcn,
                     values,
                 }))
             }))
@@ -1817,7 +1819,7 @@ const ALIAS_EVAL_ERROR: &str = "_ALIASEvalError";
 
 /// `Tool.evalAlias(current, successor)`. `level` is `TLCGet("level")` of `cur`.
 pub fn eval_alias(spec: &Arc<Spec>, cur: &VArc<Vec<Value>>, succ: &[Value], level: usize) -> Shown {
-    eval_alias_inner(spec, cur, Some(succ), level, None)
+    eval_alias_inner(spec, cur, Some(succ), level, None, false)
 }
 
 /// `TLCState.toString()` of `TLCState.evalStateLevelAlias()`: the state
@@ -1827,7 +1829,7 @@ pub fn state_level_alias_string(spec: &Arc<Spec>, s: &[Value], level: usize) -> 
         return state_to_string(spec, s);
     }
     let cur = VArc::new(s.to_vec());
-    let shown = eval_alias_inner(spec, &cur, None, level, None);
+    let shown = eval_alias_inner(spec, &cur, None, level, None, false);
     shown_to_string(spec, &shown, None)
 }
 
@@ -1839,7 +1841,14 @@ pub fn eval_alias_trace(
     level: usize,
     trace: &[VArc<Vec<Value>>],
 ) -> Shown {
-    eval_alias_inner(spec, cur, Some(succ), level, Some(trace))
+    eval_alias_inner(spec, cur, Some(succ), level, Some(trace), true)
+}
+
+/// [`eval_alias_trace`] where Java calls `Tool.evalAlias(TLCState,
+/// TLCState)` (an initial state's violation), which does not look up
+/// TLCExt.
+pub fn eval_alias_initial(spec: &Arc<Spec>, s: &VArc<Vec<Value>>) -> Shown {
+    eval_alias_inner(spec, s, Some(s), 1, Some(std::slice::from_ref(s)), false)
 }
 
 fn eval_alias_inner(
@@ -1848,6 +1857,7 @@ fn eval_alias_inner(
     succ: Option<&[Value]>,
     level: usize,
     trace: Option<&[VArc<Vec<Value>>]>,
+    tlcext_lookup: bool,
 ) -> Shown {
     let f = features();
     let alias = match &f.alias {
@@ -1863,6 +1873,13 @@ fn eval_alias_inner(
         succ.map(StateView::Full).unwrap_or(StateView::None),
     );
     TRACE_OVERRIDE.with(|t| *t.borrow_mut() = trace.map(|t| t.to_vec()));
+    if tlcext_lookup {
+        // `UniqueString.of("TLCExt")` (and "Trace", if TLCExt is loaded).
+        crate::value::intern("TLCExt");
+        if spec.module_names.iter().any(|m| m == "TLCExt") {
+            crate::value::intern("Trace");
+        }
+    }
     // Tool.evalAlias(current, successor, prefix): TLCExt!Trace is bound to
     // a LazySupplierValue in the alias' context (if TLCExt is loaded).
     let root = match trace {
@@ -1898,6 +1915,10 @@ fn eval_alias_inner(
     });
     runtime().level.store(saved, Relaxed);
     TRACE_OVERRIDE.with(|t| *t.borrow_mut() = None);
+    if matches!(r, Ok(Value::Record(_)) | Err(_)) {
+        // `RecordValue.toState()` loads `RecordValue.PrintTLCState`.
+        tla_front::intern::intern_all(tla_front::intern_java::PRINT_TLC_STATE);
+    }
     match r {
         Ok(Value::Record(r)) => Shown {
             state: cur.clone(),
@@ -2946,6 +2967,12 @@ impl Checker {
     /// The reporting worker holds the error lock until it terminates and
     /// stops the other workers (`printTraceAndStop` -> `finishAll`).
     fn claim_error(&self) -> bool {
+        self.claim_error_or(|_| {})
+    }
+
+    /// [`Self::claim_error`]; a worker that loses the race runs `lost`
+    /// while still holding the error lock (same `synchronized (tlc)` block).
+    fn claim_error_or(&self, lost: impl FnOnce(&Self)) -> bool {
         let Some(p) = self.par.as_ref() else {
             self.err_state.set(true);
             // setErrState: IdThread.resetCurrentState().
@@ -2959,6 +2986,7 @@ impl Checker {
         p.sh.lock_errors(p.wid);
         use std::sync::atomic::Ordering::SeqCst;
         if p.sh.done.load(SeqCst) && !features().cont {
+            lost(self);
             p.sh.unlock_errors(p.wid);
             return false;
         }
@@ -2968,6 +2996,15 @@ impl Checker {
         p.sh.queue.finish_all();
         crate::modules::set_current_state(None);
         true
+    }
+
+    /// [`Self::claim_error`] for `Worker.doNextSetErr`: a worker that lost
+    /// the race (another one reported an error) still runs
+    /// `doPostCondition` with `isConsole` false, inside `synchronized
+    /// (tlc)`; `post` does that. The check and the claim happen under one
+    /// acquisition of the error lock, so a losing worker always runs it.
+    fn claim_set_err(&self, post: impl FnOnce(&Self)) -> bool {
+        self.claim_error_or(post)
     }
 
     /// `synchronized (tlc)` around the report of a `-continue` violation
@@ -3665,7 +3702,14 @@ impl Checker {
                     }
                     _ => init.clone(),
                 };
-                let failed = init_states(&spec, &init_body, &mut sink2).is_err();
+                let replay = init_states(&spec, &init_body, &mut sink2);
+                if let Err(re) = &replay {
+                    // catch (FingerprintException fe): TLC_FINGERPRINT_EXCEPTION.
+                    if let Some(c) = self.report_replay_fingerprint(re, None) {
+                        return Ok(Some(Outcome::Error(c)));
+                    }
+                }
+                let failed = replay.is_err();
                 let stack = crate::eval::callstack::take(&spec);
                 if failed {
                     // result = MP.printError(EC.TLC_NESTED_EXPRESSION, ...)
@@ -4387,7 +4431,7 @@ impl Checker {
         // popNextStatesFrame (DebugTool.getNextStates' finally block).
         drop(_next_frame);
         if self.m.check_deadlock && pre == self.stats.generated {
-            if !self.claim_error() {
+            if !self.claim_set_err(|me| me.do_post_condition(cur_idx, &cur[..], None, false)) {
                 return Ok(Some(LOST));
             }
             mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
@@ -4597,7 +4641,7 @@ impl Checker {
                 .holds_cov(root, inv, ienv, &s, None)
                 .map_err(|e| fail(e, &s))?;
             if !ok {
-                let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
+                let shown = eval_alias_initial(&spec, &s);
                 mp::print_error(
                     ec::TLC_INVARIANT_VIOLATED_INITIAL,
                     &[name.clone(), shown_to_string(&spec, &shown, None)],
@@ -4615,7 +4659,7 @@ impl Checker {
                 .holds_cov(root, p, penv, &s, None)
                 .map_err(|e| fail(e, &s))?;
             if !ok {
-                let shown = eval_alias_trace(&spec, &s, &s, 1, std::slice::from_ref(&s));
+                let shown = eval_alias_initial(&spec, &s);
                 mp::print_error(
                     ec::TLC_PROPERTY_VIOLATED_INITIAL,
                     &[name.clone(), shown_to_string(&spec, &shown, None)],
@@ -4834,7 +4878,10 @@ impl Checker {
                     let cont = features().cont;
                     if cont {
                         self.lock_errors();
-                    } else if !self.claim_error() {
+                    } else if !self.claim_set_err(|me| {
+                        let idx = if in_model { Some(succ_idx) } else { None };
+                        me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
+                    }) {
                         return Ok(Some(LOST));
                     }
                     mp::print_error(
@@ -4892,7 +4939,14 @@ impl Checker {
                 let cont = features().cont;
                 if cont {
                     self.lock_errors();
-                } else if !self.claim_error() {
+                } else if !self.claim_set_err(|me| {
+                    let idx = if unseen && in_model {
+                        Some(succ_idx)
+                    } else {
+                        None
+                    };
+                    me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
+                }) {
                     return Ok(Some(LOST));
                 }
                 mp::print_error(
@@ -5564,12 +5618,14 @@ impl Checker {
         };
         // The ALIAS is evaluated on each state (also without postconditions).
         if !has_post && features().alias.is_none() {
+            crate::ce::intern_unbuilt();
             return;
         }
         let curs: Vec<crate::modules::CurState> = all.iter().map(|x| x.2).collect();
         let all: Vec<(VArc<Vec<Value>>, String)> = all.into_iter().map(|x| (x.0, x.1)).collect();
         let steps = ce_steps(spec, &m.actions, &all, Some(&curs));
         if !has_post {
+            crate::ce::intern_unbuilt();
             return;
         }
         let _ = check_post_conditions_ce(spec, crate::ce::build(&steps, None, console));
