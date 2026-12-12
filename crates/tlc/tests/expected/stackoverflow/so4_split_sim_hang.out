@@ -1,0 +1,3 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Exception in thread "Thread-0" java.lang.StackOverflowError

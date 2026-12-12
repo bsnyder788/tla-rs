@@ -164,8 +164,17 @@ pub fn split_actions(
     name: Option<(String, Vec<Value>)>,
     out: &mut Vec<Action>,
 ) {
-    split_actions_op(spec, ir, env, name, None, &Arc::new(vec![]), out)
+    split_actions_op(spec, ir, env, name, None, &Arc::new(vec![]), 0, out)
 }
+
+/// Nesting depth of operator calls `split_actions_op` expands before it gives
+/// up, emulating the `StackOverflowError` that Java's `getActionsAppl`
+/// swallows (`catch (Throwable e) { /*SKIP*/ }`) for a runaway recursive
+/// action: the call becomes a plain action, and evaluating it later reports
+/// the overflow. Java's depth depends on the JVM stack; only the outcome
+/// matters (the bound also keeps the per-level work, which grows with the
+/// depth, small).
+const MAX_ACTION_EXPANSION_DEPTH: usize = 1000;
 
 fn split_actions_op(
     spec: &Arc<Spec>,
@@ -174,6 +183,7 @@ fn split_actions_op(
     name: Option<(String, Vec<Value>)>,
     opdef: Option<OpId>,
     dctx: &Arc<Vec<(String, Value)>>,
+    depth: usize,
     out: &mut Vec<Action>,
 ) {
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
@@ -196,7 +206,7 @@ fn split_actions_op(
     match &ir.kind {
         IrKind::Or(items) => {
             for it in items {
-                split_actions_op(spec, it, env, name.clone(), opdef, dctx, out);
+                split_actions_op(spec, it, env, name.clone(), opdef, dctx, depth, out);
             }
             return;
         }
@@ -204,7 +214,9 @@ fn split_actions_op(
             let op = &spec.ops[*id];
             // Only expanded if every argument is constant-level and evaluates.
             let all_const = args.iter().all(|a| !a.uses_state() && !a.is_primed());
-            if let (true, Some(body)) = (all_const, &op.body) {
+            // A runaway recursion: Java's StackOverflowError, skipped.
+            let deep = depth >= MAX_ACTION_EXPANSION_DEPTH || crate::stack::check().is_err();
+            if let (true, false, Some(body)) = (all_const, deep, &op.body) {
                 if let Ok(e2) = crate::eval::bind_args_nocache(&ctx, args, env) {
                     let mut params = vec![];
                     let mut ok = true;
@@ -249,6 +261,7 @@ fn split_actions_op(
                             Some((op.name.clone(), own)),
                             Some(*id),
                             &Arc::new(c2),
+                            depth + 1,
                             out,
                         );
                         return;
@@ -295,7 +308,8 @@ fn split_actions_op(
                         }
                     }
                     c2.extend(dctx.iter().cloned());
-                    split_actions_op(spec, body, &e, name.clone(), opdef, &Arc::new(c2), out);
+                    let c2 = Arc::new(c2);
+                    split_actions_op(spec, body, &e, name.clone(), opdef, &c2, depth, out);
                 }
                 return;
             }
@@ -318,7 +332,7 @@ fn split_actions_op(
         IrKind::Let(defs, body) => {
             // The action's env outlives a single state: LET slots must not cache.
             let e2 = crate::eval::push_let_nocache(env, defs);
-            split_actions_op(spec, body, &e2, name, opdef, dctx, out);
+            split_actions_op(spec, body, &e2, name, opdef, dctx, depth, out);
             return;
         }
         _ => {}

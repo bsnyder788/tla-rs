@@ -167,13 +167,13 @@ fn check(case: &str, spec: &str, cfg: &str, mode: &str) {
 /// stderr) and Java waits for its result forever, printing a progress line
 /// every minute: check the output up to that line and that the process is
 /// still running.
-fn check_hang(case: &str, cfg: &str) {
+fn check_hang(case: &str, spec: &str, cfg: &str) {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = scratch(case, "SO", cfg);
+    let tmp = scratch(case, spec, cfg);
     let log = tmp.join("out.log");
     let f = std::fs::File::create(&log).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tlc"))
-        .args(args("SO", cfg, "sim"))
+        .args(args(spec, cfg, "sim"))
         .current_dir(&tmp)
         .stdout(Stdio::from(f.try_clone().unwrap()))
         .stderr(Stdio::from(f))
@@ -305,17 +305,32 @@ cases! {
     so3_letfn_w1: "SO3" "SO3_letfn" "w1";
 }
 
+// SO4.tla: a runaway recursive action in the next-state relation itself,
+// which Tool.getActionsAppl expands at startup: the StackOverflowError is
+// swallowed there (`catch (Throwable e) { /*SKIP*/ }`), the deepest call
+// becomes a plain action, and evaluating it reports the overflow.
+cases! {
+    so4_split_w1: "SO4" "SO4_split" "w1";
+    so4_split_w4: "SO4" "SO4_split" "w4";
+    so4_split_dfid: "SO4" "SO4_split" "dfid";
+}
+
+#[test]
+fn so4_split_sim_hang() {
+    check_hang("so4_split_sim_hang", "SO4", "SO4_split");
+}
+
 #[test]
 fn next_sim_hang() {
-    check_hang("next_sim_hang", "SO_next");
+    check_hang("next_sim_hang", "SO", "SO_next");
 }
 
 #[test]
 fn inv_sim_hang() {
-    check_hang("inv_sim_hang", "SO_inv");
+    check_hang("inv_sim_hang", "SO", "SO_inv");
 }
 
 #[test]
 fn live_sim_hang() {
-    check_hang("live_sim_hang", "SO_live");
+    check_hang("live_sim_hang", "SO", "SO_live");
 }

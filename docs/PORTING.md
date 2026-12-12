@@ -1305,6 +1305,17 @@ output in `tests/expected/stackoverflow`):
   the frames) to stderr and the worker never posts a result: Java waits
   forever, printing a progress line every minute. The port does the same
   (Java bug, reproduced).
+* A runaway recursive action in the next-state relation itself
+  (`Next == A(0)`, `A(n) == A(n + 1) \/ ...`), which `Tool.getActionsAppl`
+  expands at startup while its arguments are constant-level: Java swallows
+  the StackOverflowError there (`catch (Throwable e) { /*SKIP*/ }`), so the
+  deepest call becomes a plain action whose evaluation overflows again during
+  the search, with the reports above (BFS/DFID: message and trace, exit 255;
+  simulation: the worker hang). `checker::split_actions_op` stops expanding
+  at `MAX_ACTION_EXPANSION_DEPTH` (1000) nested calls, or when
+  `stack::check()` fails, and adds the call as a plain action. The number of
+  subactions created before that point is JVM-dependent in Java (only
+  observable in `-coverage` output and in which action simulation picks).
 
 ## Known divergences (not yet ported)
 
