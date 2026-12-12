@@ -256,8 +256,10 @@ pub fn load_with_extra(
     extra: &[String],
 ) -> Result<ModuleSet, FrontError> {
     sany_initialize();
-    let root = parse_file(root_file)?;
+    // (A root module that cannot be parsed is reported with a `Location`.)
+    let root = parse_file(root_file);
     validate_parse_unit();
+    let root = root?;
     check_file_name(&root, root_file)?;
     let dir = root_file
         .parent()
@@ -294,6 +296,72 @@ pub fn load_root_with_search_path(
     set.root_file = Some(root_file.to_path_buf());
     intern_string_literals(&set);
     selectors::rewrite(&mut set);
+    Ok(set)
+}
+
+/// `TLCDebuggerExpression.resolveDependencies` (which TLC uses for the
+/// module it generates for POSSIBLE): for each of `deps` that is not
+/// `loaded`, parse it and then, recursively, its dependencies that are not
+/// loaded; a module counts as loaded once all of its dependencies are (so a
+/// module needed twice on the way is parsed twice). Only the parse order
+/// matters here: the token images take their `UniqueString` tokens.
+pub fn resolve_dependencies(
+    deps: &[String],
+    loaded: &mut std::collections::HashSet<String>,
+    search_path: &[PathBuf],
+    spec_file: &Path,
+) {
+    fn module_deps(m: &Module) -> Vec<String> {
+        let mut out: Vec<String> = m.extends.clone();
+        for u in &m.units {
+            match u {
+                ast::Unit::Instance(i) => out.push(i.module.clone()),
+                ast::Unit::Def(d) => {
+                    if let ast::DefKind::Inst { inst, .. } = &d.kind {
+                        out.push(inst.module.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+    fn rec(
+        name: &str,
+        loaded: &mut std::collections::HashSet<String>,
+        sp: &[PathBuf],
+        rf: &Path,
+        depth: usize,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        let Ok(m) = find_module(sp, Some(rf), name, "") else {
+            return;
+        };
+        for d in module_deps(&m) {
+            if !loaded.contains(&d) {
+                rec(&d, loaded, sp, rf, depth + 1);
+            }
+        }
+        loaded.insert(name.to_string());
+    }
+    for d in deps {
+        if !loaded.contains(d) {
+            rec(d, loaded, search_path, spec_file, 0);
+        }
+    }
+}
+
+/// Like [`load_from`], also finding modules that follow the root module in
+/// `spec_file` (a monolith spec) for a generated root module.
+pub fn load_generated(
+    root: Module,
+    search_path: Vec<PathBuf>,
+    spec_file: &Path,
+) -> Result<ModuleSet, FrontError> {
+    let set = load_with(root, search_path, Some(spec_file.to_path_buf()), &[], None)?;
+    intern_string_literals(&set);
     Ok(set)
 }
 
@@ -458,6 +526,14 @@ fn walk_expr(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
 /// `">>"`, `"<<"` and `":"`).
 static SELECTOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `Generator.genIdToSelector` (for each GeneralId): the first Selector's
+/// fields take their tokens.
+fn first_selector() {
+    if !SELECTOR.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        intern::intern_all(&[">>", "<<", ":"]);
+    }
+}
+
 /// The names `Generator.processModuleDefinition` qualifies for `I == INSTANCE
 /// M`: the non-local user-defined operators and module instances in `M`'s
 /// context, then its non-local theorems and assumptions. (Java takes them
@@ -483,7 +559,8 @@ fn instance_names(set: &ModuleSet, module: &str) -> (Vec<String>, Vec<String>) {
         for u in &m.units {
             match u {
                 Unit::Def(d) if !d.local => {
-                    ops.push(d.name.clone());
+                    // SANY's name of the operator (`\\leq` for `<=`).
+                    ops.push(parser::sany_canonical(&d.name).to_string());
                     if let DefKind::Inst { inst, .. } = &d.kind {
                         if let Some(im) = set.modules.get(&inst.module) {
                             let (mut o, mut t) = (vec![], vec![]);
@@ -514,7 +591,9 @@ fn instance_names(set: &ModuleSet, module: &str) -> (Vec<String>, Vec<String>) {
     }
     let dedup = |v: Vec<String>| {
         let mut seen = std::collections::HashSet::new();
-        v.into_iter().filter(|x| seen.insert(x.clone())).collect::<Vec<_>>()
+        v.into_iter()
+            .filter(|x| seen.insert(x.clone()))
+            .collect::<Vec<_>>()
     };
     (dedup(ops), dedup(thms))
 }
@@ -533,12 +612,11 @@ fn intern_module_strings(set: &ModuleSet, m: &ast::Module) {
             ExprKind::Str(s) => {
                 intern::intern(s);
             }
-            ExprKind::Num(_) | ExprKind::Decimal(..) | ExprKind::Bool(_) | ExprKind::At => {}
+            ExprKind::Num(_) | ExprKind::Decimal(..) | ExprKind::At => {}
+            // TRUE and FALSE are identifiers (GeneralIds) in SANY.
+            ExprKind::Bool(_) => first_selector(),
             ExprKind::OpApp { path, args, .. } => {
-                // genIdToSelector: the first Selector's fields.
-                if !SELECTOR.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    intern::intern_all(&[">>", "<<", ":"]);
-                }
+                first_selector();
                 for (_, a) in path {
                     a.iter().for_each(x);
                 }
@@ -613,7 +691,9 @@ fn intern_module_strings(set: &ModuleSet, m: &ast::Module) {
                 ex(cx, g);
                 a.iter().for_each(x)
             }
-            ExprKind::Record(fs) | ExprKind::RecordSet(fs) => fs.iter().for_each(|(_, v)| ex(cx, v)),
+            ExprKind::Record(fs) | ExprKind::RecordSet(fs) => {
+                fs.iter().for_each(|(_, v)| ex(cx, v))
+            }
             ExprKind::Except(g, upds) => {
                 ex(cx, g);
                 for (p, v) in upds {
@@ -685,6 +765,13 @@ fn intern_module_strings(set: &ModuleSet, m: &ast::Module) {
             ProofKind::By(u) => uh(cx, u),
             ProofKind::Steps { steps, .. } => {
                 for s in steps {
+                    // Generator.generateProof: the number of a step `<1>2.`
+                    // (ProofStepDotLexeme) without its dot.
+                    if let Some(n) = s.name.strip_suffix('.') {
+                        if n.find('>').is_some_and(|i| i + 1 < n.len()) {
+                            intern::intern(n);
+                        }
+                    }
                     match &s.kind {
                         StepKind::UseOrHide(u) => uh(cx, u),
                         StepKind::Instance(i) => inst_(cx, i),

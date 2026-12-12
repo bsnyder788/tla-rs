@@ -48,8 +48,10 @@ REF_DIR = os.path.join(ROOT, 'crates', 'tlc', 'tests', 'intern')
 # A string matching one of these is compared by token only.
 VOLATILE = [
     r'^-?\d{12,}$',            # seeds, fingerprints (TLCGet("config"))
-    r'(^|/)tla2tools\.jar$|^/.*/tlc$',  # TLCGet("config").install (jar or executable)
+    r'(^|/)tla2tools\.jar$|^/.*/tlc[^/]*$',  # TLCGet("config").install (jar or executable)
     r'^/.*/tlc-\d+/',         # standard modules extracted from the jar
+    r'^_Possible(Module|AC_.*|PC_.*)_\d+$',  # POSSIBLE's generated names (current time)
+    r'^<volatile>$',          # what `record` writes for any of the above
 ]
 VOLATILE_RE = re.compile('|'.join(VOLATILE))
 
@@ -259,7 +261,9 @@ def main():
             cwd = os.path.relpath(os.path.abspath(a.cwd), ROOT)
             with open(dst, 'w', encoding='utf-8') as out:
                 out.write(f'# cwd: {cwd}\n# args: {" ".join(rest)}\n')
-                out.write(open(log, encoding='utf-8').read())
+                for line in open(log, encoding='utf-8'):
+                    tok, _, st = line.rstrip('\n').partition('\t')
+                    out.write(f'{tok}\t{"<volatile>" if VOLATILE_RE.search(st) else st}\n')
         print(f'wrote {os.path.relpath(dst)} ({len(read_log(dst))} strings)')
     elif a.mode == 'compare':
         st, j, r, i = compare_run(a.cwd, rest, a.timeout)

@@ -4,17 +4,20 @@
 //!
 //! tla-front's parser (`tla_front::parser`) produces an abstract syntax
 //! tree; the formatter needs SANY's concrete tree instead (node kinds, the
-//! `zero`/`one` heir arrays, token images, pre-comments and locations). This
-//! parser is only run on modules tla-front has already accepted, so it does
-//! not report syntax errors the way SANY does: it mirrors the lookahead
-//! decisions of tla-front's parser (itself a port of the grammar) and fails
-//! with an internal error if the input does not match. Keeping it separate
-//! leaves tla-front's (performance-critical) parser untouched.
+//! `zero`/`one` heir arrays, token images, pre-comments and locations), and
+//! TLC needs the order in which SANY creates its nodes: every token image is
+//! interned when its node is created, and these tokens order strings and are
+//! the fingerprints of model values ([`intern_tokens`]). This parser is only
+//! run on modules tla-front has already accepted, so it does not report
+//! syntax errors the way SANY does: it mirrors the lookahead decisions of
+//! tla-front's parser (itself a port of the grammar) and fails with an
+//! internal error if the input does not match. Keeping it separate leaves
+//! tla-front's (performance-critical) parser untouched.
 
-use crate::st_kinds::*;
-use std::rc::Rc;
 use crate::lexer::{StepTok, Tok, Token};
 use crate::parser::{sany_operator, Assoc, Fix, Oper};
+use crate::st_kinds::*;
+use std::rc::Rc;
 
 pub type NodeId = u32;
 
@@ -423,8 +426,7 @@ struct P {
 
 /// Parse the root module of `src` into SANY's syntax tree.
 pub fn parse(src: &str) -> R<Tree> {
-    let (toks, comments) =
-        crate::lexer::tokenize_with_comments(src).map_err(|e| e.msg.clone())?;
+    let (toks, comments) = crate::lexer::tokenize_with_comments(src).map_err(|e| e.msg.clone())?;
     parse_tokens(toks, comments, false)
 }
 

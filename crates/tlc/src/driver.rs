@@ -1015,7 +1015,8 @@ fn cfg_path(opts: &Options) -> std::path::PathBuf {
 /// table (their tokens 1, 2, ... are part of the model values'
 /// fingerprints). Intern them first; errors are reported later, when the
 /// configuration is processed. (A configuration that fails to parse interns
-/// the values before the error in Java.)
+/// the values before the error in Java; the port interns none, but such a run
+/// stops at the configuration error anyway.)
 pub(crate) fn pre_intern_model_values(opts: &Options) {
     tla_front::intern::init_log();
     if let Ok(cfg) = config::parse_file(&cfg_path(opts).to_string_lossy()) {
@@ -1581,6 +1582,42 @@ fn debug_constants(
 /// constant-level and has no value yet, evaluate it (`evalConstantDefn`:
 /// no state, no cost model, not in the debugger) and cache the
 /// deep-normalized value; a failure is swallowed.
+/// `RecordValue.<clinit>`: Java loads the class when it creates its first
+/// record, which during startup can only be in a constant definition. The
+/// port folds record literals of constants at compile time (they are never
+/// built by `eval`): intern the class's strings before evaluating a
+/// definition whose body has a record literal.
+fn note_record_literals(ir: &IrRef) {
+    fn has(ir: &IrRef) -> bool {
+        if matches!(ir.kind, crate::ir::IrKind::Record(..)) {
+            return true;
+        }
+        let mut any = false;
+        crate::compile::for_children(ir, &mut |c| any = any || has(c));
+        any
+    }
+    if has(ir) {
+        crate::value::record_value_clinit();
+    }
+}
+
+/// See [`note_record_literals`]: a definition's value can hold a record
+/// built otherwise (by an operator).
+fn note_records(v: &Value) {
+    fn has(v: &Value, depth: usize) -> bool {
+        depth < 64
+            && match v {
+                Value::Record(_) => true,
+                Value::Set(xs) | Value::Tuple(xs) => xs.iter().any(|x| has(x, depth + 1)),
+                Value::Fcn(f) => f.values.iter().any(|x| has(x, depth + 1)),
+                _ => false,
+            }
+    }
+    if has(v, 0) {
+        crate::value::record_value_clinit();
+    }
+}
+
 fn eval_constant_defn(spec: &Arc<Spec>, id: crate::ir::OpId) {
     let op = &spec.ops[id];
     if op.subst_of.is_some() || op.cached.get().is_some() {
@@ -1601,6 +1638,7 @@ fn eval_constant_defn(spec: &Arc<Spec>, id: crate::ir::OpId) {
         _ => return,
     };
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
+    note_record_literals(&ir);
     let r = crate::modules::with_const_defn_eval(|| {
         crate::debug::without(|| {
             crate::coverage::with_cur(crate::coverage::NONE, || {
@@ -1614,6 +1652,7 @@ fn eval_constant_defn(spec: &Arc<Spec>, id: crate::ir::OpId) {
             // A recursive function stays a FcnLambdaValue: nothing to cache.
             return;
         }
+        note_records(&v);
         let v = v.deep_normalize().unwrap_or(v);
         v.make_immortal();
         if op.cached.set(v).is_ok() {
@@ -1677,6 +1716,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         }
         let ctx = Ctx::new(&spec, StateView::None, StateView::None);
         if !body.uses_state() {
+            note_record_literals(body);
             // evalConstantDefn(D) at startup (memoized like any constant
             // definition): only TLCRuntimeExceptions and EvalExceptions are
             // caught (and swallowed for a constant-level D, which is then
@@ -1693,6 +1733,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             });
             match r {
                 Ok(v) => {
+                    note_records(&v);
                     if !op.constant {
                         continue;
                     }
@@ -1733,8 +1774,18 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             ));
         }
     }
-    // SpecProcessor.processConfig creates the first `Action` (Action.<clinit>).
-    tla_front::intern::intern_all(tla_front::intern_java::ACTION);
+    // SpecProcessor.processConfig creates the first `Action` (Action.<clinit>)
+    // for an invariant, the initial predicate or next-state relation, the
+    // specification, or a property.
+    let cfg = &c.cfg;
+    if !cfg.invariants.is_empty()
+        || !cfg.get_init().is_empty()
+        || !cfg.get_next().is_empty()
+        || !cfg.get_spec().is_empty()
+        || !cfg.properties.is_empty()
+    {
+        tla_front::intern::intern_all(tla_front::intern_java::ACTION);
+    }
     // SpecProcessor.processModelConstraints / processActionConstraints: a
     // configuration constraint whose definition processConstantDefns turned
     // into a value is dropped if TRUE and rejected otherwise.
@@ -2494,6 +2545,75 @@ fn spec_info_value(
 
 /// Configure VIEW, SYMMETRY, ALIAS, POSTCONDITION, _POSSIBLE, -continue and
 /// -debugger for this run (Tool constructor: TLCStateMut.setTool).
+/// SpecProcessor.processConfigPossible implements POSSIBLE with a module it
+/// generates and parses (its operators' names end in the current time in
+/// milliseconds, `ModuleNode.generateUnusedName`): its token images take
+/// their `UniqueString` tokens. If the spec does not load `_Possible`, it is
+/// loaded then (with the modules it needs), and the method names of the
+/// Java classes of the modules are interned (`processModuleOverrides`). (The
+/// port checks POSSIBLE natively; the module is parsed only for the tokens.)
+fn intern_possible_module<'a>(
+    opts: &Options,
+    loaded: &[String],
+    names: impl Iterator<Item = &'a str> + Clone,
+) {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let root = opts
+        .spec
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut ac = String::new();
+    for n in names.clone() {
+        ac.push_str(&format!(
+            "_PossibleAC_{n}_{millis} == _Track({n}, \"{n}\")\n\n"
+        ));
+    }
+    let mut pc = String::new();
+    for n in names {
+        pc.push_str(&format!(
+            "_PossiblePC_{n}_{millis} == _CheckName(\"{n}\")\n\n"
+        ));
+    }
+    let src = format!(
+        "---- MODULE _PossibleModule_{millis} ----\nEXTENDS {root}, _Possible\n\n{ac}{pc}\n\n===="
+    );
+    let Ok(m) = tla_front::parser::parse_module_interning(&src, "") else {
+        return;
+    };
+    if loaded.iter().any(|n| n == "_Possible") {
+        return;
+    }
+    // TLCDebuggerExpression.resolveDependencies parses the modules that are
+    // not loaded yet, then the Generator analyzes them: the strings of the
+    // analysis are interned by loading the module set again (which interns
+    // no new token images).
+    let dir = match opts.spec.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let mut sp = vec![dir];
+    sp.extend(opts.extra_paths.iter().cloned());
+    sp.extend(tla_front::library_paths());
+    let mut done: std::collections::HashSet<String> = loaded.iter().cloned().collect();
+    let deps: Vec<String> = m.extends.clone();
+    tla_front::resolve_dependencies(&deps, &mut done, &sp, &opts.spec);
+    let Ok(set) = tla_front::load_generated(m, sp, &opts.spec) else {
+        return;
+    };
+    for n in tla_front::semantic_order(&set) {
+        if let Some((_, names)) = tla_front::intern_java::MODULE_OVERRIDES
+            .iter()
+            .find(|(m, _)| *m == n)
+        {
+            tla_front::intern::intern_all(names);
+        }
+    }
+}
+
 pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<String>)> {
     let spec = &built.model.spec;
     let ex = &built.extra;
@@ -2546,6 +2666,13 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         });
     }
     crate::checker::reset_possible_counts();
+    if !ex.possible.is_empty() {
+        intern_possible_module(
+            opts,
+            &spec.module_names,
+            ex.possible.iter().map(|(n, _)| n.as_str()),
+        );
+    }
     // TLCGet("spec"): TLCGetSet builds the record on each call (its strings
     // take their tokens then). With coverage the counts are those at the time
     // of the call; otherwise the first record is kept.
@@ -2832,7 +2959,11 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
         }
     };
     if opts.mode != RunMode::Simulate {
-        create_config(opts, seed, opts.check_deadlock && built.cfg.get_check_deadlock());
+        create_config(
+            opts,
+            seed,
+            opts.check_deadlock && built.cfg.get_check_deadlock(),
+        );
     }
     if opts.mode != RunMode::ModelCheck {
         let code = match opts.mode {
@@ -2883,13 +3014,13 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
 /// liveness checking set up.
 fn create_config(opts: &Options, seed: i64, deadlock: bool) {
     use tla_front::intern::intern_all;
-    use tla_front::intern_java::{RECORD_VALUE, TLCGETSET};
+    use tla_front::intern_java::TLCGETSET;
     intern_all(TLCGETSET);
     let mode = Value::str("bfs");
     let seed = Value::str(&seed.to_string());
     let fp = Value::str(&(Fp64::new(opts.fp_index).irred_poly as i64).to_string());
     let install = Value::str(&install_location());
-    intern_all(RECORD_VALUE);
+    crate::value::record_value_clinit();
     let i = crate::value::intern;
     *crate::eval::runtime().config.lock().unwrap() = Some(Value::record(vec![
         (i("mode"), mode),
