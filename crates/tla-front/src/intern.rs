@@ -197,12 +197,6 @@ fn log_line(pre: &str, tok: u32, s: &str) {
 /// lookups of strings already interned are logged too (`=token<TAB>string`).
 #[cold]
 fn log_intern(tok: u32, s: &str) {
-    if std::env::var("TLA_INTERN_BT")
-        .map(|b| b == s)
-        .unwrap_or(false)
-    {
-        eprintln!("{}", std::backtrace::Backtrace::force_capture());
-    }
     log_line("", tok, s);
 }
 

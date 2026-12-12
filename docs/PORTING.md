@@ -1309,8 +1309,8 @@ The port's own sentinel model values (named `"\0..."`) take private tokens
 (`intern::intern_private`, counting down from `u32::MAX`) that are not part of
 the sequence and not written to checkpoints.
 
-On `tests/test-model` (`scripts/intern_tokens.py corpus`, `-workers 1`), 510
-of 546 runs intern exactly Java's sequence. The others (and what still
+On `tests/test-model` (`scripts/intern_tokens.py corpus`, `-workers 1`), 511
+of the 546 runs that finish in Java intern exactly Java's sequence. The others (and what still
 differs in general):
 
 * `processModuleOverrides` interns the method names in
@@ -1327,23 +1327,29 @@ differs in general):
 * `TLCGet` in the temporal formula processed by `liveness::specproc` (before
   the constant definitions, where Java processes it after them and after the
   first `Action`): `EWD840/MC02`, `suite/test51`.
-* Runs that stop with an error: a configuration or temporal-formula error
-  that the port reports before Java creates its first `Action`, an undefined
-  `M!d` (SANY interns the name while resolving it), parse errors (SANY
-  goes on with other modules), Java's error messages that become strings
-  (`TLCExtTraceAlias`), and specs whose behavior differs (a liveness
-  violation the port does not find: `symmetry/April22MC`, `April29dMC`,
-  `RandomElementXandY`). (Some corpus pairs have no `.tla` of the cfg's
-  name; Java then still processes the config.)
+* Runs that stop with an error: a configuration that does not parse (Java
+  stops before SANY), a configuration or temporal-formula error that the port
+  reports before Java creates its first `Action` (or after Java stopped: cyclic
+  redefinitions), an undefined `M!d` (SANY interns the name while resolving
+  it), parse errors (SANY goes on with other modules), Java's error messages
+  that become strings (`TLCExtTraceAlias`), and specs whose behavior differs
+  (a liveness violation the port does not find: `symmetry/April22MC`,
+  `April29dMC`). (Some corpus pairs have no `.tla` of the cfg's name; Java
+  then still processes the config.)
 * There is no per-process reset: a second TLC run in the same process (the
   in-process tests) continues the table of the first, like a second run in
   the same JVM would.
 * Distributed TLC: workers take their tokens from the server
   (`set_source`), which interns in the same order.
 
-Cost: the second parse (`st::intern_tokens`) runs on every module TLC loads;
-the hot paths are unchanged apart from a once-flag check when a record
-literal is evaluated (see "Benchmarks" for the measurements).
+Cost: the second parse (`st::intern_tokens`) runs on every module TLC loads,
+about +0.5 ms per run for a spec with the usual standard modules (median of
+40 runs: 9.8 -> 10.1 ms for `tests/intern/specs/modules`, 9.5 -> 10.3 ms for
+`suite/test1`). The hot paths are unchanged apart from a once-flag check when
+a record literal is evaluated: on `benchmarks/specs` with `-workers 1` (15
+interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
+0.526 -> 0.530 s, TwoPhase 2.75 -> 2.78 s, Hanoi 0.175 -> 0.181 s, LazySubset
+1.16 -> 1.14 s, all within the run-to-run noise (±4%).
 
 ## Known divergences (not yet ported)
 
