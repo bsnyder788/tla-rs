@@ -1,0 +1,21 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: The second argument of SelectSeq should be a operator, but instead it is:
+1
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 5, col 9 to line 5, col 72 of module LambdaNumeral>
+x = 1
+State 3: <Next line 5, col 9 to line 5, col 72 of module LambdaNumeral>
+x = 2
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 5, column 9 to line 5, column 72 in LambdaNumeral
+1. Line 5, column 9 to line 5, column 18 in LambdaNumeral
+2. Line 5, column 24 to line 5, column 71 in LambdaNumeral
+3. Line 5, column 33 to line 5, column 71 in LambdaNumeral
+4. Line 5, column 33 to line 5, column 67 in LambdaNumeral
+5. Line 5, column 37 to line 5, column 66 in LambdaNumeral
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

@@ -1545,6 +1545,7 @@ fn permute_fast(v: &Value, perm: &FastPerm) -> VResult<Option<Value>> {
                 Value::Record(VArc::new(crate::value::Record {
                     names: r.names.clone(),
                     order: r.order.clone(),
+                    fcn: r.fcn,
                     values,
                 }))
             }))
@@ -2961,6 +2962,12 @@ impl Checker {
     /// The reporting worker holds the error lock until it terminates and
     /// stops the other workers (`printTraceAndStop` -> `finishAll`).
     fn claim_error(&self) -> bool {
+        self.claim_error_or(|_| {})
+    }
+
+    /// [`Self::claim_error`]; a worker that loses the race runs `lost`
+    /// while still holding the error lock (same `synchronized (tlc)` block).
+    fn claim_error_or(&self, lost: impl FnOnce(&Self)) -> bool {
         let Some(p) = self.par.as_ref() else {
             self.err_state.set(true);
             // setErrState: IdThread.resetCurrentState().
@@ -2974,6 +2981,7 @@ impl Checker {
         p.sh.lock_errors(p.wid);
         use std::sync::atomic::Ordering::SeqCst;
         if p.sh.done.load(SeqCst) && !features().cont {
+            lost(self);
             p.sh.unlock_errors(p.wid);
             return false;
         }
@@ -2983,6 +2991,15 @@ impl Checker {
         p.sh.queue.finish_all();
         crate::modules::set_current_state(None);
         true
+    }
+
+    /// [`Self::claim_error`] for `Worker.doNextSetErr`: a worker that lost
+    /// the race (another one reported an error) still runs
+    /// `doPostCondition` with `isConsole` false, inside `synchronized
+    /// (tlc)`; `post` does that. The check and the claim happen under one
+    /// acquisition of the error lock, so a losing worker always runs it.
+    fn claim_set_err(&self, post: impl FnOnce(&Self)) -> bool {
+        self.claim_error_or(post)
     }
 
     /// `synchronized (tlc)` around the report of a `-continue` violation
@@ -3680,7 +3697,14 @@ impl Checker {
                     }
                     _ => init.clone(),
                 };
-                let failed = init_states(&spec, &init_body, &mut sink2).is_err();
+                let replay = init_states(&spec, &init_body, &mut sink2);
+                if let Err(re) = &replay {
+                    // catch (FingerprintException fe): TLC_FINGERPRINT_EXCEPTION.
+                    if let Some(c) = self.report_replay_fingerprint(re, None) {
+                        return Ok(Some(Outcome::Error(c)));
+                    }
+                }
+                let failed = replay.is_err();
                 let stack = crate::eval::callstack::take(&spec);
                 if failed {
                     // result = MP.printError(EC.TLC_NESTED_EXPRESSION, ...)
@@ -4383,7 +4407,7 @@ impl Checker {
         // popNextStatesFrame (DebugTool.getNextStates' finally block).
         drop(_next_frame);
         if self.m.check_deadlock && pre == self.stats.generated {
-            if !self.claim_error() {
+            if !self.claim_set_err(|me| me.do_post_condition(cur_idx, &cur[..], None, false)) {
                 return Ok(Some(LOST));
             }
             mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
@@ -4821,7 +4845,10 @@ impl Checker {
                     let cont = features().cont;
                     if cont {
                         self.lock_errors();
-                    } else if !self.claim_error() {
+                    } else if !self.claim_set_err(|me| {
+                        let idx = if in_model { Some(succ_idx) } else { None };
+                        me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
+                    }) {
                         return Ok(Some(LOST));
                     }
                     mp::print_error(
@@ -4876,7 +4903,14 @@ impl Checker {
                 let cont = features().cont;
                 if cont {
                     self.lock_errors();
-                } else if !self.claim_error() {
+                } else if !self.claim_set_err(|me| {
+                    let idx = if unseen && in_model {
+                        Some(succ_idx)
+                    } else {
+                        None
+                    };
+                    me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
+                }) {
                     return Ok(Some(LOST));
                 }
                 mp::print_error(

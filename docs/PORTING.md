@@ -78,6 +78,34 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `EvalException`s through.
 * **Lazy operator arguments** (TLC `LazyValue`): arguments are thunks; caching is
   disabled while a partial state is being built.
+* **Operators whose body is a numeral or a string are that value.** Java's
+  `lookup` of a user-defined operator returns its body's tool object, which
+  `SpecProcessor.processConstants` sets for `NumeralNode`s and `StringNode`s,
+  whatever the operator's arity. So `F` with `F(a) == 1` (also a LAMBDA, a
+  LET or an instance's operator) passed as an argument is the value `1`, not
+  an operator (`SelectSeq(s, LAMBDA x : 1)`: "should be a operator, but
+  instead it is:\n1"), and applying an operator parameter bound to such a
+  value yields it without evaluating the arguments (`compile::literal_body`,
+  `eval::call_local`). A configuration substitution `F <- G` stays an
+  operator (its tool object is `G`'s `OpDefNode`). Operator values print as
+  `<Operator F>` (`OpLambdaValue.toString`; a LAMBDA is `<Operator LAMBDA>`).
+  Tests: `tests/parity_batch_a.rs`.
+* **String-keyed functions built with `:>`/`@@`** (Java `FcnRcdValue`s) are
+  `Value::Record`s with `Record::fcn` set: they print, compare and
+  fingerprint like records, but Json treats them as functions
+  (`ToJsonArray` gives an object, a record literal fails), errors are the
+  function's (`Attempted to apply function: ... not in the domain`, a
+  non-string argument fails in the domain search, equality with a
+  non-function, `tlc2.value.impl.FcnRcdValue` in ClassCastExceptions), and
+  EXCEPT keeps the flag. Their `.vos` form is still a `RecordValue`.
+* **FingerprintExceptions of lazy sets.** `elements()` and `size()` of a lazy
+  set (and the enumeration of a quantifier bound) that fail inside the
+  `CallStackTool` replay become a FingerprintException when the set has a
+  source, so `x' \in SUBSET 3` (next state, initial predicate, quantifier
+  bounds) reports "TLC was unable to fingerprint" with the call stack plus
+  the sources of the sets. A Java override (`MethodValue`, `@Evaluation`)
+  wraps a FingerprintException, whose trace is then lost (nested
+  expressions).
 * **Lazily represented sets stay lazy in states.** TLC binds a variable to the
   value exactly as evaluated (`TLCStateMut.bind`): `SubsetValue`,
   `SetOfFcnsValue`, `SetOfRcdsValue`, `SetOfTuplesValue`, `UnionValue`,
@@ -241,7 +269,10 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   counterexample once more after every violation reported through
   `doNextSetErr` (invariants, implied actions, deadlock -- also the
   deadlock a worker finds after a failed next-state evaluation, whose
-  report is suppressed), with or without POSTCONDITIONs, evaluating the
+  report is suppressed; with several workers also the violations other
+  workers find after the first one was reported, inside `synchronized
+  (tlc)` with `isConsole` false, i.e. `CounterExample.console = FALSE`:
+  `Checker::claim_set_err`), with or without POSTCONDITIONs, evaluating the
   ALIAS on every state; if a state cannot be regenerated (different random
   draws) the postconditions are not checked (Java's NullPointerException).
   `Print` output and random draws follow from Java's random generators,
@@ -1398,9 +1429,6 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 
 ## Known divergences (not yet ported)
 
-* A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
-  passed by Java as the numeral itself (see `ModulesOverrides.tla`).
-* EXCEPT on a missing key does not print `TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD`.
 * `UniqueString` tokens (string order, model-value fingerprints): see
   "UniqueString tokens" for the cases where they still differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
@@ -1423,9 +1451,12 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   constraint regenerates the explored state once more than Java; DFID's
   call-stack replay of the initial states does not re-check the states
   that were not checked before the failure.
-* `x' \in SUBSET 3` (a lazy set whose elements cannot be computed) is
-  reported with the nested expressions where Java reports
-  "TLC was unable to fingerprint" (FingerprintException of the replay).
+* A builtin operator passed as an argument prints as its name; Java prints a
+  `MethodValue` as `<Java Method: <java.lang.reflect.Method>>`.
+* `x' = {y \in SUBSET 3 : TRUE}` (a lazy successor value that cannot be
+  fingerprinted): Java's second report of the failure is a
+  `NullPointerException` ("Cannot read field \"state\" because
+  \"currentStateInfo\" is null"); the port reports the evaluation error again.
 * Simulation: after a violation, Java's worker threads keep generating
   behaviors until the main thread has printed the error, the behavior and the
   summary (`Simulator.simulate` stops them only then), so Java's state/trace
@@ -1445,10 +1476,14 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   (when files are written, intern tokens, DFID).
 * `.vos`: Rust de-duplicates by `Arc` pointer/interned string (Java by object
   identity), writes the variable-location field as -1, and its gzip output for
-  larger data is valid but not zlib's exact encoding.
-* Json: a string-keyed function built with `:>`/`@@` is a `Value::Record` in the
-  port, so `ToJsonArray` rejects it like a record literal (Java: FcnRcdValue ->
-  JSON object). Unpaired UTF-16 surrogates in JSON strings become U+FFFD.
+  larger data is valid but not zlib's exact encoding. A string-keyed function
+  built with `:>`/`@@` is written as a `RecordValue` (Java: `FcnRcdValue`,
+  normalized or not) and reads back as a record.
+* Json: an unpaired UTF-16 surrogate read by `JsonDeserialize` cannot be held
+  by a Rust string; it becomes `?`, which is how Java's UTF-8 encoders
+  (console, files) write it, but such a string equals `"?"` (and two
+  different unpaired surrogates are equal) where Java's do not. An escaped
+  surrogate pair is one character, like in Java.
 * `-dumpTrace tlc` files: the `.vos` divergences above (variable locations,
   gzip encoding; the string tokens are Java's) make them differ from
   Java's byte-wise; they read back identically (Java and the port read each
@@ -1459,10 +1494,6 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   (`DotLivenessStateWriter`, `<file>_liveness.dot`) and is not written by DFID
   (`constrained`, the `IsNotInModel` states, is supported);
   `class,...` state writers are not supported.
-* With several workers, Java also checks the postconditions for a violation
-  found after the first one (with `console |-> FALSE`); the port does not.
-* `TLCEvalDefinition` of an operator with parameters prints its signature as
-  `Op(_, _)` (Java: the parameter names).
 * Debugger: see "Debugger" for the stepping differences.
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
   is ignored).

@@ -816,6 +816,14 @@ impl OpFn for Closure {
     fn name(&self) -> String {
         self.name0()
     }
+    /// `OpLambdaValue.toString`: `<Operator name>` for a user-defined
+    /// operator (a LAMBDA is named `LAMBDA`).
+    fn display(&self) -> String {
+        match &self.kind {
+            ClosureKind::Builtin(_) => self.name0(),
+            _ => format!("<Operator {}>", self.name0()),
+        }
+    }
     fn call_lazy(&self, outer: &Ctx, args: &[IrRef], env: &Env) -> Option<VResult<Value>> {
         let base = match &self.kind {
             ClosureKind::Op(_) => Env::empty(),
@@ -1736,6 +1744,7 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
                     names: r.names.clone(),
                     values: changed.unwrap_or_else(|| r.values.clone()),
                     order: r.order.clone(),
+                    fcn: r.fcn,
                 };
                 Some(Value::Record(VArc::new(base.sorted().into_owned())))
             }
@@ -1832,7 +1841,25 @@ fn force_set(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<VArc<Vec<Value>>>
     if !set.is_set() || !set.is_enumerable() {
         return Err(non_enumerable_bound_err(ctx, set, bound));
     }
-    set.to_set_vec()
+    match set.to_set_vec() {
+        Ok(v) => Ok(v),
+        Err(e) => bound_elems_failed(set, e),
+    }
+}
+
+/// The enumeration of a quantifier bound failed. `SubsetValue.elements(Ordering)`
+/// is its `elements()`, which turns the failure into a `FingerprintException`
+/// when the set has a source; other sets enumerate with `toSetEnum()`, which
+/// does not.
+#[cold]
+#[inline(never)]
+fn bound_elems_failed(set: &Value, e: EvalError) -> VResult<VArc<Vec<Value>>> {
+    if let Value::Lazy(l) = set {
+        if matches!(&**l, LazySet::Subset(_)) {
+            return fpsrc::wrap(set, Err(e));
+        }
+    }
+    Err(e)
 }
 
 #[cold]
@@ -3375,6 +3402,10 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         CallLocal(k, args) => call_local(ctx, env, *k, args),
         ApplyOp(f, args) => {
             let fv = eval(ctx, f, env)?;
+            if !matches!(fv, Value::Op(_)) {
+                // Tool.evalAppl: a non-OpValue (see call_local) is the result.
+                return Ok(fv);
+            }
             // DebugTool: like Java, a user-defined operator argument gets
             // its arguments as LazyValues (frames in the order Java pushes).
             if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
@@ -4017,6 +4048,13 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
         }
         _ => {
             let f = lookup(ctx, env, k)?;
+            if !matches!(f, Value::Op(_)) {
+                // Tool.evalAppl: a non-OpValue (the value of an operator
+                // whose body is a numeral or a string, see
+                // compile::literal_body) is the result; the arguments are
+                // not evaluated.
+                return Ok(f);
+            }
             if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
                 if let Value::Op(o) = &f {
                     if let Some(r) = o.call_lazy(ctx, args, env) {
@@ -4120,6 +4158,9 @@ fn except_update(
                     VArc::make_mut(r).values[i] = child;
                     return Ok(true);
                 }
+            }
+            if r.fcn {
+                crate::value::fcn_record_select(r, k)?;
             }
             Ok(false)
         }
@@ -4431,10 +4472,10 @@ fn tlc_eval_definition(ctx: &Ctx, arg: &IrRef, env: &Env) -> VResult<Value> {
     };
     let op = &ctx.spec.ops[id];
     if op.own_params != 0 {
-        let params = vec!["_"; op.own_params].join(", ");
+        // OpDefNode.getSignature.
         return Err(one_arg(
             "a zero-arity definition",
-            format!("{}({})", op.name, params),
+            format!("{}({})", op.name, op.param_images.join(", ")),
         ));
     }
     eval_call(ctx, id, &[], &Env::default())
