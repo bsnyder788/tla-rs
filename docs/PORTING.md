@@ -968,6 +968,31 @@ checkpoints, see `tests/checkpoint.rs`):
 | `nodes_<i>`, `ptrs_<i>`, `dgraph_<i>.chkpt` | `AbstractDiskGraph` (`GraphNode.write`, node-pointer file) | yes. Java appends nodes as they are added; the port rewrites the files from its in-memory graph at each checkpoint (one record per node, in first-write order). Recovery rebuilds the graph like `makeNodePtrTbl`, including Java's loss of the tableau nodes that were only recorded and its "done" flags |
 | `settings.chkpt` | `CheckpointSettings` | yes (revision `development`, so Java warns about a revision mismatch, and vice versa) |
 
+Liveness after `-recover` (Java's behaviour, kept): the recovered behavior
+graph holds only the nodes written before the checkpoint (`makeNodePtrTbl`
+reads `ptrs_<i>` up to the checkpointed length) plus the initial states, which
+`ModelChecker.recover` adds again (`liveCheck.addInitState`, i.e.
+`recordNode`). The `(state, tableau node)` pairs that were only recorded in
+memory for successors (`TableauDiskGraph.recordNode`) are lost, so a queued
+non-initial state has no tableau node after recovery: `setDone` returns an
+entry without nodes and exploring the state adds nothing to the graph (nor
+does anything below it, unless it is reached again from a state that still
+has nodes). A checkpoint taken after the last initial state left the queue
+but before the violating cycle was written therefore loses a liveness
+violation, and the recovered run reports "No error has been found". This was
+verified against tla2tools.jar (an `AbstractDiskGraph.addNode` copy
+instrumented to log every write, compiled against the jar): for
+CodePlexBug08's `EWD840MC2`/`FalseLiveness2` with one worker, stopped by
+`TLCSet("exit", TRUE)` at a given number of distinct states in time-bound
+mode (so `cleanup` checkpoints), Java's recovered run from 1155 distinct /
+125 queued exits 0 with no error and writes no graph node. From 1165 / 92 the
+cycle is already in the checkpoint and it reports the violation. From 1152 /
+163 (initial states still queued) it writes 18269 nodes and also reports the
+violation. The port gives the same results at the same checkpoints
+(`checkpoint::round_trip_liveness_lost_after_recovery`). With several workers
+the last periodic checkpoint is timing-dependent, so either verdict can occur,
+in Java as well.
+
 Model values are serialized as their creation index (`ModelValue.index`),
 like Java. Java system properties are read from environment variables of the
 same name: `tlc2.TLC.stopAfter` (seconds; time-bound model checking,
