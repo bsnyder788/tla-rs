@@ -2933,6 +2933,12 @@ impl Checker {
     /// The reporting worker holds the error lock until it terminates and
     /// stops the other workers (`printTraceAndStop` -> `finishAll`).
     fn claim_error(&self) -> bool {
+        self.claim_error_or(|_| {})
+    }
+
+    /// [`Self::claim_error`]; a worker that loses the race runs `lost`
+    /// while still holding the error lock (same `synchronized (tlc)` block).
+    fn claim_error_or(&self, lost: impl FnOnce(&Self)) -> bool {
         let Some(p) = self.par.as_ref() else {
             self.err_state.set(true);
             // setErrState: IdThread.resetCurrentState().
@@ -2946,6 +2952,7 @@ impl Checker {
         p.sh.lock_errors(p.wid);
         use std::sync::atomic::Ordering::SeqCst;
         if p.sh.done.load(SeqCst) && !features().cont {
+            lost(self);
             p.sh.unlock_errors(p.wid);
             return false;
         }
@@ -2960,21 +2967,10 @@ impl Checker {
     /// [`Self::claim_error`] for `Worker.doNextSetErr`: a worker that lost
     /// the race (another one reported an error) still runs
     /// `doPostCondition` with `isConsole` false, inside `synchronized
-    /// (tlc)`; `post` does that.
+    /// (tlc)`; `post` does that. The check and the claim happen under one
+    /// acquisition of the error lock, so a losing worker always runs it.
     fn claim_set_err(&self, post: impl FnOnce(&Self)) -> bool {
-        if let Some(p) = self.par.as_ref() {
-            if !p.claimed.get() {
-                p.sh.lock_errors(p.wid);
-                use std::sync::atomic::Ordering::SeqCst;
-                if p.sh.done.load(SeqCst) && !features().cont {
-                    post(self);
-                    p.sh.unlock_errors(p.wid);
-                    return false;
-                }
-                p.sh.unlock_errors(p.wid);
-            }
-        }
-        self.claim_error()
+        self.claim_error_or(post)
     }
 
     /// `synchronized (tlc)` around the report of a `-continue` violation
