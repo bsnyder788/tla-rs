@@ -461,8 +461,9 @@ pub struct Features {
     /// Label of initial states under `-debugger`.
     pub init_label: Option<String>,
     /// `RecordValue(Action)` of the initial predicate (the action of initial
-    /// states under `-debugger`).
-    pub init_action: Option<Value>,
+    /// states under `-debugger`), built when first needed (its strings take
+    /// their `UniqueString` tokens then, as in Java).
+    pub init_action: Option<Arc<dyn Fn() -> Value + Send + Sync>>,
     /// `-view`: states are printed through the VIEW.
     pub use_view: bool,
 }
@@ -5514,12 +5515,14 @@ impl Checker {
         };
         // The ALIAS is evaluated on each state (also without postconditions).
         if !has_post && features().alias.is_none() {
+            crate::ce::intern_unbuilt();
             return;
         }
         let curs: Vec<crate::modules::CurState> = all.iter().map(|x| x.2).collect();
         let all: Vec<(VArc<Vec<Value>>, String)> = all.into_iter().map(|x| (x.0, x.1)).collect();
         let steps = ce_steps(spec, &m.actions, &all, Some(&curs));
         if !has_post {
+            crate::ce::intern_unbuilt();
             return;
         }
         let _ = check_post_conditions_ce(spec, crate::ce::build(&steps, None, console));

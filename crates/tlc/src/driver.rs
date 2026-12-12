@@ -1,7 +1,6 @@
 //! Command-line driver (port of `tlc2.TLC`): parses the spec and config,
 //! builds the model, runs the model checker, and prints TLC's messages.
 
-use crate::varc::VArc;
 use crate::checker::{location, split_actions, Checker, Model, Outcome};
 use crate::compile::{Compiler, Overrides, Spec};
 use crate::config::{self, CfgValue, ModelConfig};
@@ -926,6 +925,8 @@ pub struct Compiled {
     pub extra: ExtraNames,
     /// The user overrides (messages printed by `process_phase`).
     pub user: Option<Arc<crate::overrides::Resolution>>,
+    /// The file modules in SANY's semantic order (`ExternalModuleTable`).
+    pub modules: Vec<String>,
 }
 
 /// ALIAS, VIEW, SYMMETRY, POSTCONDITION, _POSSIBLE and command-line invariants.
@@ -1009,14 +1010,17 @@ fn cfg_path(opts: &Options) -> std::path::PathBuf {
     }
 }
 
-/// Java's `ModelConfig.parse()` runs before SANY, so the model values of the
-/// configuration are the first strings in the `UniqueString` table (their
-/// tokens 1, 2, ... are part of the model values' fingerprints). Intern them
-/// first; errors are reported later, when the configuration is processed.
+/// Java's `ModelConfig.parse()` runs before SANY, so the model values and
+/// strings of the configuration are the first strings in the `UniqueString`
+/// table (their tokens 1, 2, ... are part of the model values'
+/// fingerprints). Intern them first; errors are reported later, when the
+/// configuration is processed. (A configuration that fails to parse interns
+/// the values before the error in Java.)
 pub(crate) fn pre_intern_model_values(opts: &Options) {
+    tla_front::intern::init_log();
     if let Ok(cfg) = config::parse_file(&cfg_path(opts).to_string_lossy()) {
-        for mv in &cfg.model_values {
-            crate::value::intern(mv);
+        for s in &cfg.interned {
+            crate::value::intern(s);
         }
     }
 }
@@ -1402,6 +1406,7 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
         action_constraints,
         extra,
         user,
+        modules: tla_front::semantic_order(&ms),
     })
 }
 
@@ -1620,7 +1625,17 @@ fn eval_constant_defn(spec: &Arc<Spec>, id: crate::ir::OpId) {
 
 /// Process the configuration (SpecProcessor.processConfig) and build the model.
 pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec<String>)> {
-    // SpecProcessor.processModuleOverrides (after "Starting...").
+    // SpecProcessor.processModuleOverrides (after "Starting..."): it loads
+    // the Java class of each module that has one and interns the names of
+    // its methods.
+    for m in &c.modules {
+        if let Some((_, names)) = tla_front::intern_java::MODULE_OVERRIDES
+            .iter()
+            .find(|(n, _)| n == m)
+        {
+            tla_front::intern::intern_all(names);
+        }
+    }
     if let Some(u) = &c.user {
         u.print()?;
     }
@@ -1718,6 +1733,8 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             ));
         }
     }
+    // SpecProcessor.processConfig creates the first `Action` (Action.<clinit>).
+    tla_front::intern::intern_all(tla_front::intern_java::ACTION);
     // SpecProcessor.processModelConstraints / processActionConstraints: a
     // configuration constraint whose definition processConstantDefns turned
     // into a value is dropped if TRUE and rejected otherwise.
@@ -2503,7 +2520,11 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
             location: def_body_location(spec, ir),
         });
     }
-    f.init_action = Some(init_action_record(&built.model));
+    f.init_action = Some({
+        let m = built.model.clone();
+        let once = std::sync::OnceLock::new();
+        Arc::new(move || once.get_or_init(|| init_action_record(&m)).clone())
+    });
     let mut lv = liveness::level::Leveler::new(spec);
     for (n, ir) in &ex.possible {
         let level = lv.level(ir, &Env::empty());
@@ -2525,31 +2546,29 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         });
     }
     crate::checker::reset_possible_counts();
+    // TLCGet("spec"): TLCGetSet builds the record on each call (its strings
+    // take their tokens then). With coverage the counts are those at the time
+    // of the call; otherwise the first record is kept.
     *crate::eval::runtime()
         .spec_info
         .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(spec_info_value(
-        &built.model,
-        &built.temporals,
-        &built.implied_temporals,
-        opts,
-    ));
-    // With coverage, the counts of TLCGet("spec") are those at the time of
-    // the call (TLCGetSet builds the record on each call).
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    let (m, t, it, o) = (
+        built.model.clone(),
+        built.temporals.clone(),
+        built.implied_temporals.clone(),
+        opts.clone(),
+    );
+    let compute = move || spec_info_value(&m, &t, &it, &o);
     *crate::eval::runtime()
         .spec_info_fn
         .lock()
-        .unwrap_or_else(|e| e.into_inner()) = if crate::coverage::on() {
-        let (m, t, it, o) = (
-            built.model.clone(),
-            built.temporals.clone(),
-            built.implied_temporals.clone(),
-            opts.clone(),
-        );
-        Some(Arc::new(move || spec_info_value(&m, &t, &it, &o)))
+        .unwrap_or_else(|e| e.into_inner()) = Some(if crate::coverage::on() {
+        Arc::new(compute)
     } else {
-        None
-    };
+        let once = std::sync::OnceLock::new();
+        Arc::new(move || once.get_or_init(&compute).clone())
+    });
     *crate::checker::CURRENT_SPEC
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Some(spec.clone());
@@ -2714,24 +2733,8 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
         (t as i64) ^ 0x5DEECE66D
     });
     crate::modules::set_random_seed(seed);
-    // AbstractChecker.createConfig: the TLCGet("config") record.
-    *crate::eval::runtime().config.lock().unwrap() = Some(Value::record(vec![
-        (crate::value::intern("mode"), Value::str("bfs")),
-        (
-            crate::value::intern("deadlock"),
-            Value::Bool(opts.check_deadlock),
-        ), // refined after the cfg is read
-        (
-            crate::value::intern("worker"),
-            Value::Int(opts.workers as i32),
-        ),
-        (crate::value::intern("seed"), Value::str(&seed.to_string())),
-        (
-            crate::value::intern("fingerprint"),
-            Value::str(&(Fp64::new(opts.fp_index).irred_poly as i64).to_string()),
-        ),
-        (crate::value::intern("install"), Value::str("")),
-    ]));
+    // TLCGet("config") is undefined until the model checker exists.
+    *crate::eval::runtime().config.lock().unwrap() = None;
     crate::modules::set_fp_index(opts.fp_index);
     // TLCGlobals.setNumWorkers: one set of TLCSet registers per worker.
     crate::modules::set_num_workers(opts.workers);
@@ -2828,6 +2831,9 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
             return ec::error_constant_to_exit_status(code);
         }
     };
+    if opts.mode != RunMode::Simulate {
+        create_config(opts, seed, opts.check_deadlock && built.cfg.get_check_deadlock());
+    }
     if opts.mode != RunMode::ModelCheck {
         let code = match opts.mode {
             RunMode::Simulate => crate::simulate::run(&built, live.as_ref(), opts, seed),
@@ -2869,6 +2875,38 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
         Outcome::Success => ec::exit_status::SUCCESS,
         Outcome::Error(code) => ec::error_constant_to_exit_status(code),
     }
+}
+
+/// `AbstractChecker.createConfig`: the `TLCGet("config")` record, created
+/// (like its strings, which take their `UniqueString` tokens then) at the end
+/// of the model checker's constructor, after the spec has been processed and
+/// liveness checking set up.
+fn create_config(opts: &Options, seed: i64, deadlock: bool) {
+    use tla_front::intern::intern_all;
+    use tla_front::intern_java::{RECORD_VALUE, TLCGETSET};
+    intern_all(TLCGETSET);
+    let mode = Value::str("bfs");
+    let seed = Value::str(&seed.to_string());
+    let fp = Value::str(&(Fp64::new(opts.fp_index).irred_poly as i64).to_string());
+    let install = Value::str(&install_location());
+    intern_all(RECORD_VALUE);
+    let i = crate::value::intern;
+    *crate::eval::runtime().config.lock().unwrap() = Some(Value::record(vec![
+        (i("mode"), mode),
+        (i("deadlock"), Value::Bool(deadlock)),
+        (i("worker"), Value::Int(opts.workers as i32)),
+        (i("seed"), seed),
+        (i("fingerprint"), fp),
+        (i("install"), install),
+    ]));
+}
+
+/// `TLCGlobals.Version.installLocation()`: where TLC is installed (Java: the
+/// path of tla2tools.jar; here the executable's).
+pub fn install_location() -> String {
+    std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string())
 }
 
 /// `TLC.process` up to the model checker: SANY (its output and errors),
@@ -2967,13 +3005,6 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
         }
     };
     mp::print_message(ec::TLC_SANY_END, &[]);
-    // The effective deadlock setting includes the cfg's CHECK_DEADLOCK.
-    if let Some(Value::Record(r)) = crate::eval::runtime().config.lock().unwrap().as_mut() {
-        let r = VArc::make_mut(r);
-        if let Some(i) = r.names.iter().position(|n| n.as_str() == "deadlock") {
-            r.values[i] = Value::Bool(opts.check_deadlock && compiled.cfg.get_check_deadlock());
-        }
-    }
     mp::print_message(ec::TLC_STARTING, &[]);
     let built = match process_phase(compiled, opts) {
         Ok(b) => b,

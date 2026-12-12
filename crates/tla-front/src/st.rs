@@ -11,10 +11,10 @@
 //! with an internal error if the input does not match. Keeping it separate
 //! leaves tla-front's (performance-critical) parser untouched.
 
-use crate::kinds::*;
+use crate::st_kinds::*;
 use std::rc::Rc;
-use tla_front::lexer::{StepTok, Tok, Token};
-use tla_front::parser::{sany_operator, Assoc, Fix, Oper};
+use crate::lexer::{StepTok, Tok, Token};
+use crate::parser::{sany_operator, Assoc, Fix, Oper};
 
 pub type NodeId = u32;
 
@@ -415,12 +415,37 @@ struct P {
     proof_depth: i32,
     proof_levels: Vec<i32>,
     fairness_hook: Option<NodeId>,
+    /// Intern the strings SANY interns while parsing (see [`intern_tokens`]).
+    intern: bool,
+    /// `SyntaxTreeConstants` has been initialized (the first non-terminal).
+    st_constants: bool,
 }
 
 /// Parse the root module of `src` into SANY's syntax tree.
 pub fn parse(src: &str) -> R<Tree> {
     let (toks, comments) =
-        tla_front::lexer::tokenize_with_comments(src).map_err(|e| e.msg.clone())?;
+        crate::lexer::tokenize_with_comments(src).map_err(|e| e.msg.clone())?;
+    parse_tokens(toks, comments, false)
+}
+
+/// Intern the strings SANY's parser interns (`UniqueString.uniqueStringOf`)
+/// while it parses the module whose tokens are `toks`, in SANY's order: the
+/// image of every token it makes a syntax tree node of (`SyntaxTreeNode`'s
+/// constructors), the string literals with their escapes replaced
+/// (`reduceString`), the corrected proof step numbers, the mixfix names
+/// `Operators.getMixfix` looks up during operator-precedence reductions
+/// (`"=."`, `"\\in."`, ...), and the class initializers it triggers
+/// (`SyntaxTreeConstants` at the first non-terminal node, `$$_void` at the
+/// first `finalReduce`). The caller interns `TLAplusParser`'s own fields
+/// ([`crate::intern_java::PARSER_INIT`]) first. Only called for modules
+/// tla-front's parser accepted; an `Err` means this parser does not follow
+/// the input (an internal error: the caller falls back to source order).
+pub fn intern_tokens(toks: Vec<Token>) -> R<()> {
+    let n = toks.len();
+    parse_tokens(toks, vec![vec![]; n], true).map(|_| ())
+}
+
+fn parse_tokens(toks: Vec<Token>, comments: Vec<Vec<String>>, intern: bool) -> R<Tree> {
     let mut first = true;
     let mut ct = Vec::with_capacity(toks.len());
     let mut cit = comments.into_iter();
@@ -447,6 +472,8 @@ pub fn parse(src: &str) -> R<Tree> {
         proof_depth: -1,
         proof_levels: vec![-1; MAX_PROOF_DEPTH as usize],
         fairness_hook: None,
+        intern,
+        st_constants: false,
     };
     p.belch_def();
     let root = p.module()?;
@@ -491,8 +518,26 @@ impl P {
         (self.tree.nodes.len() - 1) as NodeId
     }
 
+    /// `UniqueString.uniqueStringOf(s)` (when interning).
+    #[inline]
+    fn put(&self, s: &str) {
+        if self.intern {
+            crate::intern::intern(s);
+        }
+    }
+
+    /// `Operators.getMixfix(o)`, which interns `o`'s name with a `.`
+    /// appended unless `o` is a prefix operator.
+    fn mixfix(&self, o: &Oper) -> Option<Oper> {
+        if self.intern && !is_prefix(o) {
+            crate::intern::intern(&format!("{}.", o.id));
+        }
+        mixfix(o)
+    }
+
     /// `new SyntaxTreeNode(mn, kind, t)`.
     fn tok_node_kind(&mut self, kind: i32, i: usize) -> NodeId {
+        self.put(&self.toks[i].t.image);
         let ct = &self.toks[i];
         let t = &ct.t;
         let n = Node {
@@ -557,6 +602,12 @@ impl P {
     /// A node built from heirs (`SyntaxTreeNode(mn, kind, a[], b[])`),
     /// computing the location with `updateLocation`.
     fn mk(&mut self, kind: i32, zero: Option<Vec<NodeId>>, one: Option<Vec<NodeId>>) -> NodeId {
+        if self.intern && !self.st_constants {
+            // The first constructor reading `SyntaxNodeImage` initializes
+            // SyntaxTreeConstants.
+            self.st_constants = true;
+            crate::intern::intern_all(crate::intern_java::ST_CONSTANTS);
+        }
         let mut loc = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
         for list in [&zero, &one].into_iter().flatten() {
             for &c in list {
@@ -1320,6 +1371,7 @@ impl P {
         self.correct_level(&img);
         if matches!(kind, StepTok::Implicit | StepTok::Numbered | StepTok::Dot) {
             let c = self.corrected_step_num(&img);
+            self.put(&c);
             self.tree.nodes[n as usize].image = Rc::from(c.as_str());
         }
         Ok(n)
@@ -1576,6 +1628,7 @@ impl P {
     }
 
     fn final_reduce(&mut self) -> R<NodeId> {
+        self.put(VOID_OP.id);
         self.push(None, Some(VOID_OP));
         self.reduce_stack()?;
         let st = self.os.last().unwrap();
@@ -1638,14 +1691,14 @@ impl P {
                 }
             } else {
                 if n == 0 {
-                    if mixfix(&o_r).is_none() {
+                    if self.mixfix(&o_r).is_none() {
                         return self.err("infix operator operand");
                     }
                     break;
                 }
                 if let Some(o_l) = st[n - 1].op {
                     if is_infix(&o_l) || is_prefix(&o_l) {
-                        match mixfix(&o_r) {
+                        match self.mixfix(&o_r) {
                             None => return self.err("infix operator operand"),
                             Some(mix_r) => {
                                 if succ(&o_l, &mix_r) || (o_l == mix_r && o_l.assoc == Assoc::Left)
@@ -1660,7 +1713,7 @@ impl P {
                 } else if n > 1 {
                     if let Some(o_l0) = st[n - 2].op {
                         let mut o_l = o_l0;
-                        if let Some(mix_l) = mixfix(&o_l) {
+                        if let Some(mix_l) = self.mixfix(&o_l) {
                             if n == 2 || st[n - 3].op.is_some() {
                                 o_l = mix_l;
                             }
@@ -1967,6 +2020,7 @@ impl P {
                 let i = self.advance();
                 let n = self.tok_node_kind(N_String, i);
                 let r = reduce_string(&t.image);
+                self.put(&r);
                 self.tree.nodes[n as usize].image = Rc::from(r.as_str());
                 return Ok(n);
             }
@@ -1980,6 +2034,7 @@ impl P {
                 let n = self.tok_node(i);
                 if *k == StepTok::Implicit {
                     let c = self.corrected_step_num(img);
+                    self.put(&c);
                     self.tree.nodes[n as usize].image = Rc::from(c.as_str());
                 }
                 n

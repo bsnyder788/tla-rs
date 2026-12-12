@@ -8,7 +8,8 @@
 //! `StringNode`s (see `crate::intern_string_literals`).
 
 use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 #[derive(Debug)]
 pub struct IStrData {
@@ -104,10 +105,16 @@ pub fn count() -> usize {
 
 pub fn intern(s: &str) -> IStr {
     if let Some(d) = table().read().unwrap().map.get(s) {
+        if LOG_ALL.load(Relaxed) {
+            log_hit(d);
+        }
         return IStr(d);
     }
     let mut t = table().write().unwrap();
     if let Some(d) = t.map.get(s) {
+        if LOG_ALL.load(Relaxed) {
+            log_hit(d);
+        }
         return IStr(d);
     }
     let tok = match SOURCE.read().unwrap().as_ref() {
@@ -124,7 +131,68 @@ pub fn intern(s: &str) -> IStr {
     let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
     let d: &'static IStrData = Box::leak(Box::new(IStrData { tok, s: leaked }));
     t.map.insert(leaked, d);
+    log_intern(tok, leaked);
     IStr(d)
+}
+
+/// Intern each string of `list` in order (a table of strings a Java class
+/// initializer interns, see [`crate::intern_java`]).
+pub fn intern_all(list: &[&str]) {
+    for s in list {
+        intern(s);
+    }
+}
+
+/// `TLA_INTERN_ALL` is set: also log the lookups of strings already interned.
+static LOG_ALL: AtomicBool = AtomicBool::new(false);
+
+fn log_file() -> &'static Option<Mutex<std::fs::File>> {
+    static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let path = std::env::var_os("TLA_INTERN_LOG")?;
+        let f = std::fs::File::create(path).ok().map(Mutex::new);
+        if f.is_some() && std::env::var_os("TLA_INTERN_ALL").is_some() {
+            LOG_ALL.store(true, Relaxed);
+        }
+        f
+    })
+}
+
+fn log_line(pre: &str, tok: u32, s: &str) {
+    use std::io::Write;
+    if let Some(f) = log_file() {
+        let esc = s
+            .replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\t', "\\t")
+            .replace('\r', "\\r");
+        let _ = writeln!(f.lock().unwrap(), "{pre}{tok}\t{esc}");
+    }
+}
+
+/// `TLA_INTERN_LOG=<file>`: write every newly interned string with its token
+/// (`token<TAB>string`, with `\`, newline, tab and CR escaped), the format of
+/// the instrumented Java `InternTable` of `scripts/intern_tokens.py`, for
+/// comparing the token assignment with Java's. With `TLA_INTERN_ALL` set, the
+/// lookups of strings already interned are logged too (`=token<TAB>string`).
+#[cold]
+fn log_intern(tok: u32, s: &str) {
+    if std::env::var("TLA_INTERN_BT").map(|b| b == s).unwrap_or(false) {
+        eprintln!("{}", std::backtrace::Backtrace::force_capture());
+    }
+    log_line("", tok, s);
+}
+
+#[cold]
+#[inline(never)]
+fn log_hit(d: &IStrData) {
+    log_line("=", d.tok, d.s);
+}
+
+/// Open the `TLA_INTERN_LOG` file now, so that `TLA_INTERN_ALL` takes effect
+/// before the first string is interned.
+pub fn init_log() {
+    let _ = log_file();
 }
 
 /// `InternTable.beginChkpt`: the token counter (`tokenCnt`) and every
