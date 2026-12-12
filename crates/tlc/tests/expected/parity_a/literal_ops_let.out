@@ -1,0 +1,3 @@
+Error: Evaluating assumption line 3, col 8 to line 3, col 57 of module LiteralOpsLet failed.
+The second argument of SortSeq should be a operator, but instead it is:
+"k"

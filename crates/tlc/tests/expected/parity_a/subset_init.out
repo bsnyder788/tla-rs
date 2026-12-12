@@ -1,0 +1,10 @@
+Computing initial states...
+Error: Attempted to compute the number of elements in the integer 3.
+Error: TLC was unable to fingerprint.
+Fingerprint Stack Trace:
+0. Line 4, column 9 to line 4, column 22 in SubsetInit
+1. Line 4, column 15 to line 4, column 22 in SubsetInit
+Reason:
+Attempted to compute the number of elements in the integer 3.
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.

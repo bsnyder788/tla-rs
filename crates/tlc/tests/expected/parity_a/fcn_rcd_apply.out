@@ -1,0 +1,3 @@
+Error: Evaluating assumption line 4, col 8 to line 4, col 19 of module FcnRcdApply failed.
+Attempted to check equality of string "a" with non-string:
+1

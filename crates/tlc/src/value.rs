@@ -228,7 +228,13 @@ impl Mv {
     pub fn new(name: &str) -> Mv {
         static TABLE: std::sync::Mutex<Option<HashMap<u32, &'static ModelValue>>> =
             std::sync::Mutex::new(None);
-        let name = intern(name);
+        // The port's internal sentinels (named "\0...") take no token of
+        // Java's sequence.
+        let name = if name.starts_with('\u{0}') {
+            tla_front::intern::intern_private(name)
+        } else {
+            intern(name)
+        };
         let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
         let m = t
             .get_or_insert_with(HashMap::new)
@@ -246,6 +252,24 @@ impl Mv {
             });
         Mv(m)
     }
+}
+
+static RECORD_VALUE_INIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `RecordValue.<clinit>`: Java interns the strings of the class's static
+/// fields when TLC creates its first record (or builds `TLCGet("config")`).
+#[inline]
+pub fn record_value_clinit() {
+    if !RECORD_VALUE_INIT.load(std::sync::atomic::Ordering::Relaxed) {
+        record_value_clinit_slow();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn record_value_clinit_slow() {
+    tla_front::intern::intern_all(tla_front::intern_java::RECORD_VALUE);
+    RECORD_VALUE_INIT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Shared field names and intern-order permutation for [`Record`] values.
@@ -289,6 +313,10 @@ pub struct Record {
     /// Permutation into intern order (`None` if `names` is already sorted);
     /// computed once so normalizing views don't allocate.
     pub order: Option<VArc<Vec<u32>>>,
+    /// A Java `FcnRcdValue` with string domain (built by `:>`/`@@`), which
+    /// the port represents as a record: it behaves like a record except where
+    /// Java tells the two classes apart (Json, error messages).
+    pub fcn: bool,
 }
 
 impl Record {
@@ -298,6 +326,7 @@ impl Record {
             names: shape.names,
             values,
             order: shape.order,
+            fcn: false,
         }
     }
     #[inline]
@@ -306,6 +335,7 @@ impl Record {
             names: shape.names.clone(),
             values,
             order: shape.order.clone(),
+            fcn: false,
         }
     }
     /// Index of the i-th field in intern order.
@@ -342,6 +372,7 @@ impl Record {
             names: VArc::new(names),
             values,
             order: None,
+            fcn: self.fcn,
         })
     }
 }
@@ -352,6 +383,7 @@ impl Clone for Record {
             names: self.names.clone(),
             values: self.values.clone(),
             order: self.order.clone(),
+            fcn: self.fcn,
         }
     }
 }
@@ -467,6 +499,10 @@ pub trait OpFn: Send + Sync + std::fmt::Debug {
     fn arity(&self) -> usize;
     fn call(&self, args: &[Value]) -> VResult<Value>;
     fn name(&self) -> String;
+    /// `toString()`: by default the name.
+    fn display(&self) -> String {
+        self.name()
+    }
     /// Apply to unevaluated arguments (`OpLambdaValue.eval` binds
     /// `LazyValue`s); `None` if the operator takes values.
     fn call_lazy(
@@ -843,7 +879,27 @@ impl Value {
     }
 
     /// Cardinality of a finite set (Java `size()`).
+    #[inline]
     pub fn set_size(&self) -> VResult<usize> {
+        match self {
+            Value::Set(v) => Ok(v.len()),
+            Value::Lazy(_) => match self.set_size_inner() {
+                Ok(n) => Ok(n),
+                Err(e) => self.set_size_failed(e),
+            },
+            _ => self.set_size_inner(),
+        }
+    }
+
+    /// `size()` of a lazy set failed: a `FingerprintException` when the set
+    /// has a source (like every Java method of these values).
+    #[cold]
+    #[inline(never)]
+    fn set_size_failed(&self, e: EvalError) -> VResult<usize> {
+        crate::eval::fpsrc::wrap(self, Err(e))
+    }
+
+    fn set_size_inner(&self) -> VResult<usize> {
         match self {
             Value::Set(v) => Ok(v.len()),
             Value::Interval(lo, hi) => interval_size(*lo, *hi),
@@ -1250,10 +1306,21 @@ impl Value {
             // fingerprinted state) enumerates its normalized cache.
             Value::Lazy(l) => match lazy_cache_get(l, true) {
                 Some(v) => Ok((*v).clone()),
-                None => elements_lazy(l, self),
+                None => match elements_lazy(l, self) {
+                    Ok(v) => Ok(v),
+                    Err(e) => self.elements_failed(e),
+                },
             },
             _ => Ok((*self.to_set_vec()?).clone()),
         }
+    }
+
+    /// `elements()` of a lazy set failed: like every Java method of these
+    /// values, a `FingerprintException` when the set has a source.
+    #[cold]
+    #[inline(never)]
+    fn elements_failed(&self, e: EvalError) -> VResult<Vec<Value>> {
+        crate::eval::fpsrc::wrap(self, Err(e))
     }
 
     /// Name of the Java class representing this value (used in error messages
@@ -1267,6 +1334,7 @@ impl Value {
             Value::Set(_) => "tlc2.value.impl.SetEnumValue",
             Value::Interval(..) => "tlc2.value.impl.IntervalValue",
             Value::Tuple(_) => "tlc2.value.impl.TupleValue",
+            Value::Record(r) if r.fcn => "tlc2.value.impl.FcnRcdValue",
             Value::Record(_) => "tlc2.value.impl.RecordValue",
             Value::Fcn(_) => "tlc2.value.impl.FcnRcdValue",
             Value::FcnLambda(_) => "tlc2.value.impl.FcnLambdaValue",
@@ -1348,6 +1416,13 @@ impl Value {
                     if let Some(i) = r.names.iter().position(|n| n == s) {
                         return Ok(r.values[i].clone());
                     }
+                }
+                if r.fcn {
+                    // FcnRcdValue.apply.
+                    fcn_record_select(r, arg)?;
+                    return Err(fcn_not_in_domain(self, arg));
+                }
+                if let Value::Str(s) = arg {
                     return Err(EvalError::new(format!(
                         "Attempted to access nonexistent field '{}' of record\n{}",
                         s,
@@ -2124,7 +2199,7 @@ impl Value {
                 },
             },
             Value::Lazy(l) => write_lazy(out, l, self),
-            Value::Op(o) => out.push_str(&o.name()),
+            Value::Op(o) => out.push_str(&o.display()),
         }
     }
 }
@@ -2929,6 +3004,7 @@ impl Value {
                             names: r.names.clone(),
                             values,
                             order: r.order.clone(),
+                            fcn: r.fcn,
                         })));
                     }
                     return Ok(self.clone());
@@ -3170,6 +3246,7 @@ impl Value {
                     names: r.names.clone(),
                     values: all(&r.values)?,
                     order: r.order.clone(),
+                    fcn: r.fcn,
                 }))
             }
             Value::Lazy(l) => match &**l {
@@ -3317,6 +3394,7 @@ impl Value {
                     names: r.names.clone(),
                     values,
                     order: r.order.clone(),
+                    fcn: r.fcn,
                 };
                 Value::Record(VArc::new(rec.sorted().into_owned()))
             }
@@ -3457,6 +3535,11 @@ fn non_eq_err_plain(a: &Value, b: &Value) -> EvalError {
         ),
         Str(_) => format!(
             "Attempted to check equality of string {} with non-string:\n{}",
+            ppr(a),
+            ppr(b)
+        ),
+        Record(r) if r.fcn => format!(
+            "Attempted to check equality of the function {} with the value:\n{}",
             ppr(a),
             ppr(b)
         ),
@@ -4335,7 +4418,14 @@ pub fn make_fcn_ordered(domain: Vec<Value>, values: Vec<Value>) -> VResult<Value
                 _ => unreachable!(),
             })
             .collect();
-        return Ok(Value::record(fields));
+        let v = Value::record(fields);
+        return Ok(match v {
+            Value::Record(mut r) => {
+                VArc::make_mut(&mut r).fcn = true;
+                Value::Record(r)
+            }
+            v => v,
+        });
     }
     make_fcn(domain, values)
 }
@@ -5182,4 +5272,34 @@ struct FpCacheEntry {
 thread_local! {
     static FP_CACHE: std::cell::RefCell<Vec<Option<FpCacheEntry>>> =
         std::cell::RefCell::new((0..FP_CACHE_SIZE).map(|_| None).collect());
+}
+
+/// `FcnRcdValue.apply` of an argument outside the domain.
+#[cold]
+#[inline(never)]
+fn fcn_not_in_domain(f: &Value, arg: &Value) -> EvalError {
+    EvalError::new(format!(
+        "Attempted to apply function:\n{}\nto argument {}, which is not in the domain of the function.",
+        ppr(f),
+        ppr(arg)
+    ))
+}
+
+/// `FcnRcdValue.select` of an argument that is not one of the names of a
+/// function with string domain kept as a record ([`Record::fcn`]): the
+/// search of the normalized domain fails for a non-string argument
+/// (`equals`/`compareTo` of a string with a non-string).
+#[cold]
+#[inline(never)]
+pub fn fcn_record_select(r: &Record, arg: &Value) -> VResult<()> {
+    if matches!(arg, Value::Str(_)) {
+        return Ok(());
+    }
+    let names = r.names.iter().map(|n| Value::Str(*n)).collect();
+    if let Value::Fcn(f) = make_fcn(names, r.values.clone())? {
+        if let FcnDomain::Values(d) = &f.domain {
+            find_in_sorted(d, arg)?;
+        }
+    }
+    Ok(())
 }
