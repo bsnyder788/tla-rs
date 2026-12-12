@@ -319,7 +319,6 @@ fn with_rand_state<R>(f: impl FnOnce(&mut RandState) -> R) -> R {
     })
 }
 
-/// `RandomEnumerableValues.setSeed` (TLC's `-seed`).
 /// `tlc2.module.TLC.OUTPUT`: the writer the REPL installs while it
 /// evaluates an expression; `Print`/`PrintT` write to it instead of
 /// `ToolIO.out`.
@@ -346,6 +345,7 @@ fn tlc_output(text: impl FnOnce() -> String) -> bool {
     true
 }
 
+/// `RandomEnumerableValues.setSeed` (TLC's `-seed`).
 pub fn set_random_seed(seed: i64) {
     RANDOM_SEED.store(seed, AtOrd::SeqCst);
     RANDOM_GEN.fetch_add(1, AtOrd::SeqCst);

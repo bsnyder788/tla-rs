@@ -377,7 +377,6 @@ fn local_zone_name(_epoch_secs: i64) -> String {
     "GMT".into()
 }
 
-/// `new java.util.Date().toString()`: `EEE MMM dd HH:mm:ss zzz yyyy`.
 /// The header line of `java.util.logging.SimpleFormatter` (local time,
 /// e.g. `Dec 11, 2026 6:25:26 PM`).
 pub fn jul_timestamp() -> String {
@@ -406,6 +405,7 @@ pub fn jul_timestamp() -> String {
     )
 }
 
+/// `new java.util.Date().toString()`: `EEE MMM dd HH:mm:ss zzz yyyy`.
 pub fn java_date() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
