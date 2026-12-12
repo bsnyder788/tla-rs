@@ -3021,7 +3021,38 @@ fn apply_value(ctx: &Ctx, ir: &IrRef, fv: Value, arg: &Value) -> VResult<Value> 
     if !fv.is_fcn_like() {
         return Err(non_fcn_err(ctx, ir, &fv));
     }
-    fv.apply(arg)
+    match fv.apply(arg) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(rcd_select_err(ctx, ir, &fv, arg, e)),
+    }
+}
+
+/// `fv.apply(lit)` for the application `ir` to a literal.
+#[inline(always)]
+fn apply_lit(ctx: &Ctx, ir: &IrRef, fv: &Value, lit: &Value) -> VResult<Value> {
+    match fv.apply(lit) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(rcd_select_err(ctx, ir, fv, lit, e)),
+    }
+}
+
+/// Tool OPCODE_rs (`r.a`, compiled to an application to a string literal
+/// spanning the whole expression) of a record without field `a`; any other
+/// failed application keeps its error `e` (`RecordValue.apply`'s message).
+#[cold]
+#[inline(never)]
+fn rcd_select_err(ctx: &Ctx, ir: &IrRef, fv: &Value, arg: &Value, e: EvalError) -> EvalError {
+    if let (IrKind::FunApp(_, a), Value::Record(_), Value::Str(_)) = (&ir.kind, fv, arg) {
+        if matches!(a.kind, IrKind::Lit(Value::Str(_))) && a.span == ir.span && e.code.is_none() {
+            return gen_err(format!(
+                "Attempted to select nonexistent field {} from the record\n{}\n{}",
+                ppr(arg),
+                ppr(fv),
+                crate::checker::location(ctx.spec, ir)
+            ));
+        }
+    }
+    e
 }
 
 /// The domain and cost model of a lazily represented function without
@@ -3175,7 +3206,7 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
             }
             if fv.is_fcn_like() {
                 match &a.kind {
-                    Lit(v) => return fv.apply(v),
+                    Lit(v) => return apply_lit(ctx, ir, fv, v),
                     Local(k) => {
                         if let SlotRef::Val(v) = env.resolved(*k) {
                             return fv.apply(v);
@@ -3202,7 +3233,7 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
             if !fv.is_fcn_like() {
                 return Err(non_fcn_err(ctx, ir, &fv));
             }
-            return fv.apply(v);
+            return apply_lit(ctx, ir, &fv, v);
         }
         let arg = eval(ctx, a, env)?;
         let fv = eval(ctx, f, env)?;
@@ -3316,10 +3347,21 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         },
         PrimedVar(i) => match ctx.s1.get(*i) {
             Some(v) => Ok(v.clone()),
-            None => Err(EvalError::assert_code(
-                crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
-                vec![ctx.spec.vars[*i].to_string(), crate::checker::location(ctx.spec, ir)],
-            )),
+            // Java evaluates the variable (the prime's argument) in s1: the
+            // location is the variable's, without the `'`.
+            None => {
+                let mut sp = ir.span;
+                if sp.end_col > sp.col + 1 || sp.end_line > sp.line {
+                    sp.end_col -= 1;
+                }
+                Err(EvalError::assert_code(
+                    crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
+                    vec![
+                        ctx.spec.vars[*i].to_string(),
+                        crate::checker::span_location(ctx.spec, sp, ir.module),
+                    ],
+                ))
+            }
         },
         Prime(e) => {
             let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };

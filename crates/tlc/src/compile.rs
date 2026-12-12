@@ -13,6 +13,25 @@ use std::sync::Arc;
 use tla_front::ast::{self, DefKind, ExprKind, Span, Unit};
 use tla_front::ModuleSet;
 
+/// The message of a compile error for a decimal literal (TLC reports it as
+/// `EC.TLC_CANT_HANDLE_REAL_NUMBERS` with the literal as parameter).
+pub const REAL_NUMBERS_PREFIX: &str = "TLC does not support real numbers: ";
+
+/// The TLC error (code, parameters) of a compile error message reported
+/// as `EC.GENERAL`, except for decimal literals
+/// (`SpecProcessor.processConstants`: `Assert.fail(TLC_CANT_HANDLE_REAL_NUMBERS,
+/// decimalNode.toString())`).
+#[cold]
+pub fn general_error(m: String) -> (i32, Vec<String>) {
+    match m.strip_prefix(REAL_NUMBERS_PREFIX) {
+        Some(num) => (
+            crate::ec::TLC_CANT_HANDLE_REAL_NUMBERS,
+            vec![num.to_string()],
+        ),
+        None => (crate::ec::GENERAL, vec![m]),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompileError {
     pub msg: String,
@@ -1112,7 +1131,7 @@ impl<'a> Compiler<'a> {
             },
             ExprKind::Decimal(a, b) => {
                 return err(
-                    format!("TLC does not support real numbers: {}.{}", a, b),
+                    format!("{}{}.{}", REAL_NUMBERS_PREFIX, a, b),
                     &self.mname(ctx),
                     sp,
                 )

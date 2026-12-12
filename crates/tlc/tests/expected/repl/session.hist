@@ -1,0 +1,93 @@
+2+2
+10 \\div 3
+-7 % 3
+{1,2} \\X {3,4}
+{1,2} \\cup {3,4}
+<<1, "a", TRUE>>
+[a |-> 1, b |-> {2, 3}]
+[x \\in 1..3 |-> x * x]
+[x \\in {"a", "b"} |-> x]
+(1 :> "x" @@ 2 :> "y")
+"hello" \\o " world"
+SUBSET {1, 2}
+[{1,2} -> BOOLEAN]
+Nat
+1..10
+Len(<<1,2,3>>)
+SelectSeq(<<1,2,3,4>>, LAMBDA x: x % 2 = 0)
+Cardinality({1,2,3})
+SetToBag({"a"})
+Print(<<1, 2>>, 3)
+PrintT("side effect")
+<<Print("before error", 1), Head(<<>>)>>
+PrintT([i \\in 1..30 |-> <<i, "abcdefgh">>])
+[i \\in 1..30 |-> <<i, "abcdefgh">>]
+invalid
+Foo(1)
+{1, 2
+1.5
+x'
+Append(3, <<1,2>>)
+Assert(FALSE, "boom")
+CHOOSE x \\in Nat : x = 4
+23 = TRUE
+1 \\div 0
+2^100
+TLCGet("level")
+ToString(<<1, {2}>>)
+\\A x \\in 1..3 : x > 0
+\\E x \\in {} : TRUE
+LET f[n \\in 0..5] == IF n = 0 THEN 1 ELSE n * f[n-1] IN f[5]
+[[a |-> 1] EXCEPT !.a = 2]
+[<<1,2>> EXCEPT ![1] = 5]
+[[a |-> 1] EXCEPT !.a = 2]
+2+2
+Len(<<1,2,3>>)
+Cardinality({1,2,3})
+Cardinality({7,2,3})
+Cardinality({7,2,3})x
+1+1 1+1
+'1' + 1+1 1+1
+"a" \\in STRING
+IF TRUE THEN 1 ELSE 2
+CASE FALSE -> 1 [] OTHER -> 2
+{x \\in 1..10 : x % 3 = 0}
+{x * 2 : x \\in 1..3}
+DOMAIN [a |-> 1, b |-> 2]
+<<1,2>> \\o <<3>>
+Permutations({1,2,3})
+SortSeq(<<3,1,2>>, <)
+ENABLED TRUE
+replvar
+{1} \\ {1}
+"a\\"b"
+1 + 	2
+ab
+ENABLED TRUE
+ENABLED (replvar' = 1)
+replvar
+replvar'
+UNCHANGED replvar
+RandomElement({1})
+TLCSet(1, 5)
+TLCGet(1)
+TLCGet("stats")
+TLCSet("exit", TRUE)
+TLCSet(-1, 2)
+{[a |-> 1], [a |-> 2]}
+<<>>
+[a |-> 1].b
+[a |-> 1]["b"]
+<<1,2>>[3]
+CHOOSE x \\in {} : TRUE
+"\\n"
+1..0
+Seq({1})
+[a: {1,2}, b: {3}]
+Int
+Real
+1/2
+Infinity
+1 + "a"
+TRUE = 1
+Head(<<"z">>) \\o Tail(<<"z">>)

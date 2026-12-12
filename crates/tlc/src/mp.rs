@@ -378,6 +378,34 @@ fn local_zone_name(_epoch_secs: i64) -> String {
 }
 
 /// `new java.util.Date().toString()`: `EEE MMM dd HH:mm:ss zzz yyyy`.
+/// The header line of `java.util.logging.SimpleFormatter` (local time,
+/// e.g. `Dec 11, 2026 6:25:26 PM`).
+pub fn jul_timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let local = secs + local_utc_offset_secs(secs);
+    let days = local.div_euclid(86_400);
+    let rem = local.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    const MON: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let h = rem / 3600;
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    format!(
+        "{} {:02}, {} {}:{:02}:{:02} {}",
+        MON[(m - 1) as usize],
+        d,
+        y,
+        h12,
+        (rem % 3600) / 60,
+        rem % 60,
+        if h < 12 { "AM" } else { "PM" }
+    )
+}
+
 pub fn java_date() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
