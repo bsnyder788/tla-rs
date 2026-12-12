@@ -50,6 +50,7 @@ pub mod parallel;
 pub mod pretty;
 pub mod simulate;
 pub mod spec_te;
+pub mod stack;
 pub mod value;
 pub mod varc;
 pub mod vos;

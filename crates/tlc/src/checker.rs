@@ -2504,7 +2504,7 @@ const IMMORTAL_INIT_STATES: u64 = 10_000;
 const DEQUEUE_BATCH: usize = 64;
 
 /// Stack size of the worker threads (deeply recursive specs).
-const WORKER_STACK: usize = 512 << 20;
+const WORKER_STACK: usize = crate::stack::EVAL_STACK;
 
 /// Placeholder outcome of a worker that found an error after another worker
 /// had reported one (Java's `setErrState` returns false; nothing is printed).
@@ -3689,6 +3689,15 @@ impl Checker {
             // Initial state computation fails with an exception.
             let mut code = e.code.unwrap_or(ec::GENERAL);
             match (&err_state, e.eval_exception) {
+                (Some(s), _) if e.is_stack_overflow() => {
+                    // msg: "This was a Java StackOverflowError. ..."; no
+                    // TLCRuntimeException, so the result is EC.GENERAL.
+                    mp::print_error(
+                        ec::TLC_INITIAL_STATE,
+                        &[error_text(&e), state_to_string(&spec, s)],
+                    );
+                    code = ec::GENERAL;
+                }
                 (Some(s), false) => {
                     // errState.toString() normalizes sets; if that throws, the
                     // exception escapes ModelChecker to TLC's top-level handler.
@@ -4322,6 +4331,16 @@ impl Checker {
                 self.stats.record_outdegree(unseen_succ);
             }
             if let Some(e) = perr {
+                if e.is_stack_overflow() {
+                    // A StackOverflowError is no Exception: Worker.addElement
+                    // does not wrap it (with succState), so Worker.run passes
+                    // it to doNextFailed(curState, null, e).
+                    self.fp_failed = false;
+                    self.err_succ = None;
+                    return self
+                        .next_failed_live(&cur, cur_idx, e, false, live_set)
+                        .map(Some);
+                }
                 if std::mem::take(&mut self.fp_failed) {
                     // Worker: a successor could not be fingerprinted.
                     return self
@@ -4543,6 +4562,10 @@ impl Checker {
                 self.queue.push_back((s.clone(), idx, 1, fp));
                 if let Some(live) = self.live.as_mut() {
                     if let Err(e) = crate::debug::without(|| live.add_init_state(&s, fp)) {
+                        if e.is_stack_overflow() {
+                            // DoInitFunctor's catch (Throwable e): errState.
+                            return Err((e, Some(s.to_vec())));
+                        }
                         return Ok(Some(Outcome::Error(crate::liveness::report_error(&e))));
                     }
                 }
@@ -4774,6 +4797,11 @@ impl Checker {
                 let ok = match self.holds_cov(root, inv, ienv, &s, None) {
                     Ok(b) => b,
                     Err(e) => {
+                        if e.is_stack_overflow() {
+                            // Not caught by doNextCheckInvariants' `catch
+                            // (Exception e)`.
+                            return Err(e);
+                        }
                         // ModelChecker.doNextEvalFailed
                         if !self.claim_error() {
                             return Ok(Some(LOST));
@@ -4829,6 +4857,9 @@ impl Checker {
             let ok = match self.at_level(level, |me| me.holds_cov(root, act, aenv, cur, Some(&s))) {
                 Ok(b) => b,
                 Err(e) => {
+                    if e.is_stack_overflow() {
+                        return Err(e);
+                    }
                     if !self.claim_error() {
                         return Ok(Some(LOST));
                     }
@@ -4907,6 +4938,11 @@ impl Checker {
         let code = e.code.unwrap_or(ec::GENERAL);
         report_failure(&e);
         self.print_trace(cur_idx, cur, None)?;
+        if e.is_stack_overflow() {
+            // doNextFailed: a StackOverflowError is kept (setErrState with
+            // keepCallStack = false), so there is no CallStackTool replay.
+            return Ok(Outcome::Error(code));
+        }
         if deadlocked {
             // Worker.run then finds no successor: doNextSetErr(curState, null,
             // .., TLC_DEADLOCK_REACHED) reports nothing (the error state is

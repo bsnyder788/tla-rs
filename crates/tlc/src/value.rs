@@ -112,6 +112,23 @@ impl EvalError {
             java_class: None,
         }))
     }
+    /// A `java.lang.StackOverflowError` (neither a `TLCRuntimeException`
+    /// nor an `EvalException`; reported as EC.SYSTEM_STACK_OVERFLOW).
+    #[cold]
+    pub fn stack_overflow() -> Self {
+        EvalError(Box::new(EvalErrorInner {
+            msg: String::new(),
+            code: Some(crate::ec::SYSTEM_STACK_OVERFLOW),
+            params: vec![],
+            eval_exception: true,
+            dbg: 0,
+            java_class: Some("java.lang.StackOverflowError"),
+        }))
+    }
+    pub fn is_stack_overflow(&self) -> bool {
+        self.code == Some(crate::ec::SYSTEM_STACK_OVERFLOW)
+            && self.java_class == Some("java.lang.StackOverflowError")
+    }
     /// The class Java's `ECGeneralMsg` reports for this error.
     pub fn exception_class(&self) -> &'static str {
         match self.java_class {

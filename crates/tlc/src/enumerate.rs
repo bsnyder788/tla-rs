@@ -712,12 +712,16 @@ impl<'a, 's> Gen<'a, 's> {
                 // always expanded (its disjunctions branch) unless TLC has
                 // precomputed it as a constant definition, whose value is then
                 // used as a boolean.
-                if op.constant {
-                    return if self.eval_b(ir, env)? {
-                        self.resume(cont)
-                    } else {
-                        Ok(())
-                    };
+                if op.special {
+                    if op.constant {
+                        return if self.eval_b(ir, env)? {
+                            self.resume(cont)
+                        } else {
+                            Ok(())
+                        };
+                    }
+                    // A RECURSIVE operator.
+                    crate::stack::check()?;
                 }
                 let e2 = {
                     let ctx = self.ctx();
@@ -730,6 +734,9 @@ impl<'a, 's> Gen<'a, 's> {
             }
             CallLocal(k, args) => {
                 if let SlotRef::Let(defs, j, _) = env.resolved(*k) {
+                    if defs[j].recursive {
+                        crate::stack::check()?;
+                    }
                     let n = defs.len();
                     let def_env = env.drop_n(*k - (n - 1 - j));
                     let e = {

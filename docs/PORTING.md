@@ -48,6 +48,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/distributed/` | `tlc2/tool/distributed/**`: `server.rs` (`TLCServer`, `DistributedFPSetTLCServer`, `TLCServerThread`, the server's `TLCTrace`/`StateQueue`), `worker.rs` (`TLCWorker`, `TLCWorkerRMI`, `TLCWorkerSmartProxy`, `NextStateResult`, `TLCTimerTask`, `TLCWorkerAndFPSet`), `app.rs` (`TLCApp`/`DistApp`), `fp.rs` (`fp/*`: `FPSetRMI`, `IFPSetManager`, `FPSetManager`, `DynamicFPSetManager`, `NonDistributedFPSetManager`, the callables, `DistributedFPSet`), `selector.rs` (`selector/*`), `wire.rs` (the TCP protocol replacing RMI) |
 | `crates/tlc/src/overrides.rs` | `tlc2/overrides/*` (`ITLCOverrides`, `@TLAPlusOperator`, `@Evaluation`, `@TLAPlusCallable`), `SpecProcessor.processModuleOverrides`, `TLAClass`, `MethodValue`/`EvaluatingValue`/`PriorityEvaluatingValue`/`CallableValue` for user classes |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
+| `crates/tlc/src/stack.rs` | the JVM's `java.lang.StackOverflowError` (stack guard for runaway recursion) |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
 ## Parity rules that are easy to get wrong
@@ -1248,7 +1249,80 @@ outputs and exit codes are identical; 29 error-corpus specs differ only in
 SANY's semantic error messages (the known jar differences). The formatter's
 own test resources are all identical.
 
+## Runaway recursion (StackOverflowError)
+
+A RECURSIVE operator or recursive function definition that never terminates
+makes Java overflow the JVM stack; the `StackOverflowError` (no `Exception`,
+no message) ends up in whichever `catch (Throwable)` is outermost on the way.
+`tlc::stack` emulates it: every thread that evaluates has a known stack
+(`stack::EVAL_STACK`, 512 MB: the main evaluation thread that `main.rs`
+starts, the BFS/simulation/distributed workers; DFID runs on the main
+thread), and `stack::check()` compares the stack pointer with a per-thread
+limit (its lowest address plus a margin of 1/8 of the stack, at most 32 MB,
+read from `pthread_get_stackaddr_np`/`pthread_getattr_np` on a thread's first
+check) and raises `EvalError::stack_overflow()` (EC.SYSTEM_STACK_OVERFLOW,
+class `java.lang.StackOverflowError`). The check runs only where unbounded
+recursion can happen, so ordinary evaluation does not pay for it: calls of
+operators that lie on a cycle of references (`OpInfo::recursive`, computed
+by `compile::mark_recursive` over the reference graph; `OpInfo::special` =
+`constant || recursive` keeps `eval_call`'s hot path at one test), LET
+definitions that can reach themselves (`LetDef::recursive`, from the local
+names each definition refers to), applications of recursive function
+definitions (`LambdaFcn::recursive`, the `RecFcn` path), closures (operator
+arguments), the uncached evaluation of a constant definition, and the
+successor enumerator's expansion of recursive actions. Measured on
+`benchmarks/specs` plus a LET-heavy spec (1 worker, instructions retired,
+5 interleaved rounds): -0.05% .. +0.01%.
+
+What each handler reports (tests: `tests/stack_overflow.rs`, against Java's
+output in `tests/expected/stackoverflow`):
+
+* BFS, initial predicate (also through a constant definition, which
+  `processConstantDefns` swallows at startup, and a recursive function):
+  EC.SYSTEM_STACK_OVERFLOW, ModelChecker's call-stack replay ("The error
+  call stack is empty."), exit 75. Initial state's invariant or liveness
+  (DoInitFunctor's `catch (Throwable)`): TLC_INITIAL_STATE with the
+  message, then the replay.
+* BFS, next-state relation, a successor's invariant, implied action,
+  constraint or fingerprint: `Worker.addElement` does not wrap it, so
+  `doNextFailed(curState, null, e)`: the message and the trace to the
+  current state, kept (no replay), exit 255.
+* ASSUME: `checkAssumptions` catches `Exception` only; TLC.process prints
+  the message, exit 255.
+* DFID: initial predicate: `ECGeneralMsg("computing initial states", e)`
+  (the class twice; Java's JVM stack frames are not printed), the
+  nested-expressions line with `FastTool@..`, exit 75; an ASSUME: the same
+  message, then the replay of `doInit` succeeds and the result is NO_ERROR
+  (exit 0, with the initial states counted); an initial state's invariant:
+  TLC_INITIAL_STATE with `e.getMessage() == null`, at which
+  `MP.replaceString` stops (`%1%`/`%2%` printed), exit 0; `doNext`: the
+  message and the trace (to the successor where it was being checked),
+  exit 255.
+* Simulation: computing/checking the initial states: TLC.process (message
+  only, exit 255). In a worker (next-state relation, invariants, liveness):
+  `SimulationWorker` catches `Exception` only, so the JVM prints
+  `Exception in thread "Thread-<n>" java.lang.StackOverflowError` (and
+  the frames) to stderr and the worker never posts a result: Java waits
+  forever, printing a progress line every minute. The port does the same
+  (Java bug, reproduced).
+
 ## Known divergences (not yet ported)
+
+* Runaway recursion (see above): the recursion depth at which the port
+  reports the StackOverflowError differs from Java's (which depends on the
+  JVM's thread stack size and frame sizes and varies between runs), so side
+  effects inside the recursion (`Print`, `TLCSet`) repeat a different number
+  of times; the JVM stack frames Java prints in some reports are not
+  reproduced. Recursion that does not go through a recursive definition
+  (a deeply nested value or expression) is not guarded and can still
+  exhaust the native stack. An overflowing evaluation touches the whole
+  512 MB stack of its thread (resident memory). With several simulation
+  workers, the others stop when one overflows (Java's keep generating
+  traces until they finish). A RECURSIVE operator whose parameter is only
+  used in the recursive call (`R(n) == R(n + 1) + 1`) applied to a state
+  variable in a liveness property is constant-level for the port's
+  `astToLive` (TLC's `getLevelBound` is ported by work item #8), so it is
+  evaluated at startup.
 
 * A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
   passed by Java as the numeral itself (see `ModulesOverrides.tla`).

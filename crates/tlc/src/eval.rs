@@ -817,6 +817,9 @@ impl OpFn for Closure {
         self.name0()
     }
     fn call_lazy(&self, outer: &Ctx, args: &[IrRef], env: &Env) -> Option<VResult<Value>> {
+        if let Err(e) = crate::stack::check() {
+            return Some(Err(e));
+        }
         let base = match &self.kind {
             ClosureKind::Op(_) => Env::empty(),
             ClosureKind::Lambda(_, _, e, _) | ClosureKind::Let(_, _, e) => e.clone(),
@@ -851,6 +854,7 @@ impl OpFn for Closure {
 
 impl Closure {
     fn call0(&self, args: &[Value]) -> VResult<Value> {
+        crate::stack::check()?;
         self.with_ctx(|ctx| match &self.kind {
             ClosureKind::Op(id) => {
                 let mut env = Env::empty();
@@ -911,6 +915,9 @@ struct LambdaFcn {
     /// With the debugger: the values computed when the function was
     /// constructed (`toFcnRcd`), by domain element.
     memo: Option<Arc<Vec<(Value, Value)>>>,
+    /// A recursive function definition: applying it checks the remaining
+    /// stack (`crate::stack`).
+    recursive: bool,
 }
 
 impl FcnFn for LambdaFcn {
@@ -995,6 +1002,9 @@ impl FcnFn for LambdaFcn {
         self
     }
     fn apply(&self, arg: &Value) -> VResult<Value> {
+        if self.recursive {
+            crate::stack::check()?;
+        }
         for (k, v) in self.excepts.iter().rev() {
             if k.equals(arg)? {
                 return Ok(v.clone());
@@ -1073,6 +1083,7 @@ pub fn lambda_memoized(v: &Value) -> Option<VResult<Value>> {
         cm: l.cm,
         keep_lazy: l.keep_lazy,
         memo: Some(Arc::new(memo)),
+        recursive: l.recursive,
     })))
 }
 
@@ -1585,9 +1596,12 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
                     }
                 }
             }
+            let d = &defs[j];
+            if d.recursive {
+                crate::stack::check()?;
+            }
             let n = defs.len();
             let def_env = env.drop_n(k - (n - 1 - j));
-            let d = &defs[j];
             let v = crate::coverage::with_cur(cache.cm, || match &d.fcn {
                 Some((bounds, body)) => {
                     if crate::coverage::on() {
@@ -1595,10 +1609,10 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
                             crate::coverage::get_tagged(cache.cm, body, crate::coverage::TAG_FCN);
                         crate::coverage::inc(c);
                         return crate::coverage::with_cur(c, || {
-                            make_lambda_fcn(ctx, bounds, body, &def_env)
+                            make_lambda_fcn(ctx, bounds, body, &def_env, d.recursive)
                         });
                     }
-                    make_lambda_fcn(ctx, bounds, body, &def_env)
+                    make_lambda_fcn(ctx, bounds, body, &def_env, d.recursive)
                 }
                 None => {
                     if crate::coverage::on() {
@@ -1616,7 +1630,13 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
     }
 }
 
-fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VResult<Value> {
+fn make_lambda_fcn(
+    ctx: &Ctx,
+    bounds: &[BoundIr],
+    body: &IrRef,
+    env: &Env,
+    recursive: bool,
+) -> VResult<Value> {
     let domain = fcn_domain(ctx, bounds, env)?;
     // Inside a prime, lazy arguments in `env` are not cached (see `lookup`) and
     // must be re-evaluated in the (primed) state the function was created in.
@@ -1634,6 +1654,7 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         cm: cur_cm(),
         keep_lazy: crate::coverage::on() && KEEP_LAZY.with(|k| k.get()),
         memo: None,
+        recursive,
     }))
 }
 
@@ -3243,20 +3264,25 @@ fn eval_in(ctx: &Ctx, a: &IrRef, b: &IrRef, env: &Env) -> VResult<bool> {
 #[inline(never)]
 fn eval_call(ctx: &Ctx, id: OpId, args: &[IrRef], env: &Env) -> VResult<Value> {
     let op = &ctx.spec.ops[id];
-    if op.constant {
-        if let Some(v) = op.cached.get() {
-            return Ok(v.clone());
+    if op.special {
+        if op.constant {
+            if let Some(v) = op.cached.get() {
+                return Ok(v.clone());
+            }
+            if let Some(sa) = &op.subst_of {
+                return eval_subst_alias(ctx, op, sa);
+            }
+            crate::stack::check()?;
+            let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
+            // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
+            let v = v.deep_normalize().unwrap_or(v);
+            // Evaluated once and used by every worker for the rest of the run.
+            v.make_immortal();
+            let _ = op.cached.set(v.clone());
+            return Ok(v);
         }
-        if let Some(sa) = &op.subst_of {
-            return eval_subst_alias(ctx, op, sa);
-        }
-        let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
-        // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
-        let v = v.deep_normalize().unwrap_or(v);
-        // Evaluated once and used by every worker for the rest of the run.
-        v.make_immortal();
-        let _ = op.cached.set(v.clone());
-        return Ok(v);
+        // A RECURSIVE operator.
+        crate::stack::check()?;
     }
     let env2 = bind_args(ctx, args, env)?;
     match &op.body {
@@ -3339,28 +3365,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
             eval(ctx, e, env)
         }
-        Call(id, args) => {
-            let op = &ctx.spec.ops[*id];
-            if op.constant {
-                if let Some(v) = op.cached.get() {
-                    return Ok(v.clone());
-                }
-                if let Some(sa) = &op.subst_of {
-                    return eval_subst_alias(ctx, op, sa);
-                }
-                let v = eval(ctx, op.body.as_ref().unwrap(), &Env::empty())?;
-                // SpecProcessor.evalConstantDefn deep-normalizes constant definitions.
-                let v = v.deep_normalize().unwrap_or(v);
-                v.make_immortal();
-                let _ = op.cached.set(v.clone());
-                return Ok(v);
-            }
-            let env2 = bind_args(ctx, args, env)?;
-            match &op.body {
-                Some(b) => eval(ctx, b, &env2),
-                None => Err(gen_err(format!("Operator {} has no body", op.name))),
-            }
-        }
+        Call(id, args) => eval_call(ctx, *id, args, env),
         RecFcn(id) => {
             let op = &ctx.spec.ops[*id];
             // A constant function definition evaluated at startup
@@ -3369,7 +3374,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 return Ok(v.clone());
             }
             let (bounds, body) = op.fcn.as_ref().unwrap();
-            make_lambda_fcn(ctx, bounds, body, &Env::empty())
+            make_lambda_fcn(ctx, bounds, body, &Env::empty(), op.recursive)
         }
         CallLocal(k, args) => call_local(ctx, env, *k, args),
         ApplyOp(f, args) => {
@@ -3647,7 +3652,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Tuple(items) => Ok(Value::tuple(items.iter().map(|i| eval(ctx, i, env)).collect::<VResult<Vec<_>>>()?)),
         // TLC represents [x \in S |-> e] lazily (FcnLambdaValue): entries are
         // only computed when applied or when the function is normalized.
-        FunDef(bounds, body) => make_lambda_fcn(ctx, bounds, body, env),
+        FunDef(bounds, body) => make_lambda_fcn(ctx, bounds, body, env, false),
         FunSet(a, b) => {
             let d = eval(ctx, a, env)?;
             let r = eval(ctx, b, env)?;
@@ -3679,6 +3684,9 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
             // Fast path for recursive function definitions.
             if let RecFcn(id) = &f.kind {
+                if ctx.spec.ops[*id].recursive {
+                    crate::stack::check()?;
+                }
                 if let Some(fv) = ctx.spec.ops[*id].cached.get() {
                     return fv.apply(&arg);
                 }
@@ -3850,7 +3858,7 @@ pub fn bind_args_nocache(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
 pub fn let_value_nocache(ctx: &Ctx, defs: &[LetDef], j: usize, def_env: &Env) -> VResult<Value> {
     let d = &defs[j];
     match &d.fcn {
-        Some((bounds, body)) => make_lambda_fcn(ctx, bounds, body, def_env),
+        Some((bounds, body)) => make_lambda_fcn(ctx, bounds, body, def_env, d.recursive),
         None => eval(ctx, &d.body, def_env),
     }
 }
@@ -4007,11 +4015,15 @@ pub fn push_let(env: &Env, defs: &Arc<Vec<LetDef>>) -> Env {
 fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> {
     match env.slot(k) {
         SlotRef::Let(defs, j, _) => {
+            let d = &defs[j];
+            if d.recursive {
+                crate::stack::check()?;
+            }
             let n = defs.len();
             let def_env = env.drop_n(k - (n - 1 - j));
             // The arguments, bound on top of the definition env.
             let e = bind_args_onto(ctx, args, env, &def_env, false)?;
-            eval(ctx, &defs[j].body, &e)
+            eval(ctx, &d.body, &e)
         }
         _ => {
             let f = lookup(ctx, env, k)?;
@@ -4174,6 +4186,7 @@ fn except_update(
                         cm: l.cm,
                         keep_lazy: l.keep_lazy,
                         memo: l.memo.clone(),
+                        recursive: l.recursive,
                     });
                     Ok(true)
                 }

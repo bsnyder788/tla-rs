@@ -208,7 +208,7 @@ pub fn now_millis() -> i64 {
 pub const THREAD_NAME_PREFIX: &str = "TLCWorkerThread-";
 
 /// Stack size of the threads that evaluate the spec (deep recursion).
-pub(crate) const EVAL_STACK: usize = 512 << 20;
+pub(crate) const EVAL_STACK: usize = crate::stack::EVAL_STACK;
 
 #[cfg(test)]
 mod tests {

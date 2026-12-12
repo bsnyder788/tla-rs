@@ -41,6 +41,12 @@ pub struct OpInfo {
     /// Zero-arity and constant-level: TLC evaluates it once
     /// (SpecProcessor.processConstantDefns); the value is memoized here.
     pub constant: bool,
+    /// The definition lies on a cycle of definitions referring to each
+    /// other (a RECURSIVE operator, a recursive function definition):
+    /// evaluating it checks the remaining stack (`crate::stack`).
+    pub recursive: bool,
+    /// `constant || recursive` (one test on the evaluator's hot path).
+    pub special: bool,
     pub cached: std::sync::OnceLock<Value>,
     /// `cached` was set by `SpecProcessor.processConstantDefns` (TLC's
     /// `defns` then map the name to the value: e.g. a POSTCONDITION naming
@@ -580,6 +586,8 @@ impl<'a> Compiler<'a> {
                     span: t.span,
                     primed: true,
                     constant: false,
+                    recursive: false,
+                    special: false,
                     cached: std::sync::OnceLock::new(),
                     startup_value: Default::default(),
                     inst_action: None,
@@ -623,6 +631,8 @@ impl<'a> Compiler<'a> {
             span: d.span,
             primed: true,
             constant: false,
+            recursive: false,
+            special: false,
             cached: std::sync::OnceLock::new(),
             startup_value: Default::default(),
             inst_action: None,
@@ -768,6 +778,7 @@ impl<'a> Compiler<'a> {
                             arity: 0,
                             body: ir,
                             fcn: None,
+                            recursive: false,
                         });
                     }
                     scope.truncate(base);
@@ -912,6 +923,7 @@ impl<'a> Compiler<'a> {
             const_plan: plan.iter().cloned().zip(plan_ops).collect(),
         };
         mark_primed_all(&mut spec);
+        mark_recursive(&mut spec);
         // An alias caches (see SubstAlias) only for a pure constant-level
         // body without coverage and debugger.
         let caching = !crate::coverage::on() && !crate::debug::configured();
@@ -926,6 +938,9 @@ impl<'a> Compiler<'a> {
                     spec.ops[i].constant = false;
                 }
             }
+        }
+        for op in spec.ops.iter_mut() {
+            op.special = op.constant || op.recursive;
         }
         Ok(spec)
     }
@@ -1159,6 +1174,9 @@ impl<'a> Compiler<'a> {
                     });
                 }
                 let mut lets = vec![];
+                // The local names each definition refers to (also in nested
+                // LETs), for `LetDef::recursive`.
+                let mut refs: Vec<Vec<String>> = vec![];
                 for d in defs.iter() {
                     match &d.kind {
                         DefKind::Op { params, body } => {
@@ -1168,13 +1186,23 @@ impl<'a> Compiler<'a> {
                                     kind: if p.arity() > 0 { SK::Op } else { SK::Val },
                                 });
                             }
-                            let ir = self.expr(ctx, scope, body)?;
+                            let prev = LOOKED_UP.with(|l| l.replace(Some(vec![])));
+                            let ir = self.expr(ctx, scope, body);
+                            let seen = LOOKED_UP.with(|l| l.replace(prev)).unwrap_or_default();
+                            LOOKED_UP.with(|l| {
+                                if let Some(v) = &mut *l.borrow_mut() {
+                                    v.extend(seen.iter().cloned());
+                                }
+                            });
+                            let ir = ir?;
                             scope.truncate(scope.len() - params.len());
+                            refs.push(seen);
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: params.len(),
                                 body: ir,
                                 fcn: None,
+                                recursive: false,
                             });
                         }
                         DefKind::Fun { bounds, body } => {
@@ -1191,12 +1219,14 @@ impl<'a> Compiler<'a> {
                             let rec = seen.iter().any(|n| *n == d.name);
                             crate::ir::set_param_names(&ir, bound_names(bounds), rec);
                             Self::pop(scope, &bs);
+                            refs.push(seen);
                             let placeholder = self.mk(ctx, IrKind::Lit(Value::Bool(false)), d.span);
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: 0,
                                 body: placeholder,
                                 fcn: Some((bs, ir)),
+                                recursive: false,
                             });
                         }
                         DefKind::Inst { params, inst } => {
@@ -1212,16 +1242,19 @@ impl<'a> Compiler<'a> {
                             let idx = self.inst_defs.len() - 1;
                             let pos = base + lets.len();
                             scope[pos].kind = SK::Inst(idx);
+                            refs.push(vec![]);
                             let placeholder = self.mk(ctx, IrKind::Lit(Value::Bool(false)), d.span);
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: 0,
                                 body: placeholder,
                                 fcn: None,
+                                recursive: false,
                             });
                         }
                     }
                 }
+                mark_let_recursive(&mut lets, &refs);
                 let b = self.expr(ctx, scope, body)?;
                 scope.truncate(base);
                 IrKind::Let(Arc::new(lets), b)
@@ -2833,6 +2866,124 @@ thread_local! {
     /// Names resolved in the local scope while compiling a LET function
     /// definition's body (does it refer to itself, i.e. `OPCODE_rfs`?).
     static LOOKED_UP: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Set `LetDef::recursive` of the definitions of a LET that can reach
+/// themselves through the local names they refer to (`refs`, which include
+/// references from nested LETs; a shadowing name only adds a check).
+fn mark_let_recursive(lets: &mut [LetDef], refs: &[Vec<String>]) {
+    let n = lets.len();
+    let edges: Vec<Vec<usize>> = refs
+        .iter()
+        .map(|r| {
+            (0..n)
+                .filter(|&j| r.iter().any(|x| *x == lets[j].name))
+                .collect()
+        })
+        .collect();
+    for i in 0..n {
+        let mut seen = vec![false; n];
+        let mut stack = edges[i].clone();
+        while let Some(j) = stack.pop() {
+            if j == i {
+                lets[i].recursive = true;
+                break;
+            }
+            if !std::mem::replace(&mut seen[j], true) {
+                stack.extend(edges[j].iter().copied());
+            }
+        }
+    }
+}
+
+/// Set `OpInfo::recursive` of the definitions in a cycle of references
+/// (strongly connected components of the reference graph, Tarjan).
+fn mark_recursive(spec: &mut Spec) {
+    let n = spec.ops.len();
+    let mut edges: Vec<Vec<OpId>> = vec![vec![]; n];
+    for (i, op) in spec.ops.iter().enumerate() {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = vec![];
+        let mut stack: Vec<IrRef> = vec![];
+        if let Some(b) = &op.body {
+            stack.push(b.clone());
+        }
+        if let Some((bs, b)) = &op.fcn {
+            stack.push(b.clone());
+            stack.extend(bs.iter().map(|x| x.set().clone()));
+        }
+        while let Some(ir) = stack.pop() {
+            if !seen.insert(Arc::as_ptr(&ir) as *const u8 as usize) {
+                continue;
+            }
+            match &ir.kind {
+                IrKind::Call(j, _) | IrKind::OpRef(j) | IrKind::RecFcn(j) => out.push(*j),
+                _ => {}
+            }
+            for_children(&ir, &mut |c| stack.push(c.clone()));
+        }
+        out.sort_unstable();
+        out.dedup();
+        edges[i] = out;
+    }
+    // Iterative Tarjan.
+    const NONE: usize = usize::MAX;
+    let mut index = vec![NONE; n];
+    let mut low = vec![0usize; n];
+    let mut on = vec![false; n];
+    let mut st: Vec<usize> = vec![];
+    let mut next = 0usize;
+    let mut rec = vec![false; n];
+    for root in 0..n {
+        if index[root] != NONE {
+            continue;
+        }
+        let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+        index[root] = next;
+        low[root] = next;
+        next += 1;
+        st.push(root);
+        on[root] = true;
+        while let Some(&mut (v, ref mut k)) = work.last_mut() {
+            if *k < edges[v].len() {
+                let w = edges[v][*k];
+                *k += 1;
+                if index[w] == NONE {
+                    index[w] = next;
+                    low[w] = next;
+                    next += 1;
+                    st.push(w);
+                    on[w] = true;
+                    work.push((w, 0));
+                } else if on[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(u, _)) = work.last() {
+                low[u] = low[u].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut comp = vec![];
+                loop {
+                    let w = st.pop().unwrap();
+                    on[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                let cyclic = comp.len() > 1 || edges[v].contains(&v);
+                for w in comp {
+                    rec[w] = cyclic;
+                }
+            }
+        }
+    }
+    for (op, r) in spec.ops.iter_mut().zip(rec) {
+        op.recursive = r;
+    }
 }
 
 /// Does `ir` refer to the function definition `id` (`RecFcn(id)`)?
