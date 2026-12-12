@@ -3987,6 +3987,10 @@ impl Checker {
         let mut results: Vec<std::thread::Result<Stats>> = Vec::with_capacity(n);
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(n);
+            // ModelChecker: create all the workers, then start them (a
+            // worker started while the next one is still being set up would
+            // explore alone).
+            let mut workers = Vec::with_capacity(n);
             for w in 0..n {
                 let mut wk = Checker::new(self.m.clone());
                 wk.workers = n;
@@ -4007,6 +4011,10 @@ impl Checker {
                     cur: None,
                     pick: self.pick.clone(),
                 });
+                workers.push((w, wk, ctx, sh, trace_ctx));
+            }
+            for (w, mut wk, ctx, sh, trace_ctx) in workers {
+                let queue_sh = sh.clone();
                 let h = std::thread::Builder::new()
                     .name(format!("TLCWorkerThread-{:03}", w))
                     .stack_size(WORKER_STACK)
@@ -4037,7 +4045,11 @@ impl Checker {
                         TRACE_CTX.with(|t| *t.borrow_mut() = None);
                         wk.stats
                     })
-                    .expect("failed to start a TLC worker thread");
+                    .unwrap_or_else(|e| {
+                        // The started workers wait for this one (StateQueue::start).
+                        queue_sh.queue.finish_all();
+                        panic!("failed to start a TLC worker thread: {e:?}")
+                    });
                 handles.push(h);
             }
             // runTLC: periodic work (progress, liveness) until the workers
@@ -4123,13 +4135,17 @@ impl Checker {
         };
         // States taken from the queue in batches (fewer lock round trips).
         let mut inbox: std::collections::VecDeque<QItem> = std::collections::VecDeque::new();
+        sh.queue.start();
+        // Successors of the last batch were enqueued early (see below).
+        let mut flushed = false;
         'outer: loop {
             self.flush_traces();
             let got = if let Some(p) = &mut self.par {
-                p.sh.queue.exchange_batch(&mut p.out, DEQUEUE_BATCH, &mut inbox)
+                p.sh.queue.exchange_batch(&mut p.out, flushed, DEQUEUE_BATCH, &mut inbox)
             } else {
                 sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox)
             };
+            flushed = false;
             if !got {
                 break;
             }
@@ -4156,6 +4172,7 @@ impl Checker {
                         || (!p.out.is_empty() && p.sh.queue.has_waiting())
                 }) {
                     self.flush_successors();
+                    flushed = true;
                 }
                 let outcome = match r {
                     Ok(None) => continue,

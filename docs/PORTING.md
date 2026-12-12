@@ -812,11 +812,20 @@ loop (no overhead). The shared structures (`Shared` in `checker.rs`,
   (`exchange_batch`). Java enqueues every successor at once, so a worker
   woken by it runs while its producer is still busy; to keep that
   observable property (a one-state frontier still reaches every worker,
-  e.g. Github866, which only ends once all workers evaluated `Next`) a
-  worker flushes its successors right away while another worker waits, and
-  once returning workers have taken states 64 times while others waited,
-  they leave one state per waiting worker (and wait themselves if nothing
-  remains); a woken worker always takes states. The search ends exactly when
+  e.g. Github866, which only ends once all workers evaluated `Next`; Java
+  gives 4 generated / 3 distinct with 2 workers) a worker flushes its
+  successors right away while another worker waits, and a returning worker
+  leaves one state for each *hungry* worker (one that found the queue empty,
+  or pushed no successors since its last take, and has not got a state
+  since), wakes it and waits itself if nothing remains. Workers that waited because they left
+  their own successors to others are woken when the frontier widens (more
+  states than the producer takes back), or else after returning workers
+  took states 64 times (a hand-off per state would cost a thread wake-up
+  per state on a chain); a woken worker always takes states. All workers
+  are created before they start (`ModelChecker`), and until every worker
+  has started, states are left to the ones not started yet (otherwise the
+  first worker would explore alone for a while: Java's first states take
+  long enough that the others are waiting). The search ends exactly when
   the queue is empty and every worker waits;
 * fingerprint set: 256 mutex-protected shards;
 * trace: one record vector per worker (`Worker.raf`); a trace index holds the

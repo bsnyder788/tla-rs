@@ -355,10 +355,20 @@ fn one_state_frontier_reaches_every_worker() {
             "{}",
             t.output
         );
-        // Java: a handful to a few hundred states (when all the workers got
-        // a state); here also those found while the workers start.
+        // Java hands each new state to a waiting worker: with 2 workers
+        // always 4 generated / 3 distinct; with 4 (8) workers 5 (9) to
+        // about 70 (80) distinct states, depending on which workers run.
         let stats = t.recorder.get_records(ec::TLC_STATS);
-        let distinct: u64 = stats[0][1].replace(',', "").parse().unwrap();
-        assert!(distinct < 1_000_000, "{} workers: {:?}", workers, stats);
+        let num = |i: usize| -> u64 { stats[0][i].replace(',', "").parse().unwrap() };
+        let (generated, distinct) = (num(0), num(1));
+        match workers {
+            2 => assert_eq!((generated, distinct), (4, 3), "{:?}", stats),
+            _ => assert!(
+                (workers as u64 + 1..=80).contains(&distinct),
+                "{} workers: {:?}",
+                workers,
+                stats
+            ),
+        }
     }
 }
