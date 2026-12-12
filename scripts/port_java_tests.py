@@ -1210,7 +1210,7 @@ def tr(ctx, e):
         if typ == "SubsetValue" and len(e[2]) == 1:
             c, t = tr(ctx, e[2][0])
             if t == TLCV:
-                return "tlc::value::Value::Lazy(std::sync::Arc::new(tlc::value::LazySet::Subset(%s)))" % c, TLCV
+                return "tlc::value::Value::lazy(tlc::value::LazySet::Subset(%s))" % c, TLCV
         raise Untranslatable("new %s" % typ)
     if k == "newarr":
         if e[1] not in ("String", "?"):
