@@ -7,7 +7,7 @@
 //! structures; these are only built when `-workers` is greater than one.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, TryLockError};
 
 /// Lock `m` (ignoring poisoning). The workers' critical sections are short,
@@ -53,6 +53,9 @@ struct QueueInner<T> {
     finish: bool,
     /// `suspendAll`: workers wait until `resumeAll`.
     stop: bool,
+    /// Takes by returning workers while others waited, since a woken
+    /// worker last took states (see [`StateQueue::take`]).
+    starved: u32,
 }
 
 /// `tlc2.tool.queue.StateQueue`: a FIFO shared by the workers. A dequeue
@@ -67,6 +70,8 @@ pub(crate) struct StateQueue<T> {
     workers: usize,
     /// Number of states (readable without the lock).
     len: AtomicU64,
+    /// Mirror of `QueueInner::waiting` (readable without the lock).
+    idle: AtomicUsize,
 }
 
 impl<T> StateQueue<T> {
@@ -78,11 +83,13 @@ impl<T> StateQueue<T> {
                 waiting: 0,
                 finish: false,
                 stop: false,
+                starved: 0,
             }),
             cv: Condvar::new(),
             mu: Condvar::new(),
             workers,
             len: AtomicU64::new(len),
+            idle: AtomicUsize::new(0),
         }
     }
 
@@ -110,7 +117,8 @@ impl<T> StateQueue<T> {
 
     /// Push `push` into the queue and dequeue up to `max` states into `out`
     /// under a single lock acquisition (avoids lock-unlock-lock when a
-    /// worker's inbox drains).
+    /// worker's inbox drains). See [`Self::take`] for the hand-off to
+    /// waiting workers.
     pub fn exchange_batch(&self, push: &mut Vec<T>, max: usize, out: &mut VecDeque<T>) -> bool {
         let mut g = lock(&self.inner);
         if !push.is_empty() {
@@ -125,14 +133,7 @@ impl<T> StateQueue<T> {
                 }
             }
         }
-        let (mut g, avail) = self.wait_avail(g);
-        if !avail {
-            return false;
-        }
-        let n = (g.q.len() / (2 * self.workers)).clamp(1, max.max(1));
-        out.extend(g.q.drain(..n));
-        self.len.fetch_sub(n as u64, Ordering::Relaxed);
-        true
+        self.take(g, max, out)
     }
 
     /// Put states back at the head of the queue (a worker stopped before
@@ -152,40 +153,88 @@ impl<T> StateQueue<T> {
     /// queue, so that the other workers find states too). False once the
     /// search is finished.
     pub fn dequeue_batch(&self, max: usize, out: &mut VecDeque<T>) -> bool {
-        let (mut g, avail) = self.wait_avail(lock(&self.inner));
-        if !avail {
-            return false;
-        }
-        let n = (g.q.len() / (2 * self.workers)).clamp(1, max.max(1));
-        out.extend(g.q.drain(..n));
-        self.len.fetch_sub(n as u64, Ordering::Relaxed);
-        true
+        self.take(lock(&self.inner), max, out)
     }
 
-    /// `StateQueue.isAvail`: wait for a state; false once finished.
-    fn wait_avail<'a>(
+    /// True while some worker waits for a state (read without the lock; a
+    /// hint for flushing successors early, like Java's per-successor
+    /// `sEnqueue`).
+    #[inline]
+    pub fn has_waiting(&self) -> bool {
+        self.idle.load(Ordering::Relaxed) != 0
+    }
+
+    /// `sDequeue(cnt)` with `isAvail`: wait for states and move a share of
+    /// them into `out`; false once the search is finished (every worker
+    /// waits on an empty queue, or `finishAll`).
+    ///
+    /// Java's workers `sEnqueue` each successor as soon as it is generated,
+    /// so a waiting worker woken by it gets to run while its producer is
+    /// still busy. Here a worker pushes its successors and dequeues again
+    /// under one lock, and would always take back the states it just pushed
+    /// (with a one-state frontier the woken workers would never get any,
+    /// e.g. Github866 runs forever). So once returning workers have taken
+    /// states [`MAX_STARVED`] times while others waited, a returning worker
+    /// leaves one state for each waiting worker (which was notified when
+    /// the states were enqueued) and waits itself if nothing remains; a
+    /// worker that has been woken takes states unconditionally (and resets
+    /// the count), so states are always consumed. (Handing over every state
+    /// would cost a thread wake-up per state on a narrow frontier.)
+    fn take<'a>(
         &'a self,
         mut g: MutexGuard<'a, QueueInner<T>>,
-    ) -> (MutexGuard<'a, QueueInner<T>>, bool) {
+        max: usize,
+        out: &mut VecDeque<T>,
+    ) -> bool {
         if g.finish {
-            return (g, false);
+            return false;
         }
-        while g.q.is_empty() || g.stop {
+        let mut woken = false;
+        loop {
+            if !g.stop && !g.q.is_empty() {
+                let len = g.q.len();
+                let avail = if woken {
+                    g.starved = 0;
+                    len
+                } else if g.waiting == 0 {
+                    len
+                } else if g.starved < MAX_STARVED {
+                    g.starved += 1;
+                    len
+                } else {
+                    len.saturating_sub(g.waiting)
+                };
+                if avail > 0 {
+                    let n = (len / (2 * self.workers)).clamp(1, max.max(1)).min(avail);
+                    out.extend(g.q.drain(..n));
+                    self.len.fetch_sub(n as u64, Ordering::Relaxed);
+                    return true;
+                }
+                // Everything is left to the waiting workers; make sure they
+                // are awake (cold: only with a frontier narrower than the
+                // number of workers).
+                self.cv.notify_all();
+            }
             g.waiting += 1;
+            self.idle.store(g.waiting, Ordering::Relaxed);
             if g.waiting >= self.workers {
+                // The last worker to wait notices that all others wait: the
+                // search is complete if the queue is empty.
                 if g.q.is_empty() {
                     g.waiting -= 1;
-                    return (g, false);
+                    self.idle.store(g.waiting, Ordering::Relaxed);
+                    return false;
                 }
                 self.mu.notify_all();
             }
             g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
             g.waiting -= 1;
+            self.idle.store(g.waiting, Ordering::Relaxed);
             if g.finish {
-                return (g, false);
+                return false;
             }
+            woken = true;
         }
-        (g, true)
     }
 
     /// `sDequeue` (`isAvail`): `None` once the search is finished.
@@ -243,6 +292,10 @@ impl<T> StateQueue<T> {
     }
 }
 
+/// How many times returning workers may take states while other workers
+/// wait before they have to leave states to the waiting ones.
+const MAX_STARVED: u32 = 64;
+
 // ------------------------------------------------------------ trace
 
 /// Bits of a trace index that hold the record's position in its worker's
@@ -280,5 +333,43 @@ mod tests {
         q.finish_all();
         let n = t.join().unwrap();
         assert_eq!(n + m, 1 + 2 + 3 + 4 + 5);
+    }
+    /// A one-state frontier: each worker pushes its single successor and
+    /// dequeues again in one `exchange_batch`. The waiting worker must get
+    /// states (Github866), and the search must end once the chain ends.
+    #[test]
+    fn exchange_hands_single_state_to_waiting_worker() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        const WORKERS: usize = 4;
+        let q = Arc::new(StateQueue::new(VecDeque::from(vec![0u32]), WORKERS));
+        let seen: Arc<Vec<AtomicBool>> =
+            Arc::new((0..WORKERS).map(|_| AtomicBool::new(false)).collect());
+        let handles: Vec<_> = (0..WORKERS)
+            .map(|w| {
+                let (q, seen) = (q.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let (mut push, mut inbox, mut n) = (Vec::new(), VecDeque::new(), 0u32);
+                    while q.exchange_batch(&mut push, 64, &mut inbox) {
+                        while let Some(x) = inbox.pop_front() {
+                            n += 1;
+                            seen[w].store(true, Ordering::SeqCst);
+                            // Keep going until every worker got a state
+                            // (bounded, so a starving queue fails instead
+                            // of hanging).
+                            if x < 1_000_000 && !seen.iter().all(|s| s.load(Ordering::SeqCst)) {
+                                push.push(x + 1);
+                            }
+                        }
+                    }
+                    q.finish_all();
+                    n
+                })
+            })
+            .collect();
+        let total: u32 = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        assert!(seen.iter().all(|s| s.load(Ordering::SeqCst)));
+        assert!(total < 1_000_000, "{}", total);
+        assert_eq!(q.len(), 0);
     }
 }

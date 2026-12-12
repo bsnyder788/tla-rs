@@ -138,6 +138,7 @@ impl Hooks {
     }
     fn reset() {
         cp::set_test_stop_after_distinct(0, false);
+        cp::set_test_stop_after_checkpoint(false);
         cp::set_test_periodic_ms(None);
         cp::set_stop_after(None);
         std::env::remove_var("tlc2.TLCGlobals.chkpt");
@@ -816,6 +817,17 @@ Spec == Init /\ [][Next]_<<x, y>>
 ====
 "#;
 
+/// [`WIDE`] with a longer search (620000 states), so that the periodic
+/// work comes before the end even with several (fast) workers.
+const WIDE_LONG: &str = r#"---- MODULE CkptWide ----
+EXTENDS Naturals
+VARIABLES x, y
+Init == x \in 0..19999 /\ y = 0
+Next == y < 30 /\ y' = y + 1 /\ x' = x
+Spec == Init /\ [][Next]_<<x, y>>
+====
+"#;
+
 const WIDE_CFG: &str = "SPECIFICATION Spec\n";
 
 /// EWD840 with a liveness property violated on the complete graph (from
@@ -966,7 +978,7 @@ fn round_trip_periodic_checkpoints_workers() {
     let _h = Hooks::new();
     let dir = spec_dir(
         "periodic-workers",
-        &[("CkptWide.tla", WIDE), ("CkptWide.cfg", WIDE_CFG)],
+        &[("CkptWide.tla", WIDE_LONG), ("CkptWide.cfg", WIDE_CFG)],
     );
     let spec = s(&dir.join("CkptWide"));
     let full = tlc(&[base(3), args(&["-checkpoint", "0", &spec])].concat());
@@ -976,6 +988,10 @@ fn round_trip_periodic_checkpoints_workers() {
         std::env::set_var("tlc2.tool.ModelChecker.vetoCleanup", "true");
         cp::set_test_periodic_ms(Some(5));
         cp::set_test_stop_after_distinct(60000, false);
+        // The first periodic tick (5 ms) can come after 60000 states with
+        // several workers: stop only once the periodic checkpoint is done
+        // (the spec is long enough for the tick to come before the end).
+        cp::set_test_stop_after_checkpoint(true);
         let first = tlc(&[base(workers), args(&["-metadir", &s(&meta), &spec])].concat());
         Hooks::reset();
         assert!(

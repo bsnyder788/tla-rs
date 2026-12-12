@@ -327,3 +327,38 @@ fn registers_are_per_worker() {
         assert!(!t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE));
     }
 }
+
+/// Github866 (test-model) keeps generating states until every worker has
+/// evaluated `Next`, on a one-state frontier: a worker that takes back the
+/// successor it just enqueued (instead of leaving it to the waiting worker
+/// that was notified, as Java's `StateQueue` does) makes it run forever
+/// (regression of the fused `StateQueue::exchange_batch`).
+#[test]
+fn one_state_frontier_reaches_every_worker() {
+    for workers in [2, 4, 8] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let t = setup("Github866", None, workers)
+                .args(&["-config", "Github866.tla"])
+                .dump_dot(false)
+                .dump_trace(false)
+                .run();
+            let _ = tx.send(t);
+        });
+        let t = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("Github866 with {} workers does not terminate", workers));
+        assert_eq!(t.exit_status, ec::exit_status::SUCCESS, "{}", t.output);
+        assert!(t.recorder.recorded(ec::TLC_FINISHED), "{}", t.output);
+        assert!(
+            !t.recorder.recorded(ec::TLC_POSTCONDITION_FALSE),
+            "{}",
+            t.output
+        );
+        // Java: a handful to a few hundred states (when all the workers got
+        // a state); here also those found while the workers start.
+        let stats = t.recorder.get_records(ec::TLC_STATS);
+        let distinct: u64 = stats[0][1].replace(',', "").parse().unwrap();
+        assert!(distinct < 1_000_000, "{} workers: {:?}", workers, stats);
+    }
+}

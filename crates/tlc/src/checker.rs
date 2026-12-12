@@ -3160,6 +3160,7 @@ impl Checker {
         }
         settings.commit_chkpt()?;
         mp::print_message(ec::TLC_CHECKPOINT_END, &[]);
+        crate::checkpoint::note_test_checkpoint();
         Ok(())
     }
 
@@ -4128,11 +4129,12 @@ impl Checker {
                 }
                 let (cur, cur_idx, level, cur_fp) = inbox.pop_front().expect("non-empty inbox");
                 let r = self.process_state(cur, cur_idx, level, cur_fp);
-                if self
-                    .par
-                    .as_ref()
-                    .is_some_and(|p| p.out.len() >= DEQUEUE_BATCH)
-                {
+                // Flush a full buffer, or right away while another worker
+                // waits for states (Java enqueues every successor at once).
+                if self.par.as_ref().is_some_and(|p| {
+                    p.out.len() >= DEQUEUE_BATCH
+                        || (!p.out.is_empty() && p.sh.queue.has_waiting())
+                }) {
                     self.flush_successors();
                 }
                 let outcome = match r {

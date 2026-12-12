@@ -439,7 +439,7 @@ states against Java's output, see "Parity rules";
 `tests/expected/setsize`;
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
-`crates/tlc/tests/workers.rs`, 7 tests of
+`crates/tlc/tests/workers.rs`, 8 tests of
 our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
 user-override API; `checkpoint.rs`, 25 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
@@ -799,8 +799,18 @@ loop (no overhead). The shared structures (`Shared` in `checker.rs`,
 * state queue: one FIFO under a mutex with Java's `StateQueue` protocol (a worker
   waiting on an empty queue; the search is done when all wait; `suspendAll` /
   `resumeAll` for the periodic liveness check; `finishAll` on errors and
-  `TLCSet("exit")`). Workers take up to 16 states at once (at most
-  `len/(2*workers)`) and enqueue a state's successors after exploring it;
+  `TLCSet("exit")`). Workers take up to 64 states at once (at most
+  `len/(2*workers)`) and buffer successors (up to 64) until their batch is
+  done, then push them and take the next batch under one lock
+  (`exchange_batch`). Java enqueues every successor at once, so a worker
+  woken by it runs while its producer is still busy; to keep that
+  observable property (a one-state frontier still reaches every worker,
+  e.g. Github866, which only ends once all workers evaluated `Next`) a
+  worker flushes its successors right away while another worker waits, and
+  once returning workers have taken states 64 times while others waited,
+  they leave one state per waiting worker (and wait themselves if nothing
+  remains); a woken worker always takes states. The search ends exactly when
+  the queue is empty and every worker waits;
 * fingerprint set: 256 mutex-protected shards;
 * trace: one record vector per worker (`Worker.raf`); a trace index holds the
   worker id in its top 16 bits (worker 0, which also holds the initial states,
