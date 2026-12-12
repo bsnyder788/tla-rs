@@ -1,0 +1,246 @@
+//! Simulation-mode reporting (`Simulator` / `SimulationWorker` error paths)
+//! against the output of Java TLC recorded in `tests/expected/simulation`
+//! (`<case>.out`: the normalized console output, `<case>.exit`: the exit
+//! status; all runs on specs of `tests/test-model` with `-fp 0 -workers 1
+//! -deadlock -simulate num=100 -depth 50 -seed 1`, Java with
+//! `-Dtlc2.tool.impl.Tool.cdot=true`).
+//!
+//! After a violation, Java's worker keeps generating behaviors until the main
+//! thread has printed the error and the summary, so its state and trace counts
+//! are racy (the port lets its worker go on for at most 50ms): the count lines
+//! are masked in the comparison.
+//! (Not generated: these are not ports of Java tests.)
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn model_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("test-model")
+}
+
+fn expected_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("expected")
+        .join("simulation")
+}
+
+/// Replace `yyyy-mm-dd hh:mm:ss` timestamps by `<TIME>`.
+fn mask_times(line: &str) -> String {
+    let b = line.as_bytes();
+    let pat = b"dddd-dd-dd dd:dd:dd";
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if i + pat.len() <= b.len()
+            && pat.iter().zip(&b[i..i + pat.len()]).all(|(p, c)| {
+                if *p == b'd' {
+                    c.is_ascii_digit()
+                } else {
+                    p == c
+                }
+            })
+        {
+            out.push_str("<TIME>");
+            i += pat.len();
+        } else {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn normalize(out: &str) -> String {
+    const DROP: &[&str] = &[
+        "TLC2 Version",
+        "Running ",
+        "Parsing file",
+        "Semantic processing",
+        "Linting of module",
+        "Starting...",
+        "Finished in ",
+        "Starting SANY",
+        "SANY finished",
+        "Warning: Please run the Java VM",
+    ];
+    out.lines()
+        .filter(|l| !l.trim().is_empty() && !DROP.iter().any(|d| l.starts_with(d)))
+        .map(mask_times)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Mask the numbers of the (racy in Java) statistics lines.
+fn mask_counts(out: &str) -> String {
+    out.lines()
+        .map(|l| {
+            if l.starts_with("The number of states generated:") || l.starts_with("Progress: ") {
+                let mut m = String::new();
+                for c in l.chars() {
+                    if !c.is_ascii_digit() {
+                        m.push(c);
+                    } else if !m.ends_with('N') {
+                        m.push('N');
+                    }
+                }
+                m
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Run the case and compare its output with Java's.
+fn check(case: &str, sub: &str, spec: &str, cfg: &str, extra: &[&str]) {
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("simulation_reporting")
+        .join(case);
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let meta = tmp.join("meta").to_string_lossy().to_string();
+    let mut args: Vec<String> = [
+        "-noGenerateSpecTE",
+        "-metadir",
+        &meta,
+        "-fp",
+        "0",
+        "-workers",
+        "1",
+        "-deadlock",
+        "-simulate",
+        "num=100",
+        "-depth",
+        "50",
+        "-seed",
+        "1",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain(extra.iter().map(|s| s.to_string()))
+    .collect();
+    args.push("-config".into());
+    args.push(format!("{}.cfg", cfg));
+    args.push(format!("{}.tla", spec));
+    let out = Command::new(env!("CARGO_BIN_EXE_tlc"))
+        .args(&args)
+        .current_dir(model_dir().join(sub))
+        .output()
+        .expect("run tlc");
+    let text = normalize(
+        &(String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)),
+    );
+    let d = expected_dir();
+    let expected_out = std::fs::read_to_string(d.join(format!("{}.out", case))).unwrap();
+    assert_eq!(
+        mask_counts(expected_out.trim_end()),
+        mask_counts(&text),
+        "console output of case {}",
+        case
+    );
+    let expected_exit = std::fs::read_to_string(d.join(format!("{}.exit", case))).unwrap();
+    assert_eq!(
+        expected_exit.trim(),
+        format!("exit {}", out.status.code().unwrap_or(-1)),
+        "exit status of case {}",
+        case
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// An invariant violation with liveness checking (racy counts).
+#[test]
+fn action_composition_b() {
+    check(
+        "action_composition_b",
+        "cdot",
+        "ActionComposition",
+        "ActionCompositionB",
+        &[],
+    );
+}
+
+/// An invariant evaluation fails, then `getTrace(t)` throws comparing the
+/// successor with its predecessor (FALSE vs 1): the exception ends the
+/// behavior ("TLC threw an unexpected exception", the trace up to the
+/// current state, no summary).
+#[test]
+fn evaluating_value() {
+    check(
+        "evaluating_value",
+        "",
+        "EvaluatingValueTest",
+        "EvaluatingValueTest",
+        &[],
+    );
+}
+
+/// The same with an integer compared to a set.
+#[test]
+fn fingerprint_exception() {
+    check(
+        "fingerprint_exception",
+        "",
+        "FingerprintExceptionHang",
+        "FingerprintExceptionHang",
+        &[],
+    );
+}
+
+/// An invariant fails on an initial state and printing that state throws
+/// (normalizing a set of differently-typed model values): the exception
+/// escapes the simulator (EC.GENERAL, no summary).
+#[test]
+fn github696b() {
+    check("github696b", "", "Github696b", "Github696b", &[]);
+}
+
+/// An action property that is a conjunct of a property is named by its
+/// location (`processConfigProps(conj.toString(), ..)`).
+#[test]
+fn gh1134_mcd() {
+    check("gh1134_mcd", "gh1134", "MC", "MCd", &[]);
+}
+
+/// The initial predicate inside a parameterized INSTANCE is located at the
+/// INSTANCE (Java's SubstInNode).
+#[test]
+fn github687spec_prime() {
+    check(
+        "github687spec_prime",
+        "",
+        "Github687spec",
+        "Github687specPrime",
+        &[],
+    );
+}
+
+/// Printing the behavior throws (ALIAS with a bad `_format`): the exception
+/// escapes the simulator, no summary, exit status of EC.GENERAL.
+#[test]
+fn print_trace_exception() {
+    check(
+        "print_trace_exception",
+        "",
+        "PrintTraceException",
+        "PrintTraceException",
+        &[],
+    );
+}
+
+/// The same with -continue.
+#[test]
+fn print_trace_exception_continue() {
+    check(
+        "print_trace_exception_continue",
+        "",
+        "PrintTraceException",
+        "PrintTraceException",
+        &["-continue"],
+    );
+}

@@ -1,0 +1,6 @@
+Computed 1 initial states...
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to compare the differently-typed model values B_a and A_a

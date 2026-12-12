@@ -176,6 +176,25 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   first use), so the common `c <- d` with an explicit value (e.g. a set of
   model values) costs a lookup as before (measured: no slowdown). Tests:
   `tests/config_substitution.rs`.
+* **Simulation error reporting** (`Simulator.simulate`, `SimulationWorker`).
+  Without `-continue` the workers keep generating behaviors for a while after
+  the first violation (see "Known divergences" for Java's racy counts).
+  `SimulationWorker.getTrace` drops
+  finite stuttering by comparing each state with its predecessor
+  (`TLCStateMutExt.equals`, from the last state back), which throws for
+  incomparable values (e.g. FALSE vs 1): such an exception, thrown while the
+  error trace of a violation or failed evaluation is built, replaces that
+  error ("TLC threw an unexpected exception", the behavior up to the current
+  state, no summary). Printing a state can throw too: `curState.toString()`
+  normalizing a set of differently-typed model values in the handling of an
+  initial state, or an ALIAS `_format` while the behavior is printed. Both
+  escape `Simulator.simulate` to `TLC.process` (EC.GENERAL, no summary, no
+  postcondition; with `-continue` too). Property conjuncts are named by their
+  location (`processConfigProps(conj.toString(), ..)`, e.g. "Action property
+  line 20, col 8 to line 20, col 21 of module SingleUser"), and an initial
+  predicate inside an INSTANCE with substitutions is located at that
+  INSTANCE (the SubstInNode of `Specs.addSubsts`; the simulator's initial
+  state label). Tests: `tests/simulation_reporting.rs`.
 * **Evaluation errors are `TLCRuntimeException`s.** Tool's own failures
   (`Assert.fail(msg, expr, c)`: CHOOSE without a witness, CASE without a
   true guard, non-boolean IF/CASE conditions, unbounded CHOOSE, ...) are
@@ -1281,9 +1300,18 @@ own test resources are all identical.
 * `x' \in SUBSET 3` (a lazy set whose elements cannot be computed) is
   reported with the nested expressions where Java reports
   "TLC was unable to fingerprint" (FingerprintException of the replay).
-* `-simulate -continue`: the state counts in the summary after each violation
-  are those at the time it is printed (Java's worker threads race ahead of the
-  printing main thread).
+* Simulation: after a violation, Java's worker threads keep generating
+  behaviors until the main thread has printed the error, the behavior and the
+  summary (`Simulator.simulate` stops them only then), so Java's state/trace
+  counts (and messages such as EXCEPT warnings of those extra behaviors) are
+  racy even with one worker and a seed (e.g. `cdot/ActionCompositionB` with
+  `-simulate num=100 -depth 50 -seed 1`: 62/64/80 states in three runs; the
+  main thread finds 14 states when it takes the error off the queue). The
+  port's worker goes on for at most 50ms (Java's printing window): for cheap
+  behaviors both finish all `num` traces (stopping at the violation instead
+  makes ~15 more specs differ), for slow ones (liveness checking,
+  `RandomSubset`) Java's counts are lower. With `-continue` the counts after
+  each violation are those at the time it is printed.
 * Simulation: the `_TLCTrace` `.bin` file of the TE spec is not written (Java's
   `_TLCTraceSilent` postcondition fails on a behavior ending in an incompletely
   specified state).
@@ -1325,6 +1353,17 @@ own test resources are all identical.
   bins would be a tree in Java (different iteration order); the exporter's
   dense uids make this practically impossible and it does not occur in the
   corpus.
+
+## Intentional divergences (Java bugs, not replicated)
+
+* Simulation with liveness checking and an ALIAS (`AliasLasso.cfg`,
+  `AliasStuttering.cfg` with `-simulate`): Java's `LiveCheck1` hands the
+  predecessor of the first printed state (null) to `Tool.evalAlias`, which
+  fails with a `NullPointerException` ("Cannot invoke
+  \"tlc2.tool.TLCState.lookup(util.UniqueString)\" because \"s\" is null") and
+  reports "TLC threw an unexpected exception" instead of the counterexample.
+  The port prints the counterexample (the ALIAS of the first state evaluated
+  without a successor), as model checking does.
 
 ## Benchmarks
 

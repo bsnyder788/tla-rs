@@ -5,7 +5,6 @@
 //! of the main generator, exactly like Java, so a single-worker run with a
 //! given `-seed` reproduces Java's behaviors.
 
-use crate::varc::VArc;
 use crate::checker::{error_text, eval_alias, location, print_shown, Action, Model, Shown};
 use crate::compile::Spec;
 use crate::ec;
@@ -17,6 +16,7 @@ use crate::livecheck1::{self, Live1Result, TracePrinter, TraceState};
 use crate::liveness::LiveCheck;
 use crate::mp;
 use crate::value::{intern, EvalError, VResult, Value};
+use crate::varc::VArc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -375,9 +375,7 @@ fn sim_tlcget(key: &str) -> Option<VResult<Value>> {
                         None => counts.push((n, 1)),
                     }
                 }
-                let actions = Value::record(
-                    counts.into_iter().map(|(n, c)| (n, int(c))).collect(),
-                );
+                let actions = Value::record(counts.into_iter().map(|(n, c)| (n, int(c))).collect());
                 (actions, w.in_worker, w.worker_id)
             });
             let welford = s.welford.load(Relaxed);
@@ -393,10 +391,7 @@ fn sim_tlcget(key: &str) -> Option<VResult<Value>> {
                     "behavior",
                     rec(vec![("actions", actions), ("id", int(gen_traces))]),
                 ),
-                (
-                    "worker",
-                    Value::Int(if in_worker { worker_id } else { 0 }),
-                ),
+                ("worker", Value::Int(if in_worker { worker_id } else { 0 })),
                 ("distinct", Value::Int(-1)),
                 ("distinctvalues", Value::Int(-1)),
                 ("retries", Value::Int(-1)),
@@ -461,8 +456,11 @@ pub(crate) struct Sim<'m> {
 }
 
 /// Name and location of the action attached to initial states
-/// (`Tool.getInitStates`: the last init conjunct).
-pub(crate) fn init_action_info(spec: &Spec, init: &IrRef) -> (Option<String>, String, IrRef) {
+/// (`Tool.getInitStates`: the last init conjunct; one inside an INSTANCE
+/// with substitutions is a SubstInNode located at the INSTANCE).
+pub(crate) fn init_action_info(m: &Model) -> (Option<String>, String, IrRef) {
+    let spec = &m.spec;
+    let init = &m.init;
     let mut ir = init.clone();
     if let IrKind::And(items) = &init.kind {
         if let Some(l) = items.last() {
@@ -477,6 +475,10 @@ pub(crate) fn init_action_info(spec: &Spec, init: &IrRef) -> (Option<String>, St
         if let Some(b) = &op.body {
             return (Some(op.name.clone()), location(spec, b), b.clone());
         }
+    }
+    if let Some((span, module)) = m.init_subst_loc {
+        let sub = crate::ir::Ir::new(IrKind::Lit(Value::Bool(true)), span, module);
+        return (None, location(spec, &sub), sub);
     }
     (None, location(spec, &ir), ir)
 }
@@ -520,15 +522,13 @@ pub(crate) fn action_record(spec: &Spec, name: Option<&str>, ir: Option<&IrRef>)
 impl<'m> Sim<'m> {
     pub(crate) fn new(m: &'m Model) -> Self {
         let spec = m.spec.clone();
-        let init_info = init_action_info(&spec, &m.init);
+        let init_info = init_action_info(m);
         let mut action_recs = vec![action_record(
             &spec,
             init_info.0.as_deref(),
             Some(&init_info.2),
         )];
-        let mut action_names = vec![intern(
-            init_info.0.as_deref().unwrap_or("UnnamedAction"),
-        )];
+        let mut action_names = vec![intern(init_info.0.as_deref().unwrap_or("UnnamedAction"))];
         for a in &m.actions {
             action_recs.push(action_record(&spec, a.name.as_deref(), Some(&a.ir)));
             action_names.push(intern(a.name.as_deref().unwrap_or("UnnamedAction")));
@@ -642,17 +642,77 @@ impl<'m> Sim<'m> {
     }
 }
 
-/// `SimulationWorker.getTrace`: drop finite stuttering steps and renumber.
-fn compress(path: &[Node]) -> Vec<Node> {
-    get_trace(path, |a, b| states_equal(&a.state, &b.state))
-        .into_iter()
+/// `SimulationWorker.getTrace(t)`: drop finite stuttering steps and renumber.
+/// Each state is compared with its predecessor, from the last state back
+/// (`TLCStateMutExt.equals`), which throws for incomparable values (e.g. a
+/// boolean and an integer).
+fn try_compress(path: &[Node]) -> VResult<Vec<Node>> {
+    let mut keep = vec![true; path.len()];
+    for i in (1..path.len()).rev() {
+        if try_states_equal(&path[i].state, &path[i - 1].state)? {
+            keep[i] = false;
+        }
+    }
+    Ok(path
+        .iter()
+        .zip(keep)
+        .filter(|(_, k)| *k)
         .enumerate()
-        .map(|(k, i)| {
-            let mut c = path[i].clone();
+        .map(|(k, (n, _))| {
+            let mut c = n.clone();
             c.level = k as i32 + 1;
             c
         })
-        .collect()
+        .collect())
+}
+
+/// The behavior reported with an exception that ends it
+/// (`SimulationWorker.simulateAndReport`: `getTrace(curState)`). If that
+/// throws as well, Java's worker thread dies with the exception (and the
+/// simulator waits forever); the port reports the exception without a
+/// behavior.
+fn compress(path: &[Node]) -> Vec<Node> {
+    try_compress(path).unwrap_or_default()
+}
+
+/// An exception ending the behavior `path`.
+fn runtime_err(path: &[Node], e: EvalError) -> SimErr {
+    SimErr {
+        kind: ErrKind::Runtime(e),
+        trace: compress(path),
+        partial: None,
+    }
+}
+
+/// `new SimulationWorkerError(code, params, getTrace(..))` for the behavior
+/// `path`: if `getTrace` throws, that exception ends the behavior instead
+/// (its trace is `getTrace(curState)`, the behavior without `extra`).
+fn error_with_trace(path: &[Node], extra: Option<Node>, code: i32, params: Vec<String>) -> SimErr {
+    let r = match extra {
+        Some(t) => {
+            let mut p = path.to_vec();
+            p.push(t);
+            try_compress(&p)
+        }
+        None => try_compress(path),
+    };
+    match r {
+        Ok(trace) => SimErr {
+            kind: ErrKind::Normal(code, params),
+            trace,
+            partial: None,
+        },
+        Err(e) => runtime_err(path, e),
+    }
+}
+
+fn try_states_equal(a: &[Value], b: &[Value]) -> VResult<bool> {
+    for (x, y) in a.iter().zip(b) {
+        if !x.equals(y)? {
+            return Ok(false);
+        }
+    }
+    Ok(a.len() == b.len())
 }
 
 fn states_equal(a: &[Value], b: &[Value]) -> bool {
@@ -780,11 +840,6 @@ impl<'a, 'm> Worker<'a, 'm> {
         if let Some(r) = action_root {
             crate::coverage::inc(r);
         }
-        let trace_with = |t: Node| {
-            let mut p = path.to_vec();
-            p.push(t);
-            compress(&p)
-        };
         let t: Vec<Value> = match st.iter().cloned().collect::<Option<Vec<Value>>>() {
             Some(t) => t,
             None => {
@@ -807,9 +862,22 @@ impl<'a, 'm> Worker<'a, 'm> {
                         missing.join(", "),
                     ]
                 };
+                // getTrace(t): t (incompletely specified) is compared with
+                // its predecessor up to its first unassigned variable.
+                for (x, y) in st.iter().zip(cur.state.iter()) {
+                    match x {
+                        None => break,
+                        Some(x) => match x.equals(y) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(e) => return Err(runtime_err(path, e)),
+                        },
+                    }
+                }
+                let trace = try_compress(path).map_err(|e| runtime_err(path, e))?;
                 return Err(SimErr {
                     kind: ErrKind::Normal(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, params),
-                    trace: compress(path),
+                    trace,
                     partial: Some((st.to_vec(), ai)),
                 });
             }
@@ -863,25 +931,21 @@ impl<'a, 'm> Worker<'a, 'm> {
                     Ok(true) => {}
                     Ok(false) => {
                         pop();
-                        return Err(SimErr {
-                            kind: ErrKind::Normal(
-                                ec::TLC_INVARIANT_VIOLATED_BEHAVIOR,
-                                vec![name.clone()],
-                            ),
-                            trace: trace_with(tnode),
-                            partial: None,
-                        });
+                        return Err(error_with_trace(
+                            path,
+                            Some(tnode),
+                            ec::TLC_INVARIANT_VIOLATED_BEHAVIOR,
+                            vec![name.clone()],
+                        ));
                     }
                     Err(e) => {
                         pop();
-                        return Err(SimErr {
-                            kind: ErrKind::Normal(
-                                ec::TLC_INVARIANT_EVALUATION_FAILED,
-                                vec![name.clone(), error_text(&e)],
-                            ),
-                            trace: trace_with(tnode),
-                            partial: None,
-                        });
+                        return Err(error_with_trace(
+                            path,
+                            Some(tnode),
+                            ec::TLC_INVARIANT_EVALUATION_FAILED,
+                            vec![name.clone(), error_text(&e)],
+                        ));
                     }
                 }
             }
@@ -892,32 +956,24 @@ impl<'a, 'm> Worker<'a, 'm> {
             match sim.holds(act, aenv, &cur.state, Some(&t)) {
                 Ok(true) => {}
                 Ok(false) => {
-                    return Err(SimErr {
-                        kind: ErrKind::Normal(
-                            ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
-                            vec![name.clone()],
-                        ),
-                        trace: trace_with(tnode),
-                        partial: None,
-                    });
+                    return Err(error_with_trace(
+                        path,
+                        Some(tnode),
+                        ec::TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
+                        vec![name.clone()],
+                    ));
                 }
                 Err(e) => {
-                    return Err(SimErr {
-                        kind: ErrKind::Normal(
-                            ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
-                            vec![name.clone(), error_text(&e)],
-                        ),
-                        trace: trace_with(tnode),
-                        partial: None,
-                    });
+                    return Err(error_with_trace(
+                        path,
+                        Some(tnode),
+                        ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED,
+                        vec![name.clone(), error_text(&e)],
+                    ));
                 }
             }
         }
-        let rt = |e: EvalError| SimErr {
-            kind: ErrKind::Runtime(e),
-            trace: compress(path),
-            partial: None,
-        };
+        let rt = |e: EvalError| runtime_err(path, e);
         if !sim.m.constraints.is_empty() || crate::checker::has_possible() {
             crate::eval::ThreadLevel.store(tlevel as i64, Relaxed);
             push();
@@ -1134,11 +1190,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                         break;
                     }
                     if let Err(e) = r {
-                        err = Some(SimErr {
-                            kind: ErrKind::Runtime(e),
-                            trace: compress(&path),
-                            partial: None,
-                        });
+                        err = Some(runtime_err(&path, e));
                         break;
                     }
                 }
@@ -1174,11 +1226,12 @@ impl<'a, 'm> Worker<'a, 'm> {
             }
             if next.is_empty() {
                 if self.cfg.check_deadlock {
-                    return TraceOutcome::Error(SimErr {
-                        kind: ErrKind::Normal(ec::TLC_DEADLOCK_REACHED, vec![]),
-                        trace: compress(&path),
-                        partial: None,
-                    });
+                    return TraceOutcome::Error(error_with_trace(
+                        &path,
+                        None,
+                        ec::TLC_DEADLOCK_REACHED,
+                        vec![],
+                    ));
                 }
                 break;
             }
@@ -1271,10 +1324,7 @@ impl<'a, 'm> Worker<'a, 'm> {
             {
                 return TraceOutcome::Stopped;
             }
-            if self.id == 0
-                && (steps & 1023) == 0
-                && self.last_progress.elapsed().as_secs() >= 60
-            {
+            if self.id == 0 && (steps & 1023) == 0 && self.last_progress.elapsed().as_secs() >= 60 {
                 flush_local_gen_states(self.shared);
                 progress_message(self.shared);
                 self.last_progress = std::time::Instant::now();
@@ -1318,11 +1368,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                     return TraceOutcome::Error(e);
                 }
                 if let Err(e) = r {
-                    return TraceOutcome::Error(SimErr {
-                        kind: ErrKind::Runtime(e),
-                        trace: compress(&path),
-                        partial: None,
-                    });
+                    return TraceOutcome::Error(runtime_err(&path, e));
                 }
                 if !next.is_empty() {
                     break;
@@ -1331,11 +1377,12 @@ impl<'a, 'm> Worker<'a, 'm> {
             }
             if next.is_empty() {
                 if self.cfg.check_deadlock {
-                    return TraceOutcome::Error(SimErr {
-                        kind: ErrKind::Normal(ec::TLC_DEADLOCK_REACHED, vec![]),
-                        trace: compress(&path),
-                        partial: None,
-                    });
+                    return TraceOutcome::Error(error_with_trace(
+                        &path,
+                        None,
+                        ec::TLC_DEADLOCK_REACHED,
+                        vec![],
+                    ));
                 }
                 break;
             }
@@ -1357,7 +1404,10 @@ impl<'a, 'm> Worker<'a, 'm> {
     fn finish_trace(&mut self, mut path: Vec<Node>) -> TraceOutcome {
         let sim = self.sim;
         if let Some(lc) = self.live {
-            let trace = compress(&path);
+            let trace = match try_compress(&path) {
+                Ok(t) => t,
+                Err(e) => return TraceOutcome::Error(runtime_err(&path, e)),
+            };
             if trace
                 .last()
                 .map(|n| std::ptr::eq(&*n.state, &*path.last().unwrap().state))
@@ -1911,6 +1961,9 @@ pub fn simulate(
             match sim.holds(inv, ienv, &s, None) {
                 Ok(true) => {}
                 Ok(false) => {
+                    if let Some(code) = state_to_string_fails(&s) {
+                        return code;
+                    }
                     let s = VArc::new(s);
                     let text =
                         crate::checker::shown_to_string(&spec, &sim.shown(&s, 1, None), None);
@@ -1929,14 +1982,7 @@ pub fn simulate(
                     let _ = crate::checker::check_post_conditions_ce(&spec, ce);
                     return err;
                 }
-                Err(e) => {
-                    let code = mp::print_error(
-                        ec::TLC_INITIAL_STATE,
-                        &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
-                    );
-                    summary(0);
-                    return code;
-                }
+                Err(e) => return initial_state_error(&spec, &e, &s, &summary),
             }
         }
         let mut in_model = true;
@@ -1947,24 +1993,12 @@ pub fn simulate(
                     in_model = false;
                     break;
                 }
-                Err(e) => {
-                    let code = mp::print_error(
-                        ec::TLC_INITIAL_STATE,
-                        &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
-                    );
-                    summary(0);
-                    return code;
-                }
+                Err(e) => return initial_state_error(&spec, &e, &s, &summary),
             }
         }
         if in_model {
             if let Err(e) = crate::checker::track_possible(&spec, &s, None, false) {
-                let code = mp::print_error(
-                    ec::TLC_INITIAL_STATE,
-                    &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
-                );
-                summary(0);
-                return code;
+                return initial_state_error(&spec, &e, &s, &summary);
             }
             inits.push(VArc::new(s));
         }
@@ -1982,6 +2016,8 @@ pub fn simulate(
 
     let aril = rng.aril;
     let mut result: Option<SimErr> = None;
+    // An exception printing a behavior with -continue (see print_behavior).
+    let escaped = AtomicBool::new(false);
     // The workers have their own random generators; the main thread's
     // (used by the initial states) prints the behaviors (ALIAS) and checks
     // the postconditions.
@@ -1999,6 +2035,7 @@ pub fn simulate(
         let sim_ref = &sim;
         let shared_ref = &shared;
         let summary_ref = &summary;
+        let escaped_ref = &escaped;
         let mut results: Vec<std::thread::Result<Option<SimErr>>> = Vec::with_capacity(workers);
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers);
@@ -2034,13 +2071,20 @@ pub fn simulate(
                                         if !is_non_continuable_error(*code) =>
                                     {
                                         let _g = print_lock.lock().unwrap();
+                                        if escaped_ref.load(Relaxed) {
+                                            return false;
+                                        }
                                         mp::print_error(*code, params);
-                                        print_behavior(
+                                        if !print_behavior(
                                             sim_ref,
                                             &e.trace,
                                             e.partial.as_ref(),
                                             max_depth,
-                                        );
+                                        ) {
+                                            escaped_ref.store(true, Relaxed);
+                                            shared_ref.stop.store(true, Relaxed);
+                                            return false;
+                                        }
                                         summary_ref(aril);
                                         true
                                     }
@@ -2108,10 +2152,14 @@ pub fn simulate(
                         ErrKind::Normal(code, params) if !is_non_continuable_error(*code) => {
                             crate::modules::with_main_rand(|| {
                                 mp::print_error(*code, params);
-                                print_behavior(&sim, &e.trace, e.partial.as_ref(), max_depth);
-                                summary(aril);
-                            });
-                            true
+                                if print_behavior(&sim, &e.trace, e.partial.as_ref(), max_depth) {
+                                    summary(aril);
+                                    true
+                                } else {
+                                    escaped.store(true, Relaxed);
+                                    false
+                                }
+                            })
                         }
                         _ => {
                             stop = Some(e);
@@ -2129,13 +2177,16 @@ pub fn simulate(
                 result = Some(e);
                 break;
             }
-            if exit_requested() {
+            if exit_requested() || escaped.load(Relaxed) {
                 break;
             }
         }
     }
     WORKER_TL.with(|w| w.borrow_mut().in_worker = false);
     crate::modules::unpark_main_rand();
+    if escaped.load(Relaxed) {
+        return ec::GENERAL;
+    }
 
     let mut error_code = 0;
     if let Some(err) = &result {
@@ -2152,16 +2203,22 @@ pub fn simulate(
                         Some(&error_text(e)),
                     )],
                 );
-                print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth);
+                if !print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth) {
+                    return ec::GENERAL;
+                }
                 summary(aril);
             }
             ErrKind::Runtime(e) => {
                 print_eval_error(e);
-                print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth);
+                if !print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth) {
+                    return ec::GENERAL;
+                }
             }
             ErrKind::Normal(code, params) => {
                 mp::print_error(*code, params);
-                print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth);
+                if !print_behavior(&sim, &err.trace, err.partial.as_ref(), max_depth) {
+                    return ec::GENERAL;
+                }
                 summary(aril);
             }
         }
@@ -2195,9 +2252,54 @@ pub fn simulate(
     error_code
 }
 
+/// `curState.toString()` in `Simulator.simulate`'s handling of the initial
+/// states normalizes sets, which throws for incomparable elements (e.g.
+/// differently-typed model values): that exception escapes the simulator to
+/// TLC's top-level handler (no summary). Returns its error code.
+#[cold]
+fn state_to_string_fails(s: &[Value]) -> Option<i32> {
+    match s.iter().try_for_each(|v| v.check_to_string_swallow()) {
+        Ok(()) => None,
+        Err(mut e) => {
+            e.eval_exception = false;
+            crate::checker::report_failure(&e);
+            Some(ec::GENERAL)
+        }
+    }
+}
+
+/// `Simulator.simulate`: an exception while checking an initial state
+/// (`EC.TLC_INITIAL_STATE` and the summary).
+#[cold]
+fn initial_state_error(spec: &Spec, e: &EvalError, s: &[Value], summary: &dyn Fn(i64)) -> i32 {
+    if let Some(code) = state_to_string_fails(s) {
+        return code;
+    }
+    let code = mp::print_error(
+        ec::TLC_INITIAL_STATE,
+        &[error_text(e), crate::checker::state_to_string(spec, s)],
+    );
+    summary(0);
+    code
+}
+
 /// `Simulator.printBehavior(StateVec)`; `partial` is the incompletely
-/// specified last state of the behavior (if any).
+/// specified last state of the behavior (if any). Returns false if printing
+/// a state threw (e.g. a bad ALIAS `_format`): the exception (already
+/// reported) escapes `Simulator.simulate` to TLC's top-level handler, which
+/// ends TLC with EC.GENERAL (no summary, progress or postcondition).
 fn print_behavior(
+    sim: &Sim,
+    trace: &[Node],
+    partial: Option<&(Vec<Option<Value>>, usize)>,
+    max_depth: i32,
+) -> bool {
+    crate::checker::take_trace_aborted();
+    print_behavior_impl(sim, trace, partial, max_depth);
+    !crate::checker::take_trace_aborted()
+}
+
+fn print_behavior_impl(
     sim: &Sim,
     trace: &[Node],
     partial: Option<&(Vec<Option<Value>>, usize)>,

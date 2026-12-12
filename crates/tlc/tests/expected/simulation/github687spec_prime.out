@@ -1,0 +1,23 @@
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computed 7 initial states...
+Finished computing initial states: 7 distinct state generated at <TIME>.
+Error: Temporal property FalseAECheck was violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate line 29, col 1 to line 29, col 32 of module Github687spec>
+value = 0
+State 2: <Z7!Increment(7) line 29, col 1 to line 29, col 32 of module Github687spec>
+value = 1
+State 3: <Z7!Increment(7) line 29, col 1 to line 29, col 32 of module Github687spec>
+value = 2
+State 4: <Z7!Increment(7) line 29, col 1 to line 29, col 32 of module Github687spec>
+value = 3
+State 5: <Z7!Increment(7) line 29, col 1 to line 29, col 32 of module Github687spec>
+value = 4
+State 6: <Z7!Increment(7) line 29, col 1 to line 29, col 32 of module Github687spec>
+value = 5
+State 7: <Z7!Increment(7) line 29, col 1 to line 29, col 32 of module Github687spec>
+value = 6
+Back to state 1: <Z7!Increment(7) line 29, col 1 to line 29, col 32 of module Github687spec>
+The number of states generated: 57
+Simulation using seed 1 and aril 0
+Progress: 57 states checked, 1 traces generated (trace length: mean=0, var(x)=0, sd=0)

@@ -152,6 +152,8 @@ pub struct Model {
     pub action_constraints: Vec<IrRef>,
     pub check_deadlock: bool,
     pub fp: Fp64,
+    /// See `specproc::Processed::init_subst_loc`.
+    pub init_subst_loc: Option<(tla_front::ast::Span, u32)>,
 }
 
 /// Split the next-state relation into subactions (TLC `Spec.processActions`).
@@ -1982,6 +1984,13 @@ pub fn print_shown(spec: &Spec, num: usize, info: &str, cur: &Shown, prev: Optio
         ec::TLC_STATE_PRINT2,
         &[num.to_string(), info.to_string(), text],
     );
+}
+
+/// Whether the printing of the last error trace was aborted by an exception
+/// (see [`print_shown`]); clears the flag.
+#[cold]
+pub fn take_trace_aborted() -> bool {
+    TRACE_ABORTED.with(|c| c.replace(false))
 }
 
 thread_local! {

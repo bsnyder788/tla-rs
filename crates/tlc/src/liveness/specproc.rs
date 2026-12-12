@@ -51,6 +51,11 @@ pub struct Processed {
     /// is inside the body of an operator of an INSTANCE with substitutions
     /// (`Specs.addSubsts`).
     pub prop_preds: std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
+    /// The location of the last initial predicate if it is a conjunct inside
+    /// the body of an operator of an INSTANCE with substitutions: Java wraps
+    /// it in a SubstInNode (`Specs.addSubsts`) located at the outermost
+    /// INSTANCE (the location of the simulator's initial-state action).
+    pub init_subst_loc: Option<(tla_front::ast::Span, u32)>,
 }
 
 pub type PErr = (i32, Vec<String>);
@@ -99,6 +104,8 @@ struct Proc<'a> {
     /// Depth of instance operators (with substitutions) entered while the
     /// behavior spec is processed.
     spec_subs: usize,
+    /// The INSTANCE of the outermost such operator (see `spec_subs`).
+    spec_subst_loc: Option<(tla_front::ast::Span, u32)>,
 }
 
 impl<'a> Proc<'a> {
@@ -219,6 +226,7 @@ impl<'a> Proc<'a> {
                     if let Some(body) = op.body.clone() {
                         let l = self.lv.op_level(*id, vec![]);
                         if l == 1 {
+                            self.out.init_subst_loc = None;
                             self.out.init_preds.push((ir.clone(), env.clone()));
                             return Ok(());
                         }
@@ -238,22 +246,20 @@ impl<'a> Proc<'a> {
                                 Err(_) => {}
                             }
                         }
-                        let inst = op.inst_action.is_some() as usize;
+                        let inst = self.enter_spec_inst(*id);
                         stack.push(name);
-                        self.spec_subs += inst;
                         let r = self.spec_formula(&body, &Env::empty(), stack);
-                        self.spec_subs -= inst;
+                        self.leave_spec_inst(inst);
                         stack.pop();
                         return r;
                     }
                 } else if let Some(body) = op.body.clone() {
-                    let inst = op.inst_action.is_some() as usize;
                     let e2 = bind_lazy(args, env);
                     let name = op.name.clone();
+                    let inst = self.enter_spec_inst(*id);
                     stack.push(name);
-                    self.spec_subs += inst;
                     let r = self.spec_formula(&body, &e2, stack);
-                    self.spec_subs -= inst;
+                    self.leave_spec_inst(inst);
                     stack.pop();
                     return r;
                 }
@@ -304,6 +310,11 @@ impl<'a> Proc<'a> {
         }
         let level = self.level(ir, env);
         if level <= 1 {
+            self.out.init_subst_loc = if self.spec_subs > 0 {
+                self.spec_subst_loc
+            } else {
+                None
+            };
             self.out.init_preds.push((ir.clone(), env.clone()));
         } else if level == 3 {
             self.push_temporal(ir, env, stack);
@@ -314,6 +325,28 @@ impl<'a> Proc<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Enter the body of operator `id` of the behavior spec (a SubstInNode
+    /// if it is defined in an INSTANCE with substitutions).
+    fn enter_spec_inst(&mut self, id: OpId) -> bool {
+        let inst = self.spec.ops[id]
+            .inst_action
+            .as_ref()
+            .map(|(_, sp, m)| (*sp, *m));
+        if inst.is_some() {
+            if self.spec_subs == 0 {
+                self.spec_subst_loc = inst;
+            }
+            self.spec_subs += 1;
+        }
+        inst.is_some()
+    }
+
+    fn leave_spec_inst(&mut self, inst: bool) {
+        if inst {
+            self.spec_subs -= 1;
+        }
     }
 
     fn push_temporal(&mut self, ir: &IrRef, env: &Env, stack: &[String]) {
@@ -507,8 +540,11 @@ impl<'a> Proc<'a> {
                 }
             }
             And(items) => {
+                // processConfigProps(conj.toString(), ...): a conjunct is
+                // named by its location.
                 for i in items {
-                    self.props(name, cname, i, env)?;
+                    let n = location(self.spec, i);
+                    self.props(&n, cname, i, env)?;
                 }
                 return Ok(());
             }
@@ -665,6 +701,7 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
         in_subs: false,
         subst_loc: None,
         spec_subs: 0,
+        spec_subst_loc: None,
     };
     p.invariants(&names.invariants)?;
 
@@ -683,10 +720,9 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
                 let body = spec.ops[id].body.clone();
                 if let Some(b) = body {
                     let mut stack = vec![];
-                    let inst = spec.ops[id].inst_action.is_some() as usize;
-                    p.spec_subs += inst;
+                    let inst = p.enter_spec_inst(id);
                     p.spec_formula(&b, &Env::empty(), &mut stack)?;
-                    p.spec_subs -= inst;
+                    p.leave_spec_inst(inst);
                 }
             }
             Def::Val(v) => {
@@ -716,7 +752,10 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
                         &["initial predicate", n],
                     ))
                 }
-                _ => p.out.init_preds.push((ir, Env::empty())),
+                _ => {
+                    p.out.init_subst_loc = None;
+                    p.out.init_preds.push((ir, Env::empty()))
+                }
             }
         }
         if let Some((n, r)) = &names.next {

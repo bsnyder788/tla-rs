@@ -1,0 +1,12 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to check equality of integer 1 with non-integer:
+{}
+Error: The behavior up to this point is:
+State 1: <Init line 19, col 5 to line 20, col 64 of module FingerprintExceptionHang>
+node_state = (A :> [set |-> {}] @@ B :> [set |-> {}])
+Progress: 2 states checked, 1 traces generated (trace length: mean=0, var(x)=0, sd=0)

@@ -1,0 +1,14 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Evaluating action property line 20, col 8 to line 20, col 21 of module SingleUser failed.
+Attempted to apply function:
+<<"INIT", "DONE">>
+to argument 3, which is not in the domain of the function.
+Error: The behavior up to this point is:
+State 1: <Init line 18, col 5 to line 18, col 30 of module MultiUser>
+State = <<"INIT", "INIT">>
+State 2: <StateMachine!Next(2) line 8, col 1 to line 8, col 41 of module Base>
+State = <<"INIT", "DONE">>
+The number of states generated: 42
+Simulation using seed 1 and aril 0
+Progress: 42 states checked, 41 traces generated (trace length: mean=0, var(x)=0, sd=0)

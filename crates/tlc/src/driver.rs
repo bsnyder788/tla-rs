@@ -1,7 +1,6 @@
 //! Command-line driver (port of `tlc2.TLC`): parses the spec and config,
 //! builds the model, runs the model checker, and prints TLC's messages.
 
-use crate::varc::VArc;
 use crate::checker::{location, split_actions, Checker, Model, Outcome};
 use crate::compile::{Compiler, Overrides, Spec};
 use crate::config::{self, CfgValue, ModelConfig};
@@ -13,6 +12,7 @@ use crate::liveness::specproc::{ConfigNames, NameRef};
 use crate::liveness::{self, level::has_free_locals, specproc, LiveCheck, LiveTool, TemporalPred};
 use crate::mp;
 use crate::value::Value;
+use crate::varc::VArc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1860,6 +1860,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         action_constraints: c.action_constraints,
         check_deadlock,
         fp: Fp64::new(opts.fp_index),
+        init_subst_loc: p.init_subst_loc,
     };
     crate::eval::runtime()
         .checker
@@ -3061,6 +3062,6 @@ pub fn spec_dir(p: &Path) -> PathBuf {
 
 /// `RecordValue(Action)` of the initial predicate.
 fn init_action_record(m: &crate::checker::Model) -> Value {
-    let (name, _, ir) = crate::simulate::init_action_info(&m.spec, &m.init);
+    let (name, _, ir) = crate::simulate::init_action_info(m);
     crate::simulate::action_record(&m.spec, name.as_deref(), Some(&ir))
 }
