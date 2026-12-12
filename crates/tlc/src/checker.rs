@@ -2282,18 +2282,17 @@ pub struct Stats {
     pub distinct: u64,
     pub left: u64,
     pub depth: u64,
-    pub outdegree: std::collections::BTreeMap<u32, u64>,
-    outdegree_small: [u64; 64],
+    /// Out-degree histogram. Java's Worker uses a
+    /// `FixedSizedBucketStatistics(32)`: out-degrees above 31 land in the
+    /// last (overflow) bucket, so the reported maximum is at most 31.
+    outdegree_small: [u64; 32],
 }
 
 impl Stats {
     #[inline]
     fn record_outdegree(&mut self, k: u32) {
-        if (k as usize) < self.outdegree_small.len() {
-            self.outdegree_small[k as usize] += 1;
-        } else {
-            *self.outdegree.entry(k).or_insert(0) += 1;
-        }
+        let i = (k as usize).min(self.outdegree_small.len() - 1);
+        self.outdegree_small[i] += 1;
     }
 
     fn outdegree_iter(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
@@ -2302,7 +2301,6 @@ impl Stats {
             .enumerate()
             .filter(|&(_, &v)| v > 0)
             .map(|(k, &v)| (k as u32, v))
-            .chain(self.outdegree.iter().map(|(&k, &v)| (k, v)))
     }
 }
 
@@ -2727,8 +2725,7 @@ impl Checker {
                 distinct: 0,
                 left: 0,
                 depth: 0,
-                outdegree: Default::default(),
-                outdegree_small: [0; 64],
+                outdegree_small: [0; 32],
             },
             live: None,
             live_multiplier: 1,
@@ -4068,9 +4065,6 @@ impl Checker {
                     self.stats.generated += st.generated;
                     for (i, &v) in st.outdegree_small.iter().enumerate() {
                         self.stats.outdegree_small[i] += v;
-                    }
-                    for (k, v) in st.outdegree {
-                        *self.stats.outdegree.entry(k).or_insert(0) += v;
                     }
                 }
                 Err(p) => std::panic::resume_unwind(p),

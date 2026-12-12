@@ -2577,10 +2577,13 @@ fn setup_liveness(built: &Built, opts: &Options) -> Result<Option<LiveCheck>, i3
         &built.temporals,
         &built.implied_temporals,
     ) {
-        Ok(o) => o,
+        Ok(Some(o)) => {
+            mp::print_message(ec::TLC_LIVE_IMPLIED, &[o.len().to_string()]);
+            o
+        }
+        Ok(None) => vec![],
         Err(e) => return Err(liveness::report_error(&e)),
     };
-    mp::print_message(ec::TLC_LIVE_IMPLIED, &[oss.len().to_string()]);
     let tool = LiveTool {
         spec: m.spec.clone(),
         init: m.init.clone(),

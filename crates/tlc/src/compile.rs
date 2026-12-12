@@ -766,6 +766,7 @@ impl<'a> Compiler<'a> {
                         defs.push(LetDef {
                             name: String::new(),
                             arity: 0,
+                            params: vec![],
                             body: ir,
                             fcn: None,
                         });
@@ -1173,6 +1174,7 @@ impl<'a> Compiler<'a> {
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: params.len(),
+                                params: params.iter().map(|p| p.name().to_string()).collect(),
                                 body: ir,
                                 fcn: None,
                             });
@@ -1195,6 +1197,7 @@ impl<'a> Compiler<'a> {
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: 0,
+                                params: vec![],
                                 body: placeholder,
                                 fcn: Some((bs, ir)),
                             });
@@ -1216,6 +1219,7 @@ impl<'a> Compiler<'a> {
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: 0,
+                                params: vec![],
                                 body: placeholder,
                                 fcn: None,
                             });

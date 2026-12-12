@@ -183,6 +183,8 @@ pub enum PathElem {
 pub struct LetDef {
     pub name: String,
     pub arity: usize,
+    /// Names of the parameters (`OpDefNode.getParams()`).
+    pub params: Vec<String>,
     pub body: IrRef,
     /// Recursive function definition `f[x \in S] == e` (bounds, body).
     pub fcn: Option<(Vec<BoundIr>, IrRef)>,

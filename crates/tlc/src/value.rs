@@ -3463,7 +3463,7 @@ fn non_eq_err_plain(a: &Value, b: &Value) -> EvalError {
         Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
         _ => format!(
             "Attempted to check equality of the set {} with the value:\n{}",
-            ppr(a),
+            set_ppr(a),
             ppr(b)
         ),
     };
@@ -3517,11 +3517,23 @@ fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
         Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
         _ => format!(
             "Attempted to compare the set {} with the value:\n{}",
-            ppr(a),
+            set_ppr(a),
             ppr(b)
         ),
     };
     EvalError::new(msg)
+}
+
+/// The set `a` of a failed `equals`/`compareTo`: `IntervalValue` converts
+/// itself (`toSetEnum()`) and the `SetEnumValue` reports the error.
+#[cold]
+fn set_ppr(a: &Value) -> String {
+    match a {
+        Value::Interval(lo, hi) => {
+            ppr(&Value::Set(VArc::new((*lo..=*hi).map(Value::Int).collect())))
+        }
+        _ => ppr(a),
+    }
 }
 
 fn has_interval_domain(v: &Value) -> bool {
