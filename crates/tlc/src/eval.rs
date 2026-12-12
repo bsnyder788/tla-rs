@@ -3088,6 +3088,19 @@ fn apply_value(ctx: &Ctx, ir: &IrRef, fv: Value, arg: &Value) -> VResult<Value> 
     fv.apply(arg).map_err(|e| select_err(ctx, ir, &fv, e))
 }
 
+/// `RecordValue.apply`'s error for a missing field `a` of the record `fv`.
+#[cold]
+#[inline(never)]
+fn record_miss(fv: &Value, a: &IrKind) -> EvalError {
+    match a {
+        IrKind::Lit(v) => match fv.apply(v) {
+            Err(e) => e,
+            Ok(_) => unreachable!("record_miss of an existing field"),
+        },
+        _ => unreachable!(),
+    }
+}
+
 /// The error `e` of applying `fv` in `ir`: Tool OPCODE_rs (`r.a`, compiled
 /// to an application to a string literal spanning the whole expression)
 /// reports a missing field of a record itself, with the location.
@@ -3256,11 +3269,12 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
                     if let Some(i) = r.names.iter().position(|n| n == field) {
                         return Ok(r.values[i].clone());
                     }
+                    return Err(select_err(ctx, ir, fv, record_miss(fv, &a.kind)));
                 }
             }
             if fv.is_fcn_like() {
                 match &a.kind {
-                    Lit(v) => return fv.apply(v).map_err(|e| select_err(ctx, ir, fv, e)),
+                    Lit(v) => return fv.apply(v),
                     Local(k) => {
                         if let SlotRef::Val(v) = env.resolved(*k) {
                             return fv.apply(v);
@@ -3282,12 +3296,13 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
                     if let Some(i) = r.names.iter().position(|n| n == field) {
                         return Ok(r.values[i].clone());
                     }
+                    return Err(select_err(ctx, ir, &fv, record_miss(&fv, &a.kind)));
                 }
             }
             if !fv.is_fcn_like() {
                 return Err(non_fcn_err(ctx, ir, &fv));
             }
-            return fv.apply(v).map_err(|e| select_err(ctx, ir, &fv, e));
+            return fv.apply(v);
         }
         let arg = eval(ctx, a, env)?;
         let fv = eval(ctx, f, env)?;
