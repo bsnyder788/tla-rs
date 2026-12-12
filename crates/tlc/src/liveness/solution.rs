@@ -15,6 +15,10 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct TemporalPred {
     pub name: String,
+    /// The PROPERTY (or INVARIANT) of the configuration it comes from:
+    /// `Action.getName()` of `new Action(.., configName)` (`TLCGet("spec")`),
+    /// where `name` is what error messages print.
+    pub cname: String,
     pub ir: IrRef,
     pub env: Env,
 }

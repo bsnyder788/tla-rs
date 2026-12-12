@@ -169,6 +169,7 @@ impl<'a> Proc<'a> {
                     let ir = self.spec.ops[id].body.clone().unwrap_or(ir);
                     self.out.invariants.push(TemporalPred {
                         name: name.clone(),
+                        cname: name.clone(),
                         ir,
                         env: Env::empty(),
                     });
@@ -191,6 +192,7 @@ impl<'a> Proc<'a> {
                     }
                     self.out.invariants.push(TemporalPred {
                         name: name.clone(),
+                        cname: name.clone(),
                         ir: e,
                         env: Env::empty(),
                     });
@@ -353,6 +355,7 @@ impl<'a> Proc<'a> {
         let is_prop = stack.iter().any(|n| self.props.contains(n));
         self.out.temporals.push(TemporalPred {
             name: location(self.spec, ir),
+            cname: String::new(),
             ir: ir.clone(),
             env: env.clone(),
         });
@@ -553,6 +556,7 @@ impl<'a> Proc<'a> {
                 if let BoxAction(..) = &arg.kind {
                     self.out.implied_actions.push(TemporalPred {
                         name: name.into(),
+                        cname: cname.into(),
                         ir: arg.clone(),
                         env: env.clone(),
                     });
@@ -563,12 +567,14 @@ impl<'a> Proc<'a> {
                     };
                     self.out.invariants.push(TemporalPred {
                         name: n,
+                        cname: cname.into(),
                         ir: arg.clone(),
                         env: env.clone(),
                     });
                 } else {
                     self.out.implied_temporals.push(TemporalPred {
                         name: cname.into(),
+                        cname: cname.into(),
                         ir: ir.clone(),
                         env: env.clone(),
                     });
@@ -582,12 +588,14 @@ impl<'a> Proc<'a> {
             self.note_subst(ir);
             self.out.implied_inits.push(TemporalPred {
                 name: name.into(),
+                cname: cname.into(),
                 ir: ir.clone(),
                 env: env.clone(),
             });
         } else if level == 3 {
             self.out.implied_temporals.push(TemporalPred {
                 name: cname.into(),
+                cname: cname.into(),
                 ir: ir.clone(),
                 env: env.clone(),
             });

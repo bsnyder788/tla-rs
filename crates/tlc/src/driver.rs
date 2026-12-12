@@ -914,6 +914,9 @@ pub struct Built {
     pub debug_init_action: Option<IrRef>,
     /// See `Processed::prop_preds` (coverage).
     pub prop_preds: std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
+    /// `TLCGet("spec")` names (`TemporalPred::cname`) of the model's
+    /// invariants, implied inits and implied actions.
+    pub spec_names: Arc<[Vec<String>; 3]>,
 }
 
 /// Parsed and compiled spec with the configuration names resolved.
@@ -1831,6 +1834,12 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             .map(|t| (t.name.clone(), t.ir.clone(), t.env.clone()))
             .collect()
     };
+    let cnames = |v: &[TemporalPred]| -> Vec<String> { v.iter().map(|t| t.cname.clone()).collect() };
+    let spec_names = Arc::new([
+        cnames(&p.invariants),
+        cnames(&p.implied_inits),
+        cnames(&p.implied_actions),
+    ]);
     let check_deadlock = opts.check_deadlock && c.cfg.get_check_deadlock();
     let spec_name = c.cfg.get_spec().to_string();
     let spec_loc = spec
@@ -1878,6 +1887,7 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         debug_next,
         debug_init_action,
         prop_preds: p.prop_preds,
+        spec_names,
     })
 }
 
@@ -2318,6 +2328,7 @@ fn spec_info_value(
     model: &crate::checker::Model,
     temporals: &[TemporalPred],
     implied_temporals: &[TemporalPred],
+    spec_names: &[Vec<String>; 3],
     opts: &Options,
 ) -> Value {
     let m = model;
@@ -2369,11 +2380,15 @@ fn spec_info_value(
             None => rec,
         }
     };
-    let named = |v: &[(String, IrRef, Env)], roots: Vec<u32>| {
+    // RecordValue(Action): the Action's name is the configuration's name.
+    let named = |v: &[(String, IrRef, Env)], names: &[String], roots: Vec<u32>| {
         set(v
             .iter()
             .enumerate()
-            .map(|(i, (n, ir, _))| prop(action_record(spec, Some(n), &body(ir)), &roots, i))
+            .map(|(i, (n, ir, _))| {
+                let n = names.get(i).unwrap_or(n);
+                prop(action_record(spec, Some(n), &body(ir)), &roots, i)
+            })
             .collect())
     };
     let temporal = |v: &[TemporalPred], named: bool| {
@@ -2433,11 +2448,11 @@ fn spec_info_value(
         (k("temporals"), temporal(temporals, false)),
         (
             k("invariants"),
-            named(&m.invariants, covm(&|m| m.invariants.clone())),
+            named(&m.invariants, &spec_names[0], covm(&|m| m.invariants.clone())),
         ),
         (
             k("impliedinits"),
-            named(&m.implied_inits, covm(&|m| m.implied_inits.clone())),
+            named(&m.implied_inits, &spec_names[1], covm(&|m| m.implied_inits.clone())),
         ),
         (k("impliedtemporals"), temporal(implied_temporals, true)),
         (
@@ -2471,7 +2486,7 @@ fn spec_info_value(
         ),
         (
             k("impliedactions"),
-            named(&m.implied_actions, covm(&|m| m.implied_actions.clone())),
+            named(&m.implied_actions, &spec_names[2], covm(&|m| m.implied_actions.clone())),
         ),
     ])
 }
@@ -2533,6 +2548,7 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         &built.model,
         &built.temporals,
         &built.implied_temporals,
+        &built.spec_names,
         opts,
     ));
     // With coverage, the counts of TLCGet("spec") are those at the time of
@@ -2541,13 +2557,14 @@ pub fn setup_features(built: &Built, opts: &Options) -> Result<(), (i32, Vec<Str
         .spec_info_fn
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = if crate::coverage::on() {
-        let (m, t, it, o) = (
+        let (m, t, it, sn, o) = (
             built.model.clone(),
             built.temporals.clone(),
             built.implied_temporals.clone(),
+            built.spec_names.clone(),
             opts.clone(),
         );
-        Some(Arc::new(move || spec_info_value(&m, &t, &it, &o)))
+        Some(Arc::new(move || spec_info_value(&m, &t, &it, &sn, &o)))
     } else {
         None
     };

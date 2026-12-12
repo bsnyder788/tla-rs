@@ -191,7 +191,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   escape `Simulator.simulate` to `TLC.process` (EC.GENERAL, no summary, no
   postcondition; with `-continue` too). Property conjuncts are named by their
   location (`processConfigProps(conj.toString(), ..)`, e.g. "Action property
-  line 20, col 8 to line 20, col 21 of module SingleUser"), and an initial
+  line 20, col 8 to line 20, col 21 of module SingleUser"; `TLCGet("spec")`
+  names them by the PROPERTY, `new Action(.., configName)`), and an initial
   predicate inside an INSTANCE with substitutions is located at that
   INSTANCE (the SubstInNode of `Specs.addSubsts`; the simulator's initial
   state label). Tests: `tests/simulation_reporting.rs`.
