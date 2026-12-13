@@ -1281,7 +1281,25 @@ static TEST_PERIODIC_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 pub fn set_test_stop_after_distinct(n: u64, time_bound: bool) {
     TEST_STOP_TIME_BOUND.store(time_bound, Ordering::SeqCst);
+    TEST_STOP_AFTER_CHECKPOINT.store(false, Ordering::SeqCst);
     TEST_STOP_AFTER_DISTINCT.store(n, Ordering::SeqCst);
+}
+
+/// Test hook: [`set_test_stop_after_distinct`]'s stop is delayed until a
+/// checkpoint has completed (so a test of periodic checkpoints doesn't
+/// depend on how many states the workers explore before the first periodic
+/// tick). Call after `set_test_stop_after_distinct`.
+static TEST_STOP_AFTER_CHECKPOINT: AtomicBool = AtomicBool::new(false);
+static TEST_CHECKPOINT_TAKEN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_test_stop_after_checkpoint(on: bool) {
+    TEST_CHECKPOINT_TAKEN.store(false, Ordering::SeqCst);
+    TEST_STOP_AFTER_CHECKPOINT.store(on, Ordering::SeqCst);
+}
+
+/// A checkpoint was completed (for [`set_test_stop_after_checkpoint`]).
+pub fn note_test_checkpoint() {
+    TEST_CHECKPOINT_TAKEN.store(true, Ordering::SeqCst);
 }
 
 /// Is [`set_test_stop_after_distinct`]'s hook armed?
@@ -1294,7 +1312,10 @@ pub fn test_stop_armed() -> bool {
 #[inline]
 pub fn test_stop_due(distinct: u64) -> bool {
     let n = TEST_STOP_AFTER_DISTINCT.load(Ordering::Relaxed);
-    n != 0 && distinct >= n
+    n != 0
+        && distinct >= n
+        && (!TEST_STOP_AFTER_CHECKPOINT.load(Ordering::Relaxed)
+            || TEST_CHECKPOINT_TAKEN.load(Ordering::Relaxed))
 }
 
 /// Disarm the stop hook; returns whether the stop counts as time-bound.
