@@ -2364,6 +2364,58 @@ pub mod callstack {
     pub fn enabled() -> bool {
         super::HOOKS.load(Ordering::Relaxed) & super::HOOK_CALLSTACK != 0
     }
+
+    type InstFrames = std::collections::HashMap<usize, IrRef>;
+    static INST_FRAMES: std::sync::RwLock<Option<std::sync::Arc<InstFrames>>> =
+        std::sync::RwLock::new(None);
+
+    /// Register the expressions TLC evaluates as the body of a `SubstInNode`
+    /// (the definitions of an INSTANCE'd module with declarations, and the
+    /// properties found inside them, `Specs.addSubsts`), with the location
+    /// of the INSTANCE: `CallStackTool` records the `SubstInNode` as a frame
+    /// of its own around the body.
+    pub fn set_inst_frames(
+        spec: &crate::compile::Spec,
+        preds: &std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
+    ) {
+        let mut frames: std::collections::HashMap<(tla_front::ast::Span, u32), IrRef> =
+            std::collections::HashMap::new();
+        let mut frame = |sp: tla_front::ast::Span, m: u32| {
+            frames
+                .entry((sp, m))
+                .or_insert_with(|| {
+                    crate::ir::Ir::new(
+                        crate::ir::IrKind::Lit(crate::value::Value::Bool(true)),
+                        sp,
+                        m,
+                    )
+                })
+                .clone()
+        };
+        let mut map = InstFrames::new();
+        for op in &spec.ops {
+            if let (Some((_, sp, m)), Some(b)) = (&op.inst_action, &op.body) {
+                if op.fcn.is_none() {
+                    map.insert(std::sync::Arc::as_ptr(b) as *const u8 as usize, frame(*sp, *m));
+                }
+            }
+        }
+        for (&k, l) in preds {
+            if let Some((sp, m)) = l {
+                map.entry(k).or_insert_with(|| frame(*sp, *m));
+            }
+        }
+        *INST_FRAMES.write().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(map));
+    }
+
+    /// The `SubstInNode` frame around `ir` (see [`set_inst_frames`]).
+    #[cold]
+    pub fn inst_frame(ir: &IrRef) -> Option<IrRef> {
+        let g = INST_FRAMES.read().unwrap_or_else(|e| e.into_inner());
+        g.as_ref()?
+            .get(&(std::sync::Arc::as_ptr(ir) as *const u8 as usize))
+            .cloned()
+    }
     pub fn start() {
         STACK.with(|s| s.borrow_mut().clear());
         FROZEN.with(|f| f.set(false));
@@ -2653,6 +2705,10 @@ fn eval_hooked(ctx: &Ctx, ir: &IrRef, env: &Env, hooks: u8) -> VResult<Value> {
 #[cold]
 #[inline(never)]
 fn eval_callstack(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    let subst = callstack::inst_frame(ir);
+    if let Some(f) = &subst {
+        callstack::push(f);
+    }
     callstack::push(ir);
     // The CallStackTool replay counts too (it shares the cost model).
     let r = if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
@@ -2664,8 +2720,16 @@ fn eval_callstack(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Ok(v) => {
             fpsrc::record(ir, v);
             callstack::pop();
+            if subst.is_some() {
+                callstack::pop();
+            }
         }
-        Err(e) => callstack::on_error(e),
+        Err(e) => {
+            callstack::on_error(e);
+            if subst.is_some() {
+                callstack::on_error(e);
+            }
+        }
     }
     r
 }
@@ -3049,7 +3113,42 @@ fn apply_value(ctx: &Ctx, ir: &IrRef, fv: Value, arg: &Value) -> VResult<Value> 
     if !fv.is_fcn_like() {
         return Err(non_fcn_err(ctx, ir, &fv));
     }
-    fv.apply(arg)
+    fv.apply(arg).map_err(|e| select_err(ctx, ir, &fv, e))
+}
+
+/// `RecordValue.apply`'s error for a missing field `a` of the record `fv`.
+#[cold]
+#[inline(never)]
+fn record_miss(fv: &Value, a: &IrKind) -> EvalError {
+    match a {
+        IrKind::Lit(v) => match fv.apply(v) {
+            Err(e) => e,
+            Ok(_) => unreachable!("record_miss of an existing field"),
+        },
+        _ => unreachable!(),
+    }
+}
+
+/// The error `e` of applying `fv` in `ir`: Tool OPCODE_rs (`r.a`, compiled
+/// to an application to a string literal spanning the whole expression)
+/// reports a missing field of a record itself, with the location.
+#[cold]
+#[inline(never)]
+pub(crate) fn select_err(ctx: &Ctx, ir: &IrRef, fv: &Value, e: EvalError) -> EvalError {
+    if let (Value::Record(r), IrKind::FunApp(_, a)) = (fv, &ir.kind) {
+        if let IrKind::Lit(f @ Value::Str(s)) = &a.kind {
+            // A FcnRcdValue (`r.fcn`) reports FcnRcdValue.apply's error.
+            if a.span == ir.span && !r.fcn && !r.names.contains(s) {
+                return gen_err(format!(
+                    "Attempted to select nonexistent field {} from the record\n{}\n{}",
+                    ppr(f),
+                    ppr(fv),
+                    crate::checker::location(ctx.spec, ir)
+                ));
+            }
+        }
+    }
+    e
 }
 
 /// The domain and cost model of a lazily represented function without
@@ -3199,6 +3298,7 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
                     if let Some(i) = r.names.iter().position(|n| n == field) {
                         return Ok(r.values[i].clone());
                     }
+                    return Err(select_err(ctx, ir, fv, record_miss(fv, &a.kind)));
                 }
             }
             if fv.is_fcn_like() {
@@ -3225,6 +3325,7 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
                     if let Some(i) = r.names.iter().position(|n| n == field) {
                         return Ok(r.values[i].clone());
                     }
+                    return Err(select_err(ctx, ir, &fv, record_miss(&fv, &a.kind)));
                 }
             }
             if !fv.is_fcn_like() {
@@ -3344,10 +3445,26 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         },
         PrimedVar(i) => match ctx.s1.get(*i) {
             Some(v) => Ok(v.clone()),
-            None => Err(EvalError::assert_code(
-                crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
-                vec![ctx.spec.vars[*i].to_string(), crate::checker::location(ctx.spec, ir)],
-            )),
+            // Tool.evalPrime evaluates the variable (located without the
+            // prime) in the next state.
+            None => {
+                let name = ctx.spec.vars[*i].to_string();
+                let sp = ir.span;
+                let var = crate::ir::Ir::new(
+                    Lit(Value::Bool(true)),
+                    tla_front::ast::Span {
+                        line: sp.line,
+                        col: sp.col,
+                        end_line: sp.line,
+                        end_col: sp.col + name.chars().count() as u32,
+                    },
+                    ir.module,
+                );
+                Err(EvalError::assert_code(
+                    crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
+                    vec![name, crate::checker::location(ctx.spec, &var)],
+                ))
+            }
         },
         Prime(e) => {
             let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
@@ -3579,6 +3696,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
         }
         Fail(m) => Err(EvalError::new(m.clone())),
+        StackOverflow(call) => eval_cyclic_redefinition(ctx, call.as_ref(), env),
         ChooseUnbounded(_) => Err(gen_err(format!(
             "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\n{}",
             crate::checker::location(ctx.spec, ir)
@@ -3693,10 +3811,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             // Tool.evalAppl OPCODE_fa: the function first, then the argument.
             let fv = eval(ctx, f, env)?;
             let arg = eval(ctx, a, env)?;
-            if !fv.is_fcn_like() {
-                return Err(non_fcn_err(ctx, ir, &fv));
-            }
-            fv.apply(&arg)
+            apply_value(ctx, ir, fv, &arg)
         }
         FunApp(f, a) => {
             let arg = eval(ctx, a, env)?;
@@ -3705,7 +3820,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             if let Var(i) = &f.kind {
                 if let Some(fv) = ctx.s0.get(*i) {
                     if fv.is_fcn_like() {
-                        return fv.apply(&arg);
+                        return fv.apply(&arg).map_err(|e| select_err(ctx, ir, fv, e));
                     }
                 }
             }
@@ -3727,11 +3842,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 return eval(ctx, body, &e);
             }
             let fv = eval(ctx, f, env)?;
-            if !fv.is_fcn_like() {
-                // Tool.evalAppl OPCODE_fa
-                return Err(non_fcn_err(ctx, ir, &fv));
-            }
-            fv.apply(&arg)
+            // Tool.evalAppl OPCODE_fa
+            apply_value(ctx, ir, fv, &arg)
         }
         Record(shape, vals) => {
             let mut values = Vec::with_capacity(vals.len());
@@ -4822,4 +4934,50 @@ fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) 
         return eval_builtin_slice(ctx, ir, b, &vals);
     }
     eval_builtin_general(ctx, ir, b, args, env)
+}
+
+/// How deeply the calls of a cyclic redefinition ([`IrKind::StackOverflow`])
+/// may nest before evaluating them raises Java's `StackOverflowError`
+/// (Java's limit is its thread stack; this keeps well inside the port's
+/// smallest evaluation stack, the 8 MB main thread).
+pub const CYCLIC_REDEFINITION_DEPTH: u32 = 1000;
+
+thread_local! {
+    static CYCLIC_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One nesting level of a cyclic redefinition's recursive call (shared by
+/// evaluation and the state enumerators); restores the depth when dropped.
+pub struct CyclicRedefinitionGuard(u32);
+
+impl Drop for CyclicRedefinitionGuard {
+    fn drop(&mut self) {
+        CYCLIC_DEPTH.with(|c| c.set(self.0));
+    }
+}
+
+/// Enter the recursive call of a cyclic redefinition: the call to evaluate
+/// (or enumerate) and the guard of its nesting level, or Java's
+/// `StackOverflowError` when there is no call or it nests too deeply.
+#[cold]
+#[inline(never)]
+pub fn cyclic_redefinition_enter(
+    call: Option<&IrRef>,
+) -> VResult<(&IrRef, CyclicRedefinitionGuard)> {
+    let Some(call) = call else {
+        return Err(EvalError::stack_overflow());
+    };
+    let d = CYCLIC_DEPTH.with(|c| c.get());
+    if d >= CYCLIC_REDEFINITION_DEPTH {
+        return Err(EvalError::stack_overflow());
+    }
+    CYCLIC_DEPTH.with(|c| c.set(d + 1));
+    Ok((call, CyclicRedefinitionGuard(d)))
+}
+
+#[cold]
+#[inline(never)]
+fn eval_cyclic_redefinition(ctx: &Ctx, call: Option<&IrRef>, env: &Env) -> VResult<Value> {
+    let (call, _g) = cyclic_redefinition_enter(call)?;
+    eval(ctx, call, env)
 }

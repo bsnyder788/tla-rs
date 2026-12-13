@@ -1,6 +1,5 @@
 //! Breadth-first model checker (port of `tlc2.tool.ModelChecker` / `Worker`).
 
-use crate::varc::VArc;
 use crate::compile::Spec;
 use crate::ec;
 use crate::enumerate::{init_states, next_states};
@@ -9,6 +8,7 @@ use crate::fp64::Fp64;
 use crate::ir::*;
 use crate::mp;
 use crate::value::*;
+use crate::varc::VArc;
 use std::collections::{HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -1582,10 +1582,12 @@ fn permute_fast(v: &Value, perm: &FastPerm) -> VResult<Option<Value>> {
                     }
                     match (dom, vals) {
                         (None, None) => Ok(None),
-                        (None, Some(values)) => Ok(Some(Value::Fcn(VArc::new(crate::value::Fcn {
-                            domain: f.domain.clone(),
-                            values,
-                        })))),
+                        (None, Some(values)) => {
+                            Ok(Some(Value::Fcn(VArc::new(crate::value::Fcn {
+                                domain: f.domain.clone(),
+                                values,
+                            }))))
+                        }
                         (Some(d), Some(v)) => Ok(Some(make_fcn(d, v)?)),
                         (Some(d), None) => Ok(Some(make_fcn(d, f.values.clone())?)),
                     }
@@ -2312,18 +2314,17 @@ pub struct Stats {
     pub distinct: u64,
     pub left: u64,
     pub depth: u64,
-    pub outdegree: std::collections::BTreeMap<u32, u64>,
-    outdegree_small: [u64; 64],
+    /// Out-degree histogram. Java's Worker uses a
+    /// `FixedSizedBucketStatistics(32)`: out-degrees above 31 land in the
+    /// last (overflow) bucket, so the reported maximum is at most 31.
+    outdegree_small: [u64; 32],
 }
 
 impl Stats {
     #[inline]
     fn record_outdegree(&mut self, k: u32) {
-        if (k as usize) < self.outdegree_small.len() {
-            self.outdegree_small[k as usize] += 1;
-        } else {
-            *self.outdegree.entry(k).or_insert(0) += 1;
-        }
+        let i = (k as usize).min(self.outdegree_small.len() - 1);
+        self.outdegree_small[i] += 1;
     }
 
     fn outdegree_iter(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
@@ -2332,7 +2333,6 @@ impl Stats {
             .enumerate()
             .filter(|&(_, &v)| v > 0)
             .map(|(k, &v)| (k as u32, v))
-            .chain(self.outdegree.iter().map(|(&k, &v)| (k, v)))
     }
 }
 
@@ -2480,18 +2480,32 @@ struct LabelGuard {
 }
 
 fn label_guard(spec: &Arc<Spec>, a: &Action) -> Option<LabelGuard> {
-    let IrKind::And(items) = &a.ir.kind else { return None };
-    let IrKind::Eq(app, lit) = &items.first()?.kind else { return None };
-    let IrKind::FunApp(f, x) = &app.kind else { return None };
-    let IrKind::Var(var) = f.kind else { return None };
-    let IrKind::Lit(Value::Str(label)) = &lit.kind else { return None };
+    let IrKind::And(items) = &a.ir.kind else {
+        return None;
+    };
+    let IrKind::Eq(app, lit) = &items.first()?.kind else {
+        return None;
+    };
+    let IrKind::FunApp(f, x) = &app.kind else {
+        return None;
+    };
+    let IrKind::Var(var) = f.kind else {
+        return None;
+    };
+    let IrKind::Lit(Value::Str(label)) = &lit.kind else {
+        return None;
+    };
     if x.uses_state() || x.is_primed() {
         return None;
     }
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
     let key = crate::debug::without(|| eval(&ctx, x, &a.env)).ok()?;
     key.make_immortal();
-    Some(LabelGuard { var, key, label: *label })
+    Some(LabelGuard {
+        var,
+        key,
+        label: *label,
+    })
 }
 
 /// Whether the action of `g` certainly has no successor from `s`: `f[k]` is a string other
@@ -2757,8 +2771,7 @@ impl Checker {
                 distinct: 0,
                 left: 0,
                 depth: 0,
-                outdegree: Default::default(),
-                outdegree_small: [0; 64],
+                outdegree_small: [0; 32],
             },
             live: None,
             live_multiplier: 1,
@@ -3349,7 +3362,10 @@ impl Checker {
             }
         }
         let fp = skip_to(x, from, (pf.prefix[n], pf.ends[n]));
-        debug_assert_eq!(Ok(fp), state_fingerprint(&self.m.spec, fp64, s).map_err(|_| ()));
+        debug_assert_eq!(
+            Ok(fp),
+            state_fingerprint(&self.m.spec, fp64, s).map_err(|_| ())
+        );
         Ok(fp)
     }
 
@@ -3777,6 +3793,20 @@ impl Checker {
                     match self.do_init_state(st, true) {
                         Ok(_) => Ok(true),
                         Err(f) => {
+                            // DoInitFunctor rethrows the exception through the
+                            // frames of the initial predicate being enumerated:
+                            // CallStackTool freezes the stack with them (an
+                            // error inside an evaluation froze it already).
+                            // (A FingerprintException is caught by the functor's
+                            // `catch (Throwable)`, rethrown only after the init
+                            // states: the frames are gone.)
+                            let fp_failed = f
+                                .1
+                                .as_ref()
+                                .is_some_and(|s| state_fingerprint(&spec, &self.m.fp, s).is_err());
+                            if f.0.is_stateful() && !fp_failed {
+                                crate::eval::callstack::freeze();
+                            }
                             replay_failed = true;
                             replay_err = Some(f);
                             Ok(false)
@@ -3868,8 +3898,16 @@ impl Checker {
 
         // ---- BFS
         self.bfs_actions = Arc::new(self.m.actions.clone());
-        let guards: Vec<Option<LabelGuard>> = self.bfs_actions.iter().map(|a| label_guard(&self.m.spec, a)).collect();
-        self.bfs_ctx = Arc::new((self.m.spec.clone(), self.bfs_actions.clone(), Arc::new(guards)));
+        let guards: Vec<Option<LabelGuard>> = self
+            .bfs_actions
+            .iter()
+            .map(|a| label_guard(&self.m.spec, a))
+            .collect();
+        self.bfs_ctx = Arc::new((
+            self.m.spec.clone(),
+            self.bfs_actions.clone(),
+            Arc::new(guards),
+        ));
         self.periodic.next = Some(
             std::time::Instant::now()
                 + std::time::Duration::from_millis(
@@ -4023,7 +4061,11 @@ impl Checker {
                 let mut wk = Checker::new(self.m.clone());
                 wk.workers = n;
                 wk.bfs_actions = self.bfs_actions.clone();
-                wk.bfs_ctx = Arc::new((wk.m.spec.clone(), wk.bfs_actions.clone(), self.bfs_ctx.2.clone()));
+                wk.bfs_ctx = Arc::new((
+                    wk.m.spec.clone(),
+                    wk.bfs_actions.clone(),
+                    self.bfs_ctx.2.clone(),
+                ));
                 wk.pick = self.pick.clone();
                 wk.par = Some(view(w, true));
                 wk.has_trace_ctx = tlcext;
@@ -4122,9 +4164,6 @@ impl Checker {
                     for (i, &v) in st.outdegree_small.iter().enumerate() {
                         self.stats.outdegree_small[i] += v;
                     }
-                    for (k, v) in st.outdegree {
-                        *self.stats.outdegree.entry(k).or_insert(0) += v;
-                    }
                 }
                 Err(p) => std::panic::resume_unwind(p),
             }
@@ -4158,7 +4197,8 @@ impl Checker {
         'outer: loop {
             self.flush_traces();
             let got = if let Some(p) = &mut self.par {
-                p.sh.queue.exchange_batch(&mut p.out, DEQUEUE_BATCH, &mut inbox)
+                p.sh.queue
+                    .exchange_batch(&mut p.out, DEQUEUE_BATCH, &mut inbox)
             } else {
                 sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox)
             };
@@ -4595,8 +4635,10 @@ impl Checker {
                 }
                 self.queue.push_back((s.clone(), idx, 1, fp));
                 if let Some(live) = self.live.as_mut() {
+                    // DoInitFunctor: an exception of liveCheck.addInitState is
+                    // the initial state's failure (TLC_INITIAL_STATE, replay).
                     if let Err(e) = crate::debug::without(|| live.add_init_state(&s, fp)) {
-                        return Ok(Some(Outcome::Error(crate::liveness::report_error(&e))));
+                        return Err(fail(e, &s));
                     }
                 }
             }
@@ -4970,6 +5012,10 @@ impl Checker {
         let code = e.code.unwrap_or(ec::GENERAL);
         report_failure(&e);
         self.print_trace(cur_idx, cur, None)?;
+        if e.is_stack_overflow() {
+            // No CallStackTool replay (see next_failed_inner).
+            return Ok(Outcome::Error(code));
+        }
         if deadlocked {
             // Worker.run then finds no successor: doNextSetErr(curState, null,
             // .., TLC_DEADLOCK_REACHED) reports nothing (the error state is
@@ -5001,6 +5047,11 @@ impl Checker {
         self.print_trace(cur_idx, &cur[..], succ.as_deref())?;
         if fp_succ {
             report_failure(&e);
+        }
+        if e.is_stack_overflow() {
+            // doNextFailed: a StackOverflowError is kept (setErrState with
+            // keepCallStack = false), so there is no CallStackTool replay.
+            return Ok(Outcome::Error(code));
         }
         self.after_next_failed(cur, cur_idx, code, live_set)
     }
@@ -5266,11 +5317,7 @@ impl Checker {
             if obs > 0 {
                 let min = self.stats.outdegree_iter().next().unwrap().0;
                 let max = self.stats.outdegree_iter().last().unwrap().0;
-                let sum: u64 = self
-                    .stats
-                    .outdegree_iter()
-                    .map(|(k, v)| k as u64 * v)
-                    .sum();
+                let sum: u64 = self.stats.outdegree_iter().map(|(k, v)| k as u64 * v).sum();
                 let mean = sum as f64 / obs as f64;
                 let pos = (obs as f64 * 0.95) as u64;
                 let mut cnt = 0;

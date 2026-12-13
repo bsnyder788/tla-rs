@@ -183,6 +183,8 @@ pub enum PathElem {
 pub struct LetDef {
     pub name: String,
     pub arity: usize,
+    /// Names of the parameters (`OpDefNode.getParams()`).
+    pub params: Vec<String>,
     pub body: IrRef,
     /// Recursive function definition `f[x \in S] == e` (bounds, body).
     pub fcn: Option<(Vec<BoundIr>, IrRef)>,
@@ -244,6 +246,16 @@ pub enum IrKind {
     /// An expression TLC compiles but cannot evaluate (e.g. an unbounded
     /// quantifier): evaluating it raises `Assert.fail(msg)`.
     Fail(String),
+    /// A cyclic redefinition `F <- RF` referenced in RF's own definition
+    /// (without `-Dtlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions`):
+    /// TLC resolves the reference to RF again and recurses until a
+    /// `StackOverflowError`. Evaluating this evaluates the recursive call
+    /// of RF (`None` if it cannot be formed: raise at once) and raises the
+    /// `StackOverflowError` when these calls nest deeper than
+    /// `eval::CYCLIC_REDEFINITION_DEPTH`. Structural passes (action and
+    /// subscript collection, coverage) treat it as a leaf, as Java's
+    /// recursion through them overflows unconditionally.
+    StackOverflow(Option<IrRef>),
     SetEnum(Vec<IrRef>),
     SetFilter(BoundIr, IrRef),
     SetMap(IrRef, Vec<BoundIr>),

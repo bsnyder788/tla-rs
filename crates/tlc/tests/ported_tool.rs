@@ -1033,6 +1033,10 @@ fn cyclic_redefine_init_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1087,6 +1091,10 @@ fn cyclic_redefine_instance_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1134,6 +1142,10 @@ fn cyclic_redefine_next_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1164,6 +1176,10 @@ fn cyclic_redefine_op_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1194,6 +1210,10 @@ fn cyclic_redefine_sub_action_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -1223,6 +1243,10 @@ fn cyclic_redefine_vars_test() {
         .no_generate_spec()
         .dump_trace(false)
         .coverage(false)
+        .system_property(
+            "tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions",
+            "true",
+        )
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),

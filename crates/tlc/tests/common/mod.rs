@@ -128,6 +128,9 @@ pub struct Setup {
     /// `getLivenessThreshold()` overridden to return TLC's default
     /// (`TLCGlobals.livenessThreshold`) instead of `Double.MAX_VALUE`.
     pub default_liveness_threshold: bool,
+    /// `System.setProperty(name, value)` in the test's constructor (the port
+    /// reads Java system properties from the environment); set while TLC runs.
+    pub system_properties: Vec<(String, String)>,
 }
 
 /// Tests whose Java class overrides `ModelCheckerTestCase.runWithDebugger()`
@@ -336,7 +339,13 @@ impl Setup {
             model_edits: None,
             record_state_writer_flags: false,
             default_liveness_threshold: false,
+            system_properties: vec![],
         }
+    }
+    /// `System.setProperty(name, value)` for the run.
+    pub fn system_property(mut self, name: &str, value: &str) -> Self {
+        self.system_properties.push((name.into(), value.into()));
+        self
     }
     /// `getLivenessThreshold()` returns `TLCGlobals.livenessThreshold`:
     /// liveness is checked periodically on the incomplete state graph.
@@ -712,6 +721,9 @@ impl Setup {
         let user_overrides = self.overrides.clone();
         // System.setProperty("tlc2.TLC.stopAfter", ...) (cleared after the run).
         tlc::checkpoint::set_stop_after(self.stop_after);
+        for (n, v) in &self.system_properties {
+            std::env::set_var(n, v);
+        }
         let sw_flags = Arc::new(std::sync::atomic::AtomicU16::new(0));
         if self.record_state_writer_flags {
             let f = sw_flags.clone();
@@ -750,6 +762,9 @@ impl Setup {
             .expect("spawn TLC thread");
         let res = rx.recv_timeout(timeout());
         tlc::checkpoint::set_stop_after(None);
+        for (n, _) in &self.system_properties {
+            std::env::remove_var(n);
+        }
         // The registers TLC's workers hold at the end of the run (read
         // before another run in this process resets them).
         let registers = if res.is_ok() {

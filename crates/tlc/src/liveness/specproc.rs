@@ -93,7 +93,10 @@ enum Def {
 struct Proc<'a> {
     spec: &'a Arc<Spec>,
     var_locs: &'a std::collections::HashMap<String, String>,
+    /// SANY's `getLevel`.
     lv: Leveler<'a>,
+    /// TLC's `getLevelBound`.
+    lvb: Leveler<'a>,
     props: Vec<String>,
     out: Processed,
     /// processConfigProps' `subs` is non-empty: the property is inside the
@@ -106,6 +109,15 @@ struct Proc<'a> {
     spec_subs: usize,
     /// The INSTANCE of the outermost such operator (see `spec_subs`).
     spec_subst_loc: Option<(tla_front::ast::Span, u32)>,
+    /// While properties are processed: the names of the operator parameters
+    /// bound in the current environment, by slot position from the bottom
+    /// (`None`: no parameter, or unknown). processConfigProps names a
+    /// property after the formal parameter an operator argument is applied
+    /// through (`opNode.getName()` of `def_arg(..)`).
+    pnames: Vec<Option<String>>,
+    /// The subscript of the next-state relation reached a cyclic
+    /// redefinition (see [`IrKind::StackOverflow`]).
+    overflow: std::cell::Cell<bool>,
 }
 
 impl<'a> Proc<'a> {
@@ -120,7 +132,7 @@ impl<'a> Proc<'a> {
             IrKind::Lit(v) => Def::Val(v.clone()),
             IrKind::Call(id, args) if args.is_empty() => {
                 let op = &self.spec.ops[*id];
-                if op.own_params == 0 && op.body.is_some() && self.lv.op_level(*id, vec![]) == 0 {
+                if op.own_params == 0 && op.body.is_some() && self.lvb.op_level(*id, vec![]) == 0 {
                     let ctx = self.ctx0();
                     if let Ok(v) = eval(&ctx, ir, &Env::empty()) {
                         return Def::Val(v);
@@ -134,7 +146,7 @@ impl<'a> Proc<'a> {
     }
 
     fn level(&mut self, ir: &IrRef, env: &Env) -> u8 {
-        self.lv.level(ir, env)
+        self.lvb.level(ir, env)
     }
 
     // ------------------------------------------------------------ invariants
@@ -226,7 +238,7 @@ impl<'a> Proc<'a> {
                 if args.is_empty() {
                     let name = op.name.clone();
                     if let Some(body) = op.body.clone() {
-                        let l = self.lv.op_level(*id, vec![]);
+                        let l = self.lvb.op_level(*id, vec![]);
                         if l == 1 {
                             self.out.init_subst_loc = None;
                             self.out.init_preds.push((ir.clone(), env.clone()));
@@ -291,7 +303,7 @@ impl<'a> Proc<'a> {
             }
             Always(arg) => {
                 if let BoxAction(a, v) = &arg.kind {
-                    self.check_subscript(v, env);
+                    self.check_subscript(v, env)?;
                     if self.out.next.is_some() {
                         return Err(perr(ec::TLC_CANT_HANDLE_TOO_MANY_NEXT_STATE_RELS, &[]));
                     }
@@ -299,7 +311,7 @@ impl<'a> Proc<'a> {
                     self.out.next_in_subst = self.spec_subs > 0;
                     return Ok(());
                 }
-                if self.level(arg, env) <= 1 {
+                if self.lv.level(arg, env) <= 1 {
                     return Err(perr(
                         ec::TLC_LIVE_CANNOT_HANDLE_FORMULA,
                         &[&location(self.spec, arg)],
@@ -363,19 +375,23 @@ impl<'a> Proc<'a> {
     }
 
     /// Warn if the subscript of `[][Next]_v` does not contain all variables.
-    fn check_subscript(&mut self, sub: &IrRef, env: &Env) {
+    fn check_subscript(&mut self, sub: &IrRef, env: &Env) -> Result<(), PErr> {
         let mut vars = vec![];
         let mut ok = true;
         self.collect_vars(sub, env, &mut vars, &mut ok, 0);
+        if self.overflow.get() {
+            return Err(perr(ec::SYSTEM_STACK_OVERFLOW, &[]));
+        }
         if !ok {
             let _ = mp::print_warning(ec::TLC_COULD_NOT_DETERMINE_SUBSCRIPT, &[]);
-            return;
+            return Ok(());
         }
         for (i, v) in self.spec.vars.iter().enumerate() {
             if !vars.contains(&i) {
                 let _ = mp::print_warning(ec::TLC_SUBSCRIPT_CONTAIN_NO_STATE_VAR, &[v.to_string()]);
             }
         }
+        Ok(())
     }
 
     fn collect_vars(&self, e: &IrRef, env: &Env, out: &mut Vec<usize>, ok: &mut bool, depth: u32) {
@@ -389,6 +405,10 @@ impl<'a> Proc<'a> {
                     self.collect_vars(i, env, out, ok, depth + 1);
                 }
             }
+            // A constant definition evaluated at startup
+            // (processConstantDefns): lookup yields its value, which the
+            // SubscriptCollector ignores ("overridden operators etc").
+            IrKind::Call(id, args) if args.is_empty() && self.spec.ops[*id].constant => {}
             IrKind::Call(id, args) => {
                 if let Some(b) = &self.spec.ops[*id].body {
                     let ctx = self.ctx0();
@@ -419,6 +439,10 @@ impl<'a> Proc<'a> {
                 depth + 1,
             ),
             IrKind::Lit(_) => *ok = false,
+            // The SubscriptCollector recurses through the cyclic
+            // redefinition until a StackOverflowError, which is no Exception
+            // it catches.
+            IrKind::StackOverflow(_) => self.overflow.set(true),
             _ => {}
         }
     }
@@ -462,12 +486,38 @@ impl<'a> Proc<'a> {
             }
             Local(k) => {
                 if let Some((b, e)) = expand_let(self.spec, env, *k, &[]) {
-                    return self.props(name, cname, &b, &e);
+                    // A LET definition is an OpDefNode (named after it); a
+                    // parameter bound to an argument is a LazyValue (the
+                    // name stays).
+                    let n = match env.try_slot(*k) {
+                        Some(crate::eval::SlotRef::Let(defs, j, _)) => defs[j].name.clone(),
+                        _ => name.to_string(),
+                    };
+                    let names = self.names_after(env, *k, &[], &e);
+                    return self.with_pnames(names, |p| p.props(&n, cname, &b, &e));
                 }
             }
             CallLocal(k, args) => {
                 if let Some((b, e)) = expand_let(self.spec, env, *k, args) {
-                    return self.props(name, cname, &b, &e);
+                    // Java's lookup yields the OpDefNode of the LET
+                    // definition, or the one the parameter is bound to:
+                    // the property is named after the name applied.
+                    let (n, params) = match env.try_slot(*k) {
+                        Some(crate::eval::SlotRef::Let(defs, j, _)) => {
+                            (defs[j].name.clone(), defs[j].params.clone())
+                        }
+                        Some(crate::eval::SlotRef::Thunk(t)) => {
+                            let params = match &t.ir.kind {
+                                OpRef(id) => self.spec.ops[*id].params.clone(),
+                                _ => vec![],
+                            };
+                            let n = self.slot_name(env, *k).unwrap_or_else(|| name.to_string());
+                            (n, params)
+                        }
+                        _ => (name.to_string(), vec![]),
+                    };
+                    let names = self.names_after(env, *k, &params, &e);
+                    return self.with_pnames(names, |p| p.props(&n, cname, &b, &e));
                 }
             }
             Call(id, args) => {
@@ -482,7 +532,7 @@ impl<'a> Proc<'a> {
                 };
                 if args.is_empty() {
                     if let Some(body) = op.body.clone() {
-                        if self.lv.op_level(*id, vec![]) == 0 && !synth {
+                        if self.lvb.op_level(*id, vec![]) == 0 && !synth {
                             let ctx = self.ctx0();
                             match eval(&ctx, ir, &Env::empty()) {
                                 Ok(Value::Bool(true)) => return Ok(()),
@@ -499,14 +549,27 @@ impl<'a> Proc<'a> {
                             }
                         }
                         let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
-                        return self.props_in(inst, &opname, cname, &body, &Env::empty());
+                        return self.with_pnames(vec![], |p| {
+                            p.props_in(inst, &opname, cname, &body, &Env::empty())
+                        });
                     }
+                } else if let (Some(body), 0) = (op.body.clone(), op.own_params) {
+                    // Only the parameters of a parameterized INSTANCE
+                    // (`P(n) == INSTANCE M`): for TLC, `P(3)!Op` applies the
+                    // zero-arity Op of M (the parameters are bound by the
+                    // SubstInNode's context), which is always inlined.
+                    let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
+                    let e2 = bind_lazy(args, env);
+                    return self
+                        .with_pnames(vec![], |p| p.props_in(inst, &opname, cname, &body, &e2));
                 } else if let (Some(body), false) = (op.body.clone(), self.in_subs) {
                     // Parameterized operators are inlined only outside a
                     // SubstInNode (`subs.isEmpty()`).
                     let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
                     let e2 = bind_lazy(args, env);
-                    return self.props_in(inst, &opname, cname, &body, &e2);
+                    let names = param_names(args.len(), &op.params);
+                    return self
+                        .with_pnames(names, |p| p.props_in(inst, &opname, cname, &body, &e2));
                 }
             }
             Forall(bounds, body) => {
@@ -612,6 +675,59 @@ impl<'a> Proc<'a> {
     }
 }
 
+impl Proc<'_> {
+    fn with_pnames<R>(&mut self, names: Vec<Option<String>>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = std::mem::replace(&mut self.pnames, names);
+        let r = f(self);
+        self.pnames = saved;
+        r
+    }
+
+    /// The name of the operator parameter in slot `k` of `env`, if known.
+    fn slot_name(&self, env: &Env, k: usize) -> Option<String> {
+        let pos = env_len(env).checked_sub(k + 1)?;
+        self.pnames.get(pos).cloned().flatten()
+    }
+
+    /// `pnames` for the environment `e` that [`expand_let`] built for slot
+    /// `k` of `env` (with an operator of parameters `params`).
+    fn names_after(&self, env: &Env, k: usize, params: &[String], e: &Env) -> Vec<Option<String>> {
+        let n = env_len(e);
+        match env.try_slot(k) {
+            Some(crate::eval::SlotRef::Let(..)) => {
+                // `e` extends a prefix of `env` by the arguments.
+                let keep = n - params.len().min(n);
+                let mut v: Vec<Option<String>> = self.pnames.iter().take(keep).cloned().collect();
+                v.resize(keep, None);
+                v.extend(param_names(n - keep, params));
+                v
+            }
+            Some(crate::eval::SlotRef::Thunk(t)) if matches!(t.ir.kind, IrKind::OpRef(_)) => {
+                param_names(n, params)
+            }
+            // The environment of an argument (unknown names).
+            _ => vec![],
+        }
+    }
+}
+
+fn env_len(env: &Env) -> usize {
+    let mut n = 0;
+    while env.try_slot(n).is_some() {
+        n += 1;
+    }
+    n
+}
+
+/// Names of `n` argument slots whose last ones are the operator's own
+/// parameters `params` (the first ones are instance parameters).
+fn param_names(n: usize, params: &[String]) -> Vec<Option<String>> {
+    let own = params.len().min(n);
+    let mut v = vec![None; n - own];
+    v.extend(params[params.len() - own..].iter().cloned().map(Some));
+    v
+}
+
 /// Bind operator arguments lazily (all non-literal arguments become thunks,
 /// including operator arguments so that they can be expanded later).
 fn bind_lazy(args: &[IrRef], env: &Env) -> Env {
@@ -704,12 +820,15 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
         spec,
         var_locs: &names.var_locs,
         lv: Leveler::new(spec),
+        lvb: Leveler::new_bound(spec),
         props,
         out: Processed::default(),
         in_subs: false,
         subst_loc: None,
         spec_subs: 0,
         spec_subst_loc: None,
+        pnames: vec![],
+        overflow: Default::default(),
     };
     p.invariants(&names.invariants)?;
 

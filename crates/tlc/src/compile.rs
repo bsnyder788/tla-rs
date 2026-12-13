@@ -781,6 +781,7 @@ impl<'a> Compiler<'a> {
                         defs.push(LetDef {
                             name: String::new(),
                             arity: 0,
+                            params: vec![],
                             body: ir,
                             fcn: None,
                         });
@@ -1192,6 +1193,7 @@ impl<'a> Compiler<'a> {
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: params.len(),
+                                params: params.iter().map(|p| p.name().to_string()).collect(),
                                 body: ir,
                                 fcn: None,
                             });
@@ -1214,6 +1216,7 @@ impl<'a> Compiler<'a> {
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: 0,
+                                params: vec![],
                                 body: placeholder,
                                 fcn: Some((bs, ir)),
                             });
@@ -1235,6 +1238,7 @@ impl<'a> Compiler<'a> {
                             lets.push(LetDef {
                                 name: d.name.clone(),
                                 arity: 0,
+                                params: vec![],
                                 body: placeholder,
                                 fcn: None,
                             });
@@ -1671,7 +1675,44 @@ impl<'a> Compiler<'a> {
         {
             if let Some(rhs) = self.ov.subst.get(name).cloned() {
                 // Inside the replacing operator itself, the name refers to the
-                // original definition (SpecProcessor.allowCyclicRedefinitions).
+                // original definition with
+                // -Dtlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions;
+                // without, TLC resolves it to the replacement again and
+                // recurses until a StackOverflowError.
+                if rhs != name
+                    && self.current_op.as_deref() == Some(rhs.as_str())
+                    && !allow_cyclic_redefinitions()
+                {
+                    // The reference is a recursive call of RF, which raises
+                    // the StackOverflowError only if it nests too deeply (a
+                    // recursion that leaves through a guard terminates, as
+                    // in Java).
+                    let rf = match self.ctxs[self.root_ctx].ns.get(rhs.as_str()) {
+                        Some((Entry::Op(id), _)) => Some(*id),
+                        _ => None,
+                    };
+                    let own = rf.map_or(0, |id| self.ops[id].own_params);
+                    let lambda = args.is_empty() && own > 0;
+                    let call = match rf {
+                        Some(id) if lambda => {
+                            // LAMBDA p1..pn : RF(p1..pn)
+                            let a = (0..own)
+                                .map(|j| self.mk(ctx, IrKind::Local(own - 1 - j), sp))
+                                .collect();
+                            Some(self.mk(ctx, IrKind::Call(id, a), sp))
+                        }
+                        Some(id) if args.len() == own && self.ops[id].nargs == own => {
+                            let a = self.args_ir(ctx, scope, args)?;
+                            Some(self.mk(ctx, IrKind::Call(id, a), sp))
+                        }
+                        _ => None,
+                    };
+                    let so = self.mk(ctx, IrKind::StackOverflow(call), sp);
+                    if lambda {
+                        return Ok(self.mk(ctx, IrKind::Lambda(own, so), sp));
+                    }
+                    return Ok(so);
+                }
                 if rhs != name && self.current_op.as_deref() != Some(rhs.as_str()) {
                     self.subst_depth += 1;
                     let r = self.op_app(self.root_ctx, scope, &[], &rhs, args, sp);
@@ -2424,6 +2465,7 @@ fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
         // processor yet).
         Builtin(Bi::PickSuccessor, _) | Builtin(Bi::TLCEvalDefinition, _) => true,
         RecFcn(id) | OpRef(id) => ops.get(*id).copied().unwrap_or(true),
+        StackOverflow(Some(c)) => uses_state(c, ops),
         _ => {
             let mut any = false;
             for_children(ir, &mut |c| any |= uses_state(c, ops));
@@ -2556,6 +2598,7 @@ pub fn primed(ir: &IrRef, ops: &[bool]) -> bool {
             visit_children(ir, ops);
             true
         }
+        StackOverflow(Some(c)) => primed(c, ops),
         _ => visit_children(ir, ops),
     };
     ir.primed.store(p, std::sync::atomic::Ordering::Relaxed);
@@ -2922,4 +2965,10 @@ fn refers_to(ir: &IrRef, id: OpId) -> bool {
     let mut any = false;
     for_children(ir, &mut |c| any = any || refers_to(c, id));
     any
+}
+
+/// `Boolean.getBoolean("tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions")`.
+fn allow_cyclic_redefinitions() -> bool {
+    crate::checkpoint::system_property("tlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }

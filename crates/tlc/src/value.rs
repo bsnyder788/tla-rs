@@ -112,6 +112,23 @@ impl EvalError {
             java_class: None,
         }))
     }
+    /// A `java.lang.StackOverflowError` (neither a `TLCRuntimeException`
+    /// nor an `EvalException`; reported as EC.SYSTEM_STACK_OVERFLOW).
+    #[cold]
+    pub fn stack_overflow() -> Self {
+        EvalError(Box::new(EvalErrorInner {
+            msg: String::new(),
+            code: Some(crate::ec::SYSTEM_STACK_OVERFLOW),
+            params: vec![],
+            eval_exception: true,
+            dbg: 0,
+            java_class: Some("java.lang.StackOverflowError"),
+        }))
+    }
+    pub fn is_stack_overflow(&self) -> bool {
+        self.code == Some(crate::ec::SYSTEM_STACK_OVERFLOW)
+            && self.java_class == Some("java.lang.StackOverflowError")
+    }
     /// The class Java's `ECGeneralMsg` reports for this error.
     pub fn exception_class(&self) -> &'static str {
         match self.java_class {
@@ -3546,7 +3563,7 @@ fn non_eq_err_plain(a: &Value, b: &Value) -> EvalError {
         Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
         _ => format!(
             "Attempted to check equality of the set {} with the value:\n{}",
-            ppr(a),
+            set_ppr(a),
             ppr(b)
         ),
     };
@@ -3600,11 +3617,23 @@ fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
         Lazy(l) if is_user_set(l) => return user_cmp_err(a, l, b),
         _ => format!(
             "Attempted to compare the set {} with the value:\n{}",
-            ppr(a),
+            set_ppr(a),
             ppr(b)
         ),
     };
     EvalError::new(msg)
+}
+
+/// The set `a` of a failed `equals`/`compareTo`: `IntervalValue` converts
+/// itself (`toSetEnum()`) and the `SetEnumValue` reports the error.
+#[cold]
+fn set_ppr(a: &Value) -> String {
+    match a {
+        Value::Interval(lo, hi) => {
+            ppr(&Value::Set(VArc::new((*lo..=*hi).map(Value::Int).collect())))
+        }
+        _ => ppr(a),
+    }
 }
 
 fn has_interval_domain(v: &Value) -> bool {
