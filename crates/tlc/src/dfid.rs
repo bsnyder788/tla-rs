@@ -240,6 +240,11 @@ struct Dfid<'m> {
 
 /// `MP.ECGeneralMsg(cause, e)` for an evaluation error.
 fn general_msg(cause: &str, e: &EvalError) -> String {
+    if e.is_stack_overflow() {
+        // A StackOverflowError has no message: ECGeneralMsg prints its
+        // stack trace (JVM frames, not reproduced).
+        return mp::ec_general_msg(cause, e.exception_class(), None);
+    }
     mp::ec_general_msg(cause, e.exception_class(), Some(&error_text(e)))
 }
 
@@ -322,6 +327,13 @@ impl<'m> Dfid<'m> {
                 }
             };
             let init_err = |me: &mut Self, e: &EvalError| -> Stop {
+                if e.is_stack_overflow() {
+                    // modelCheckImpl: new String[] { e.getMessage(), ..}
+                    // with a null message, at which MP.replaceString stops
+                    // (both placeholders stay).
+                    mp::print_error(ec::TLC_INITIAL_STATE, &[]);
+                    return me.init_failed();
+                }
                 mp::print_error(
                     ec::TLC_INITIAL_STATE,
                     &[error_text(e), state_to_string(&spec, &s)],
@@ -558,6 +570,17 @@ impl<'m> Dfid<'m> {
         true
     }
 
+    /// `DFIDModelChecker.doNext`'s `catch (Throwable e)` for a
+    /// `StackOverflowError`: kept (no call-stack replay), reported with
+    /// EC.SYSTEM_STACK_OVERFLOW and the trace to `succ`.
+    #[cold]
+    fn stack_overflow(&mut self, cur: &State, succ: Option<&State>) -> Result<bool, ()> {
+        if self.set_err_k(ec::SYSTEM_STACK_OVERFLOW, false, cur) {
+            self.print_error_trace(ec::SYSTEM_STACK_OVERFLOW, &[], cur, succ);
+        }
+        Err(())
+    }
+
     /// `DFIDModelChecker.doNext`: returns allSuccNonLeaf (also after reporting
     /// an error: the worker finishes its current DFS); Err on exceptions.
     fn do_next(&mut self, cur: &State, cfp: u64, is_leaf: bool, slot: usize) -> Result<bool, ()> {
@@ -580,6 +603,9 @@ impl<'m> Dfid<'m> {
                 next_states(&spec, &a.ir, &a.env, cur, &mut sink)
             };
             if let Err(e) = r {
+                if e.is_stack_overflow() {
+                    return self.stack_overflow(cur, None);
+                }
                 if self.set_err_k(ec::GENERAL, true, cur) {
                     self.print_error_trace(
                         ec::GENERAL,
@@ -627,6 +653,10 @@ impl<'m> Dfid<'m> {
                     }
                 };
                 let general = |me: &mut Self, e: EvalError| {
+                    if e.is_stack_overflow() {
+                        let _ = me.stack_overflow(cur, Some(&succ));
+                        return;
+                    }
                     if me.set_err_k(ec::GENERAL, true, cur) {
                         let msg = general_msg("computing the set of next states", &e);
                         me.print_error_trace(ec::GENERAL, &[msg], cur, Some(&succ));
@@ -713,6 +743,11 @@ impl<'m> Dfid<'m> {
                                 }
                                 return Ok(all_non_leaf);
                             }
+                            Err(e) if e.is_stack_overflow() => {
+                                // Not caught by doNextCheckInvariants'
+                                // `catch (Exception e)`.
+                                return self.stack_overflow(cur, Some(&succ));
+                            }
                             Err(_) => {
                                 if self.set_err_k(ec::TLC_INVARIANT_EVALUATION_FAILED, true, cur) {
                                     self.print_trace(
@@ -752,6 +787,9 @@ impl<'m> Dfid<'m> {
                                 );
                             }
                             return Ok(all_non_leaf);
+                        }
+                        Err(e) if e.is_stack_overflow() => {
+                            return self.stack_overflow(cur, Some(&succ));
                         }
                         Err(_) => {
                             if self.set_err_k(ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED, true, cur)
@@ -935,8 +973,22 @@ pub fn run(built: &Built, has_liveness: bool, opts: &Options) -> i32 {
         pred_err: None,
     };
     runtime().level.store(0, Relaxed);
-    if let Some(code) = crate::driver::check_assumptions(&m.spec) {
-        return code;
+    match crate::driver::check_assumptions_so(&m.spec) {
+        Ok(Some(code)) => return code,
+        Ok(None) => {}
+        Err(e) => {
+            // modelCheckImpl's catch (Throwable) around checkAssumptions and
+            // doInit: no errState yet. Its CallStackTool replay of doInit
+            // succeeds (the initial states are computed and stored), so the
+            // result stays NO_ERROR.
+            mp::print_error(ec::GENERAL, &[general_msg("computing initial states", &e)]);
+            let code = match d.do_init() {
+                Ok(()) => 0,
+                Err(Stop::Err(code)) => return code,
+            };
+            d.print_summary();
+            return code;
+        }
     }
     if let Err(Stop::Err(code)) = d.do_init() {
         return code;

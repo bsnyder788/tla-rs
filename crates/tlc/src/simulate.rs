@@ -874,6 +874,14 @@ impl<'a, 'm> Worker<'a, 'm> {
                     }
                     Err(e) => {
                         pop();
+                        if e.is_stack_overflow() {
+                            // Not caught by the worker's `catch (Exception e)`.
+                            return Err(SimErr {
+                                kind: ErrKind::Runtime(e),
+                                trace: vec![],
+                                partial: None,
+                            });
+                        }
                         return Err(SimErr {
                             kind: ErrKind::Normal(
                                 ec::TLC_INVARIANT_EVALUATION_FAILED,
@@ -898,6 +906,13 @@ impl<'a, 'm> Worker<'a, 'm> {
                             vec![name.clone()],
                         ),
                         trace: trace_with(tnode),
+                        partial: None,
+                    });
+                }
+                Err(e) if e.is_stack_overflow() => {
+                    return Err(SimErr {
+                        kind: ErrKind::Runtime(e),
+                        trace: vec![],
                         partial: None,
                     });
                 }
@@ -1884,6 +1899,9 @@ pub fn simulate(
             }
         });
         if let Err(e) = r {
+            if e.is_stack_overflow() {
+                return stack_overflow_exit();
+            }
             // Simulator.simulate: no curState yet, MP.printError(EC.GENERAL, e).
             let code =
                 mp::print_error_throwable(ec::GENERAL, e.exception_class(), Some(&error_text(&e)));
@@ -1944,6 +1962,9 @@ pub fn simulate(
                     return err;
                 }
                 Err(e) => {
+                    if e.is_stack_overflow() {
+                        return stack_overflow_exit();
+                    }
                     let code = mp::print_error(
                         ec::TLC_INITIAL_STATE,
                         &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
@@ -1962,6 +1983,9 @@ pub fn simulate(
                     break;
                 }
                 Err(e) => {
+                    if e.is_stack_overflow() {
+                        return stack_overflow_exit();
+                    }
                     let code = mp::print_error(
                         ec::TLC_INITIAL_STATE,
                         &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
@@ -1973,6 +1997,9 @@ pub fn simulate(
         }
         if in_model {
             if let Err(e) = crate::checker::track_possible(&spec, &s, None, false) {
+                if e.is_stack_overflow() {
+                    return stack_overflow_exit();
+                }
                 let code = mp::print_error(
                     ec::TLC_INITIAL_STATE,
                     &[error_text(&e), crate::checker::state_to_string(&spec, &s)],
@@ -1996,6 +2023,8 @@ pub fn simulate(
 
     let aril = rng.aril;
     let mut result: Option<SimErr> = None;
+    // The worker that produced `result`.
+    let mut result_worker = 0;
     // The workers have their own random generators; the main thread's
     // (used by the initial states) prints the behaviors (ALIAS) and checks
     // the postconditions.
@@ -2021,7 +2050,7 @@ pub fn simulate(
                 let print_lock = &print_lock;
                 let h = std::thread::Builder::new()
                     .name(format!("TLCSimWorker-{:03}", id))
-                    .stack_size(8 * 1024 * 1024)
+                    .stack_size(crate::stack::EVAL_STACK)
                     .spawn_scoped(scope, move || {
                         ctx.install();
                         crate::modules::reset_random();
@@ -2081,11 +2110,12 @@ pub fn simulate(
                 results.push(h.join());
             }
         });
-        for r in results {
+        for (id, r) in results.into_iter().enumerate() {
             match r {
                 Ok(Some(e)) => {
                     if result.is_none() {
                         result = Some(e);
+                        result_worker = id;
                     }
                 }
                 Ok(None) => {}
@@ -2141,6 +2171,7 @@ pub fn simulate(
             crate::modules::set_worker_id(None);
             if let Some(e) = r {
                 result = Some(e);
+                result_worker = id;
                 break;
             }
             if exit_requested() {
@@ -2151,6 +2182,15 @@ pub fn simulate(
     WORKER_TL.with(|w| w.borrow_mut().in_worker = false);
     crate::modules::unpark_main_rand();
 
+    if let Some(SimErr {
+        kind: ErrKind::Runtime(e),
+        ..
+    }) = &result
+    {
+        if e.is_stack_overflow() {
+            return uncaught_stack_overflow(&shared, result_worker);
+        }
+    }
     let mut error_code = 0;
     if let Some(err) = &result {
         error_code = err.code();
@@ -2207,6 +2247,35 @@ pub fn simulate(
         summary(aril);
     }
     error_code
+}
+
+/// A `StackOverflowError` while `Simulator.simulate` computes and checks
+/// the initial states: no `Exception`, so it reaches `TLC.process`, which
+/// prints EC.SYSTEM_STACK_OVERFLOW (and no statistics).
+#[cold]
+fn stack_overflow_exit() -> i32 {
+    mp::print_error(ec::SYSTEM_STACK_OVERFLOW, &[])
+}
+
+/// A `StackOverflowError` in a simulation worker: `SimulationWorker.run`
+/// catches `Exception` only, so the error ends the worker thread (the JVM's
+/// default handler prints it, with its stack trace, to stderr) and the
+/// worker never posts a result. Java's `Simulator.simulate` then waits for
+/// it forever while the progress reporter prints a progress line every
+/// minute; the port prints the same line and terminates like TLC's other
+/// fatal errors (EC.ExitStatus.ERROR_SYSTEM, no statistics; decision 3,
+/// see PORTING.md "Intentional divergences").
+#[cold]
+fn uncaught_stack_overflow(shared: &Shared, worker: usize) -> i32 {
+    use std::io::Write;
+    mp::flush();
+    let _ = writeln!(
+        std::io::stderr(),
+        "Exception in thread \"Thread-{}\" java.lang.StackOverflowError",
+        worker
+    );
+    flush_local_gen_states(shared);
+    ec::exit_status::ERROR_SYSTEM
 }
 
 /// `Simulator.printBehavior(StateVec)`; `partial` is the incompletely

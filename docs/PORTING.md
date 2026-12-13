@@ -52,6 +52,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/repl.rs` | `tlc2/REPL.java` and what it observably uses of jline 3.25 (dumb terminal, `LineReaderImpl.readLine`/`acceptLine`/`finish`, `DefaultExpander.expandHistory`, `DefaultHistory`) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tla2tex/` (binary `tla2tex`) | `tla2tex/*` (TLATeX: `TLA`, `TeX`, `TokenizeSpec`, `TokenizeComment`, `FindAlignments`, `FormatComments`, `LaTeXOutput`, `WriteTLAFile`, `BuiltInSymbols`, `Misc`, `Parameters`, `ExecuteCommand`, `OutputFileWriter`, `Debug`, the resources `help.txt`, `info.txt`, `texhelp.txt`, `texinfo.txt`, `tlatex.sty`, `words.all`) |
+| `crates/tlc/src/stack.rs` | the JVM's `java.lang.StackOverflowError` (stack guard for runaway recursion) |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
 ## Parity rules that are easy to get wrong
@@ -1413,6 +1414,89 @@ outputs and exit codes are identical; 29 error-corpus specs differ only in
 SANY's semantic error messages (the known jar differences). The formatter's
 own test resources are all identical.
 
+## Runaway recursion (StackOverflowError)
+
+A RECURSIVE operator or recursive function definition that never terminates
+makes Java overflow the JVM stack; the `StackOverflowError` (no `Exception`,
+no message) ends up in whichever `catch (Throwable)` is outermost on the way.
+`tlc::stack` emulates it: every thread that evaluates has a known stack
+(`stack::EVAL_STACK`, 512 MB: the main evaluation thread that `main.rs`
+starts, the BFS/simulation/distributed workers; DFID runs on the main
+thread), and `stack::check()` compares the stack pointer with a per-thread
+limit (its lowest address plus a margin of 1/8 of the stack, at most 32 MB,
+read from `pthread_get_stackaddr_np`/`pthread_getattr_np` on a thread's first
+check) and raises `EvalError::stack_overflow()` (EC.SYSTEM_STACK_OVERFLOW,
+class `java.lang.StackOverflowError`). The check runs only where unbounded
+recursion can happen, so ordinary evaluation does not pay for it: calls of
+operators that lie on a cycle of references (`OpInfo::recursive`, computed
+by `compile::mark_recursive` over the reference graph; `OpInfo::special` =
+`constant || recursive` keeps `eval_call`'s hot path at one test), LET
+definitions that can reach themselves (`LetDef::recursive`, from the local
+names each definition refers to), applications of recursive function
+definitions (`LambdaFcn::recursive`, the `RecFcn` path), closures (operator
+arguments), the uncached evaluation of a constant definition, and the
+successor enumerator's expansion of recursive actions. Measured on
+`benchmarks/specs` plus a LET-heavy spec (1 worker, instructions retired,
+5 interleaved rounds): -0.05% .. +0.01%.
+
+What each handler reports (tests: `tests/stack_overflow.rs`, against Java's
+output in `tests/expected/stackoverflow`):
+
+* BFS, initial predicate (also through a constant definition, which
+  `processConstantDefns` swallows at startup, and a recursive function):
+  EC.SYSTEM_STACK_OVERFLOW, ModelChecker's call-stack replay ("The error
+  call stack is empty."), exit 75. Initial state's invariant or liveness
+  (DoInitFunctor's `catch (Throwable)`): TLC_INITIAL_STATE with the
+  message, then the replay.
+* BFS, next-state relation, a successor's invariant, implied action,
+  constraint or fingerprint: `Worker.addElement` does not wrap it, so
+  `doNextFailed(curState, null, e)`: the message and the trace to the
+  current state, kept (no replay), exit 255.
+* ASSUME: `checkAssumptions` catches `Exception` only; TLC.process prints
+  the message, exit 255.
+* DFID: initial predicate: `ECGeneralMsg("computing initial states", e)`
+  (the class twice; Java's JVM stack frames are not printed), the
+  nested-expressions line with `FastTool@..`, exit 75; an ASSUME: the same
+  message, then the replay of `doInit` succeeds and the result is NO_ERROR
+  (exit 0, with the initial states counted); an initial state's invariant:
+  TLC_INITIAL_STATE with `e.getMessage() == null`, at which
+  `MP.replaceString` stops (`%1%`/`%2%` printed), exit 0; `doNext`: the
+  message and the trace (to the successor where it was being checked),
+  exit 255.
+* Simulation: computing/checking the initial states: TLC.process (message
+  only, exit 255). In a worker (next-state relation, invariants, liveness):
+  `SimulationWorker` catches `Exception` only, so the JVM prints
+  `Exception in thread "Thread-<n>" java.lang.StackOverflowError` (and
+  the frames) to stderr and the worker never posts a result: Java waits
+  forever, printing a progress line every minute. The port prints the same
+  line and then terminates (`Finished in ...`, exit 255,
+  EC.ExitStatus.ERROR_SYSTEM): see "Intentional divergences".
+* REPL (`tlc REPL "<expr>"` and the interactive REPL): `tlc2.REPL` catches
+  `Exception` only (`processInput`, `main`), so the error escapes `main`:
+  the JVM prints `Exception in thread "main" java.lang.StackOverflowError`
+  and its stack trace to stderr and exits with 1 (the interactive REPL saves
+  its history first, in `runREPL`'s `finally`). The port prints that first
+  line and exits with 1; the JVM stack trace is JVM-dependent and not
+  reproduced. (Other exceptions that escape `processInput`, e.g.
+  `WrongInvocationException`, are caught by `main` and printed with exit
+  code 0, as before.)
+* Liveness: `astToLive` re-checks a constant-level leaf with TLC's
+  `getLevelBound` (`AstToLive::lvb`), so `<>(R(x) > 0)` with `R(n) ==
+  R(n + 1) + 1` (SANY level constant, the argument at state level) is a
+  state predicate that overflows when the initial state is checked, as in
+  Java (`liver_*`), instead of being evaluated at startup.
+* A runaway recursive action in the next-state relation itself
+  (`Next == A(0)`, `A(n) == A(n + 1) \/ ...`), which `Tool.getActionsAppl`
+  expands at startup while its arguments are constant-level: Java swallows
+  the StackOverflowError there (`catch (Throwable e) { /*SKIP*/ }`), so the
+  deepest call becomes a plain action whose evaluation overflows again during
+  the search, with the reports above (BFS/DFID: message and trace, exit 255;
+  simulation: the worker hang). `checker::split_actions_op` stops expanding
+  at `MAX_ACTION_EXPANSION_DEPTH` (1000) nested calls, or when
+  `stack::check()` fails, and adds the call as a plain action. The number of
+  subactions created before that point is JVM-dependent in Java (only
+  observable in `-coverage` output and in which action simulation picks).
+
 ## REPL and PrettyPrint
 
 `crates/tlc/src/repl.rs` ports `tlc2.REPL`: `tlc tlc2.REPL` (also `tlc
@@ -1562,9 +1646,10 @@ syntaxes, the TeX mode, an illegal lexeme, command-line errors, and
 `crates/tlc/tests/test-model` with 11 option variants (default, `-shade`,
 `-ps`, `-noPcalShade`, `-number`, `-tlaOut`, `-alignOut`, `-style` with
 size options, `-noProlog -noEpilog`, `-metadir meta -latexOutputExt tex`,
-and a TeX document built from the module) and compares all produced files byte for byte, plus stdout, the
-first stderr line and the exit code: 6830 / 6830 identical (683 modules x
-10 variants). `--write-fixtures` regenerates the fixtures from the jar.
+and a TeX document built from the module) and compares all produced files
+byte for byte, plus stdout, the first stderr line and the exit code: 7513 /
+7513 identical (683 modules x 11 variants). `--write-fixtures` regenerates
+the fixtures from the jar.
 
 ## UniqueString tokens
 
@@ -1662,6 +1747,19 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 
 ## Known divergences (not yet ported)
 
+* Runaway recursion (see above): the recursion depth at which the port
+  reports the StackOverflowError differs from Java's (which depends on the
+  JVM's thread stack size and frame sizes and varies between runs), so side
+  effects inside the recursion (`Print`, `TLCSet`) repeat a different number
+  of times; the JVM stack frames Java prints in some reports (DFID's
+  `ECGeneralMsg`, `Exception in thread ...` in simulation workers and the
+  REPL) are not reproduced. Recursion that does not go through a recursive definition
+  (a deeply nested value or expression) is not guarded and can still
+  exhaust the native stack. An overflowing evaluation touches the whole
+  512 MB stack of its thread (resident memory). With several simulation
+  workers, the port terminates when one overflows (Java's other workers
+  keep generating traces until they finish, then Java hangs; see
+  "Intentional divergences").
 * REPL: the version line differs (as everywhere). `ENABLED` of an action
   reading the unassigned `replvar` (`ENABLED (replvar = 0)`) treats it as
   FALSE (Java: "identifier replvar is either undefined"). `Print` output of
@@ -1686,18 +1784,11 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 * `UniqueString` tokens (string order, model-value fingerprints): see
   "UniqueString tokens" for the cases where they still differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
-* Stack overflows: only a *direct* cyclic redefinition (the replaced name
-  used in the replacing definition itself) is emulated (see "Batch-B
-  model-checking details"). Unbounded recursion otherwise (an indirect
-  cyclic redefinition through another operator, a RECURSIVE operator or
-  recursive function that never terminates) overflows the port's native
-  stack and aborts the process, where Java reports a StackOverflowError;
-  a general guard would cost a check on every operator application.
-  Side effects before Java's overflow repeat once per recursion level (a
-  number that varies between Java runs, e.g. `CyclicRedefineSubAction`'s
-  `Print`); the port performs them once. A terminating recursion between
-  roughly 850 and 1000 levels deep overflows in Java but not in the port
-  (Java's depth limit depends on its thread stack and JIT state).
+* Cyclic redefinitions (see "Batch-B model-checking details") overflow
+  after `eval::CYCLIC_REDEFINITION_DEPTH` (1000) nested calls, so a
+  terminating one between roughly 850 and 1000 levels deep overflows in
+  Java but not in the port (Java's depth limit depends on its thread stack
+  and JIT state).
 * `-fpmem`/`-fpbits` are
   only validated (the fingerprint set has no configured memory).
 * Lazy sets in states: Java's `DiskStateQueue` writes states beyond its
@@ -1773,6 +1864,21 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   `-psCommand` cannot be started, the message is the macOS JDK's
   (`Cannot run program "X": Exec failed, error: 2 (No such file or
   directory) `); other JDKs word it differently.
+
+## Intentional divergences
+
+Java bugs that hang or crash the JVM are not replicated (project decision
+3): the port prints Java's error text up to the point of failure, then
+terminates as TLC does for other fatal errors.
+
+* `-simulate`, a StackOverflowError in a simulation worker (next-state
+  relation, invariant, liveness): Java prints `Exception in thread
+  "Thread-<n>" java.lang.StackOverflowError` to stderr and then waits for
+  the dead worker forever, printing a progress line every minute. The port
+  prints the same line, then `Finished in ...` and exits with 255
+  (EC.ExitStatus.ERROR_SYSTEM) (`simulate::uncaught_stack_overflow`; tests
+  `next_sim`, `inv_sim`, `live_sim`, `so4_split_sim` in
+  `tests/stack_overflow.rs`).
 
 ## Benchmarks
 
