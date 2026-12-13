@@ -138,6 +138,7 @@ impl Hooks {
     }
     fn reset() {
         cp::set_test_stop_after_distinct(0, false);
+        cp::set_test_stop_after_checkpoint(false);
         cp::set_test_periodic_ms(None);
         cp::set_stop_after(None);
         std::env::remove_var("tlc2.TLCGlobals.chkpt");
@@ -816,6 +817,17 @@ Spec == Init /\ [][Next]_<<x, y>>
 ====
 "#;
 
+/// [`WIDE`] with a longer search (620000 states), so that the periodic
+/// work comes before the end even with several (fast) workers.
+const WIDE_LONG: &str = r#"---- MODULE CkptWide ----
+EXTENDS Naturals
+VARIABLES x, y
+Init == x \in 0..19999 /\ y = 0
+Next == y < 30 /\ y' = y + 1 /\ x' = x
+Spec == Init /\ [][Next]_<<x, y>>
+====
+"#;
+
 const WIDE_CFG: &str = "SPECIFICATION Spec\n";
 
 /// EWD840 with a liveness property violated on the complete graph (from
@@ -966,7 +978,7 @@ fn round_trip_periodic_checkpoints_workers() {
     let _h = Hooks::new();
     let dir = spec_dir(
         "periodic-workers",
-        &[("CkptWide.tla", WIDE), ("CkptWide.cfg", WIDE_CFG)],
+        &[("CkptWide.tla", WIDE_LONG), ("CkptWide.cfg", WIDE_CFG)],
     );
     let spec = s(&dir.join("CkptWide"));
     let full = tlc(&[base(3), args(&["-checkpoint", "0", &spec])].concat());
@@ -976,6 +988,10 @@ fn round_trip_periodic_checkpoints_workers() {
         std::env::set_var("tlc2.tool.ModelChecker.vetoCleanup", "true");
         cp::set_test_periodic_ms(Some(5));
         cp::set_test_stop_after_distinct(60000, false);
+        // The first periodic tick (5 ms) can come after 60000 states with
+        // several workers: stop only once the periodic checkpoint is done
+        // (the spec is long enough for the tick to come before the end).
+        cp::set_test_stop_after_checkpoint(true);
         let first = tlc(&[base(workers), args(&["-metadir", &s(&meta), &spec])].concat());
         Hooks::reset();
         assert!(
@@ -998,17 +1014,7 @@ fn round_trip_periodic_checkpoints_workers() {
 fn round_trip_liveness() {
     let _g = lock();
     let _h = Hooks::new();
-    let m = base_path().join("CodePlexBug08");
-    let files: Vec<(String, String)> = ["EWD840.tla", "EWD840MC2.tla"]
-        .iter()
-        .map(|f| (f.to_string(), std::fs::read_to_string(m.join(f)).unwrap()))
-        .collect();
-    let mut fs: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(a, b)| (a.as_str(), b.as_str()))
-        .collect();
-    fs.push(("EWD840MC2.cfg", LIVE_CFG));
-    let dir = spec_dir("liveness", &fs);
+    let dir = live_spec_dir("liveness");
     let (full, first, rec) = interrupted(&dir, "EWD840MC2", 1, 700, &[]);
     assert_eq!(
         ec::exit_status::VIOLATION_LIVENESS,
@@ -1057,23 +1063,120 @@ fn round_trip_liveness() {
         "{}",
         first.summary()
     );
-    let chk = sole_child(&meta);
-    let rec = tlc(&[
-        base(3),
-        args(&["-checkpoint", "0", "-recover", &s(&chk), &spec]),
-    ]
-    .concat());
-    // The verdict depends on which periodic checkpoint was the last one: Java
-    // restores only the behavior-graph nodes written before the checkpoint
-    // (plus the initial states), so a checkpoint taken after the last initial
-    // state left the queue but before the violating cycle was written loses
-    // the violation (see `round_trip_liveness_lost_after_recovery`).
+    // (The violation is found only if the checkpointed graph holds it.)
+    let full = full_live_stats(&dir);
+    assert_live_recovery(&dir, &sole_child(&meta), 3, &spec, &full, "periodic");
+}
+
+/// Periodic checkpoints of the behavior graph with several workers, many
+/// times over (2-4 workers, ticks of 1-3 ms, stops after 600-1200 distinct
+/// states): every recovery is checked with [`assert_live_recovery`].
+/// `TLC_CKPT_STRESS_ROUNDS` sets the number of rounds (default 10).
+#[test]
+fn periodic_liveness_checkpoints_workers_repeated() {
+    let _g = lock();
+    let _h = Hooks::new();
+    let dir = live_spec_dir("liveness-periodic");
+    let full = full_live_stats(&dir);
+    let spec = s(&dir.join("EWD840MC2"));
+    let rounds: usize = std::env::var("TLC_CKPT_STRESS_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let mut checked = 0;
+    for round in 0..rounds {
+        let workers = 2 + round % 3;
+        let meta = dir.join(format!("meta-{}", round));
+        std::env::set_var("tlc2.TLCGlobals.chkpt", "1");
+        std::env::set_var("tlc2.tool.ModelChecker.vetoCleanup", "true");
+        cp::set_test_periodic_ms(Some(1 + (round % 3) as u64));
+        cp::set_test_stop_after_distinct(600 + 100 * (round % 7) as u64, false);
+        let first = tlc(&[base(workers), args(&["-metadir", &s(&meta), &spec])].concat());
+        Hooks::reset();
+        if !first.recorded(ec::TLC_CHECKPOINT_END) {
+            // The run outpaced the first tick (rare): nothing to recover.
+            continue;
+        }
+        let what = format!("round {} ({} workers)", round, workers);
+        assert_live_recovery(&dir, &sole_child(&meta), workers, &spec, &full, &what);
+        checked += 1;
+        let _ = std::fs::remove_dir_all(&meta);
+    }
     assert!(
-        rec.code == ec::exit_status::VIOLATION_LIVENESS || rec.code == ec::exit_status::SUCCESS,
-        "{}",
-        rec.summary()
+        checked > 0 || rounds == 0,
+        "no periodic checkpoint was taken"
     );
-    assert_eq!(full_live_stats(&dir), rec.stats()[1..], "{}", rec.summary());
+}
+
+/// Recover the behavior-graph checkpoint `chk` of EWD840MC2 (FalseLiveness2)
+/// twice (from two copies). The recovered runs end with the full run's
+/// distinct states and states left; the verdict is the violation, or none
+/// (Java loses the violation when the checkpointed behavior graph does not
+/// hold it yet, see `round_trip_liveness_lost_after_recovery`), the same
+/// both times.
+fn assert_live_recovery(
+    dir: &Path,
+    chk: &Path,
+    workers: usize,
+    spec: &str,
+    full: &[String],
+    what: &str,
+) {
+    // A successful run deletes its metadir (the checkpoint's parent): copy
+    // the checkpoint into a metadir of its own first.
+    let again = dir.join("again");
+    let _ = std::fs::remove_dir_all(&again);
+    let copy = again.join(chk.file_name().unwrap());
+    copy_dir(chk, &copy);
+    let recover = |c: &Path| {
+        tlc(&[
+            base(workers),
+            args(&["-checkpoint", "0", "-recover", &s(c), spec]),
+        ]
+        .concat())
+    };
+    let rec = recover(chk);
+    let rec2 = recover(&copy);
+    let _ = std::fs::remove_dir_all(&again);
+    for r in [&rec, &rec2] {
+        assert!(
+            r.code == ec::exit_status::VIOLATION_LIVENESS || r.code == ec::exit_status::SUCCESS,
+            "{}: {}",
+            what,
+            r.summary()
+        );
+        assert_eq!(
+            r.code == ec::exit_status::VIOLATION_LIVENESS,
+            r.recorded(ec::TLC_TEMPORAL_PROPERTY_VIOLATED),
+            "{}: {}",
+            what,
+            r.summary()
+        );
+        assert_eq!(full, &r.stats()[1..], "{}: {}", what, r.summary());
+    }
+    assert_eq!(
+        rec.code,
+        rec2.code,
+        "{}: the verdict depends only on the checkpoint\n{}\n{}",
+        what,
+        rec.summary(),
+        rec2.summary()
+    );
+}
+
+/// EWD840MC2 (FalseLiveness2) of CodePlexBug08 in a fresh directory.
+fn live_spec_dir(name: &str) -> PathBuf {
+    let m = base_path().join("CodePlexBug08");
+    let files: Vec<(String, String)> = ["EWD840.tla", "EWD840MC2.tla"]
+        .iter()
+        .map(|f| (f.to_string(), std::fs::read_to_string(m.join(f)).unwrap()))
+        .collect();
+    let mut fs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    fs.push(("EWD840MC2.cfg", LIVE_CFG));
+    spec_dir(name, &fs)
 }
 
 /// Java (`ModelChecker.recover`, `AbstractDiskGraph.recover`) restores only
