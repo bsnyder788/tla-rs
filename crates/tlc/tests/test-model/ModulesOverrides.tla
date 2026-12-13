@@ -25,9 +25,8 @@ ASSUME Len("abc") = 3 /\ Tail("abc") = "bc" /\ "ab" \o "c" = "abc" /\ SubSeq("ab
 ASSUME AssertError("Evaluating an expression of the form Append(s, v) when s is not a sequence:\n1", Append(1, 2))
 ASSUME AssertError("The third argument of SubSeq must be in the domain of its first argument:\n<<1, 2>>\n, but instead it is\n3", SubSeq(<<1, 2>>, 1, 3))
 ASSUME AssertError("Attempted to apply Head to the empty sequence.", Head(<<>>))
-\* KNOWN GAP: Java TLC evaluates a LAMBDA argument whose body is a numeral to that
-\* numeral, reporting "should be a operator, but instead it is:\n1" here. Not ported yet.
-ASSUME AssertError("The second argument of SelectSeq should be a boolean-valued operator, but instead it is:\nLAMBDA", SelectSeq(<<1>>, LAMBDA x : 1))
+\* Java TLC evaluates a LAMBDA argument whose body is a numeral to that numeral.
+ASSUME AssertError("The second argument of SelectSeq should be a operator, but instead it is:\n1", SelectSeq(<<1>>, LAMBDA x : 1))
 ASSUME AssertError("Attempted to check if the value:\n1\nis an element of Seq({1}).", 1 \in Seq({1}))
 
 \* FiniteSets
@@ -35,9 +34,7 @@ ASSUME AssertError("Attempted to compute cardinality of the value\n<<1>>", Cardi
 
 \* TLC
 ASSUME SortSeq(<<3, 1, 2>>, <) = <<1, 2, 3>>
-\* KNOWN GAP: Java TLC evaluates a LAMBDA argument whose body is a numeral to that
-\* numeral, reporting "should be a operator, but instead it is:\n1" here. Not ported yet.
-ASSUME AssertError("The second argument of SortSeq should be a boolean function, but instead it is:\n1", SortSeq(<<3, 1>>, LAMBDA a, b : 1))
+ASSUME AssertError("The second argument of SortSeq should be a operator, but instead it is:\n1", SortSeq(<<3, 1>>, LAMBDA a, b : 1))
 ASSUME Cardinality(Permutations({1, 2, 3})) = 6
 ASSUME ToString([fld1 |-> 1]) = "[fld1 |-> 1]"
 ASSUME ToString(("b" :> 1) @@ ("a" :> 2)) = "[b |-> 1, a |-> 2]"

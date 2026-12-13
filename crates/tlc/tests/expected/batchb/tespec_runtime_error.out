@@ -1,0 +1,27 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to select nonexistent field "val" from the record
+[val2 |-> 4]
+line 10, col 12 to line 10, col 16 of module TESpecRuntimeErrorTest
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = [val |-> 0]
+State 2: <Next line 10, col 9 to line 11, col 35 of module TESpecRuntimeErrorTest>
+x = [val |-> 1]
+State 3: <Next line 10, col 9 to line 11, col 35 of module TESpecRuntimeErrorTest>
+x = [val |-> 2]
+State 4: <Next line 10, col 9 to line 11, col 35 of module TESpecRuntimeErrorTest>
+x = [val |-> 3]
+State 5: <Next line 12, col 9 to line 13, col 36 of module TESpecRuntimeErrorTest>
+x = [val2 |-> 4]
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 10, column 9 to line 11, column 35 in TESpecRuntimeErrorTest
+1. Line 10, column 12 to line 10, column 20 in TESpecRuntimeErrorTest
+2. Line 10, column 12 to line 10, column 16 in TESpecRuntimeErrorTest
+5 states generated, 5 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.

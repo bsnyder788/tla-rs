@@ -1063,13 +1063,93 @@ fn round_trip_liveness() {
         args(&["-checkpoint", "0", "-recover", &s(&chk), &spec]),
     ]
     .concat());
-    assert_eq!(
-        ec::exit_status::VIOLATION_LIVENESS,
-        rec.code,
+    // The verdict depends on which periodic checkpoint was the last one: Java
+    // restores only the behavior-graph nodes written before the checkpoint
+    // (plus the initial states), so a checkpoint taken after the last initial
+    // state left the queue but before the violating cycle was written loses
+    // the violation (see `round_trip_liveness_lost_after_recovery`).
+    assert!(
+        rec.code == ec::exit_status::VIOLATION_LIVENESS || rec.code == ec::exit_status::SUCCESS,
         "{}",
         rec.summary()
     );
     assert_eq!(full_live_stats(&dir), rec.stats()[1..], "{}", rec.summary());
+}
+
+/// Java (`ModelChecker.recover`, `AbstractDiskGraph.recover`) restores only
+/// the behavior-graph nodes written before the checkpoint (`ptrs_N` up to
+/// the checkpointed length) and re-adds the initial states; the successors
+/// recorded in memory (`TableauDiskGraph.recordNode`) are lost. A queued
+/// non-initial state then has no tableau node after recovery, so exploring
+/// it adds nothing to the graph. Stopping (time-bound, so a checkpoint is
+/// taken) at a fixed number of distinct states with one worker makes the
+/// checkpoint deterministic. The two points and outcomes were verified
+/// against tla2tools.jar with the same spec, constraint and flags: at
+/// 1155 distinct / 125 queued Java's recovered run reports no error (and
+/// writes no behavior-graph node), at 1165 / 92 the violating cycle is
+/// already in the checkpoint and the recovered run finds it.
+#[test]
+fn round_trip_liveness_lost_after_recovery() {
+    let _g = lock();
+    let _h = Hooks::new();
+    let m = base_path().join("CodePlexBug08");
+    let files: Vec<(String, String)> = ["EWD840.tla", "EWD840MC2.tla"]
+        .iter()
+        .map(|f| (f.to_string(), std::fs::read_to_string(m.join(f)).unwrap()))
+        .collect();
+    let mut fs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let cfg = format!("{LIVE_CFG}CONSTRAINT\nStop\n");
+    fs.push(("EWD840MC2X.cfg", &cfg));
+    let dir = spec_dir("liveness-lost", &fs);
+    let spec = s(&dir.join("EWD840MC2X"));
+    let module = |k: u64| {
+        format!(
+            "---- MODULE EWD840MC2X ----\nEXTENDS EWD840MC2\n\
+             Stop == IF TLCGet(\"distinct\") >= {k} THEN TLCSet(\"exit\", TRUE) ELSE TRUE\n====\n"
+        )
+    };
+    let a = [base(1), args(&["-lncheck", "final", "-checkpoint", "1000"])].concat();
+    for (k, distinct, queued, code) in [
+        (1155, "1155", "125", ec::exit_status::SUCCESS),
+        (1165, "1165", "92", ec::exit_status::VIOLATION_LIVENESS),
+    ] {
+        std::fs::write(dir.join("EWD840MC2X.tla"), module(k)).unwrap();
+        let meta = dir.join(format!("meta{k}"));
+        let _ = std::fs::remove_dir_all(&meta);
+        // Time-bound (never reached): ModelChecker.cleanup checkpoints when
+        // TLCSet("exit") stops the search.
+        cp::set_stop_after(Some(100_000));
+        let first = tlc(&[a.clone(), args(&["-metadir", &s(&meta), &spec])].concat());
+        cp::set_stop_after(None);
+        assert!(
+            first.recorded(ec::TLC_CHECKPOINT_END),
+            "{}",
+            first.summary()
+        );
+        std::fs::write(dir.join("EWD840MC2X.tla"), module(100_000)).unwrap();
+        let chk = sole_child(&meta);
+        let rec = tlc(&[
+            a.clone(),
+            args(&["-checkpoint", "0", "-recover", &s(&chk), &spec]),
+        ]
+        .concat());
+        assert!(
+            rec.rec
+                .recorded_with_string_values(ec::TLC_CHECKPOINT_RECOVER_END, &[distinct, queued]),
+            "{}",
+            rec.summary()
+        );
+        assert_eq!(code, rec.code, "{}", rec.summary());
+        assert_eq!(
+            rec.recorded(ec::TLC_TEMPORAL_PROPERTY_VIOLATED),
+            code == ec::exit_status::VIOLATION_LIVENESS
+        );
+        // The search itself completes either way.
+        assert_eq!(&rec.stats()[1..], &["1566", "0"], "{}", rec.summary());
+    }
 }
 
 /// Distinct states and states left of EWD840MC2 (FalseLiveness2).

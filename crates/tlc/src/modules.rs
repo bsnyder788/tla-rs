@@ -229,12 +229,20 @@ fn integers_loaded(ctx: &Ctx) -> bool {
 /// `Method#toString` without the parameter list): wraps every exception.
 pub(crate) fn wrap_evaluation(method: &str, mut e: EvalError) -> EvalError {
     e.eval_exception = false;
+    // A FingerprintException's trace is lost in the wrapping exception.
+    if crate::eval::fpsrc::has_frames() {
+        let _ = crate::eval::fpsrc::take_frames();
+    }
     wrap_override(&format!("{}({})", method, TOOL_ARGS), e)
 }
 
 /// `MethodValue.eval`: pass `EvalException`s through, wrap everything else.
 pub(crate) fn wrap_override(sig: &str, e: EvalError) -> EvalError {
-    if e.eval_exception {
+    // A FingerprintException (a failure inside a method of a value with a
+    // source) is no EvalException: wrapped, and its trace is lost.
+    if crate::eval::fpsrc::has_frames() {
+        let _ = crate::eval::fpsrc::take_frames();
+    } else if e.eval_exception {
         return e;
     }
     let text = match e.code {
@@ -2785,7 +2793,27 @@ fn distributed() -> bool {
 }
 
 /// `TLCGetSet.TLCSet`.
+/// `TLCGetSet.<clinit>` has run (its strings are interned).
+static TLCGETSET_INIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The first call of `TLCGet`/`TLCSet` initializes the `TLCGetSet` class
+/// (whose fields intern their names) unless the model checker's config
+/// record already did.
+#[inline]
+fn tlcgetset_clinit() {
+    if !TLCGETSET_INIT.load(AtOrd::Relaxed) {
+        tlcgetset_clinit_slow();
+    }
+}
+
+#[cold]
+fn tlcgetset_clinit_slow() {
+    tla_front::intern::intern_all(tla_front::intern_java::TLCGETSET);
+    TLCGETSET_INIT.store(true, AtOrd::Relaxed);
+}
+
 fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
+    tlcgetset_clinit();
     if distributed() {
         match k {
             // `TLCGlobals.simulator.setAllValues(idx, val)` with a null
@@ -2879,6 +2907,7 @@ fn jvm_property(name: &str) -> Option<&'static str> {
 }
 
 fn tlc_get(k: &Value) -> VResult<Value> {
+    tlcgetset_clinit();
     if let Value::Str(s) = k {
         let hook = *TLCGET_HOOK.read().unwrap();
         if let Some(h) = hook {

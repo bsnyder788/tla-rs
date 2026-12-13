@@ -1,0 +1,5 @@
+Error: Evaluating assumption line 3, col 8 to line 3, col 37 of module JsonRecordArray failed.
+Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.StringValue tlc2.module.Json.toJsonArray(tlc2.value.IValue) throws java.io.IOException,
+but it produced the following error:
+Cannot convert value: unsupported value type tlc2.value.impl.RecordValue

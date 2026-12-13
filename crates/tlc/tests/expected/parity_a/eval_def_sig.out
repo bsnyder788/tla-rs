@@ -1,0 +1,25 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.Value tlc2.module.TLCExt.tlcDefByName(tlc2.tool.impl.Tool,tla2sany.semantic.ExprOrOpArgNode[],tlc2.util.Context,tlc2.tool.TLCState,tlc2.tool.TLCState,int,tlc2.tool.coverage.CostModel),
+but it produced the following error:
+The argument of TLCEvalDefinition should be a a zero-arity definition, but instead it is:
+Foo(_++_, -._, _^#, H(_,_), a)
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+State 2: <Next line 6, col 9 to line 6, col 61 of module EvalDefSig>
+x = 1
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 6, column 9 to line 6, column 61 in EvalDefSig
+1. Line 6, column 9 to line 6, column 18 in EvalDefSig
+2. Line 6, column 24 to line 6, column 60 in EvalDefSig
+3. Line 6, column 33 to line 6, column 60 in EvalDefSig
+4. Line 6, column 33 to line 6, column 56 in EvalDefSig
+2 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.

@@ -1,0 +1,14 @@
+Computing initial states...
+"A"  TRUE
+Error: Attempted to check equality of the set {1, 2} with the value:
+1
+While working on the initial state:
+x = 2
+"A"  TRUE
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 6, column 9 to line 6, column 13 in RecFcnInv
+1. Line 9, column 8 to line 11, column 20 in RecFcnInv
+2. Line 11, column 11 to line 11, column 20 in RecFcnInv
+1 states generated, 1 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 1.

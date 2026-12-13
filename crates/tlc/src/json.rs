@@ -241,6 +241,8 @@ fn object_node(v: &Value) -> VResult<Json> {
 fn array_node(v: &Value) -> VResult<Json> {
     match v {
         Value::Tuple(t) => Ok(Json::Arr(t.iter().map(node).collect::<VResult<_>>()?)),
+        // A FcnRcdValue with string domain (never a sequence): an object.
+        Value::Record(r) if r.fcn => record_object(v),
         Value::Fcn(_) | Value::FcnLambda(_) => {
             // getArrayNode(FcnRcdValue) falls back to an object.
             fcn_object(v)
@@ -987,6 +989,23 @@ impl Reader {
         }
     }
 
+    /// The value of a `\uDC00`..`\uDFFF` escape at the current position.
+    fn low_surrogate_escape(&self) -> Option<u32> {
+        if self.at(self.pos) != Some('\\') || self.at(self.pos + 1) != Some('u') {
+            return None;
+        }
+        if self.pos + 6 > self.buf.len() {
+            return None;
+        }
+        let hex: String = self.buf[self.pos + 2..self.pos + 6].iter().collect();
+        if hex.starts_with(['+', '-']) {
+            return None;
+        }
+        u32::from_str_radix(&hex, 16)
+            .ok()
+            .filter(|n| (0xDC00..0xE000).contains(n))
+    }
+
     /// `readEscapeCharacter` (the backslash is consumed).
     fn escape(&mut self) -> Result<char, PErr> {
         let Some(c) = self.at(self.pos) else {
@@ -1006,8 +1025,21 @@ impl Reader {
                     return Err(self.syntax_error(&format!("Malformed Unicode escape \\u{}", hex)));
                 }
                 self.pos += 4;
-                // A lone surrogate cannot be represented in a Rust string.
-                char::from_u32(n).unwrap_or('\u{fffd}')
+                if (0xD800..0xDC00).contains(&n) {
+                    // A high surrogate escape followed by a low surrogate
+                    // escape: one character (Java's UTF-16 string holds the
+                    // pair).
+                    if let Some(lo) = self.low_surrogate_escape() {
+                        self.pos += 6;
+                        return Ok(
+                            char::from_u32(0x10000 + ((n - 0xD800) << 10) + (lo - 0xDC00)).unwrap(),
+                        );
+                    }
+                }
+                // An unpaired surrogate cannot be represented in a Rust
+                // string. Java keeps it, and its UTF-8 encoders (console,
+                // files) write it as `?`.
+                char::from_u32(n).unwrap_or('?')
             }
             't' => '\t',
             'b' => '\u{8}',
