@@ -14,4 +14,5 @@ Next == x' = IF Mode = "next" /\ x = 2 THEN R(0) ELSE (x + 1) % 5
 Inv == (Mode = "inv0" \/ (Mode = "inv" /\ x = 3)) => R(0) > 0
 Live == Mode = "live" => <>(R2(x) > 0)
 Spec == Init /\ [][Next]_x
+LiveR == <>(R(x) > 0)
 ====

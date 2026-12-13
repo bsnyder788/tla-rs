@@ -462,7 +462,7 @@ pub trait PredFn: Send + Sync + std::fmt::Debug {
     fn test_member(&self, v: &Value) -> VResult<bool> {
         self.test(v)
     }
-    /// Source text-ish description used when printing a non-enumerable set.
+    /// The predicate's location (`SetPredValue.pred.toString()`).
     fn describe(&self) -> String;
     /// `SetPredValue.toString` with `TLCGlobals.expand = false` (-terse):
     /// `{x \in S : <expression line .., col .. of module M> }` given the
@@ -2681,19 +2681,14 @@ fn write_lazy_symbolic(out: &mut String, l: &LazySet) {
             });
             write_cup_operand(out, b);
         }
-        LazySet::Pred(s, p) => {
-            if !expand() {
-                // SetPredValue.toString with TLCGlobals.expand = false.
-                match p.terse_string(s) {
-                    Some(t) => out.push_str(&t),
-                    None => {
-                        let _ = write!(out, "{{x \\in {} : <expression {}> }}", s, p.describe());
-                    }
-                }
-                return;
+        // SetPredValue.toString (with TLCGlobals.expand = false, or when the
+        // set cannot be enumerated).
+        LazySet::Pred(s, p) => match p.terse_string(s) {
+            Some(t) => out.push_str(&t),
+            None => {
+                let _ = write!(out, "{{x \\in {} : <expression {}> }}", s, p.describe());
             }
-            let _ = write!(out, "{{x \\in {} : {}}}", s, p.describe());
-        }
+        },
         LazySet::Unnorm(v) => write_seq(out, "{", "}", v),
         _ => out.push_str("<set>"),
     }
@@ -5092,7 +5087,12 @@ fn member_lazy(l: &LazySet, elem: &Value, whole: &Value) -> VResult<bool> {
                 ))
             }
         },
-        LazySet::Pred(s, p) => Ok(s.member(elem)? && p.test_member(elem)?),
+        LazySet::Pred(s, p) => match s.member(elem).and_then(|m| Ok(m && p.test_member(elem)?)) {
+            Err(e) if e.eval_exception && e.java_class.is_none() => {
+                Err(pred_member_err(elem, s, &**p))
+            }
+            r => r,
+        },
         LazySet::Unnorm(v) => {
             for x in v.iter() {
                 if x.equals(elem)? {
@@ -5272,6 +5272,19 @@ struct FpCacheEntry {
 thread_local! {
     static FP_CACHE: std::cell::RefCell<Vec<Option<FpCacheEntry>>> =
         std::cell::RefCell::new((0..FP_CACHE_SIZE).map(|_| None).collect());
+}
+
+/// SetPredValue.member: an EvalException while deciding membership becomes
+/// `Assert.fail` (a TLCRuntimeException).
+#[cold]
+#[inline(never)]
+fn pred_member_err(elem: &Value, s: &Value, p: &dyn PredFn) -> EvalError {
+    EvalError::new(format!(
+        "Cannot decide if element:\n{}\n is element of:\n{}\nand satisfies the predicate {}",
+        ppr(elem),
+        ppr(s),
+        p.describe()
+    ))
 }
 
 /// `FcnRcdValue.apply` of an argument outside the domain.

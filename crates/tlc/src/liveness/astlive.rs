@@ -15,6 +15,9 @@ use std::sync::Arc;
 pub struct AstToLive<'a> {
     pub spec: &'a Arc<Spec>,
     pub lv: Leveler<'a>,
+    /// TLC's `getLevelBound` (`astToLive(tool, expr, con, level)` re-checks
+    /// a constant-level leaf with it).
+    lvb: Leveler<'a>,
     depth: u32,
     /// Operators being expanded by [`AstToLive::walk`].
     walking: Vec<OpId>,
@@ -70,6 +73,7 @@ impl<'a> AstToLive<'a> {
         AstToLive {
             spec,
             lv: Leveler::new(spec),
+            lvb: Leveler::new_bound(spec),
             depth: 0,
             walking: vec![],
         }
@@ -83,7 +87,7 @@ impl<'a> AstToLive<'a> {
     fn leaf(&mut self, ir: &IrRef, env: &Env, level: u8) -> VResult<P> {
         let mut level = level;
         if level == CONSTANT {
-            level = self.lv.level(ir, env);
+            level = self.lvb.level(ir, env);
         }
         if level == CONSTANT {
             let ctx = self.ctx0();
@@ -116,7 +120,7 @@ impl<'a> AstToLive<'a> {
     fn walk_leaf(&mut self, ir: &IrRef, env: &Env, level: u8) -> VResult<Walked> {
         let mut level = level;
         if level == CONSTANT {
-            level = self.lv.level(ir, env);
+            level = self.lvb.level(ir, env);
         }
         if level != CONSTANT {
             return Ok(Walked { level, value: None });

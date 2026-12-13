@@ -1,0 +1,170 @@
+=== args: {1, 2, 3}	10
+code: 0
+stderr: 
+stdout: 32
+**********
+{1, 2, 3}
+**********
+=== args: {1, 2, 3}	5
+code: 0
+stderr: 
+stdout: 28
+*****
+{ 1,
+  2,
+  3 }
+*****
+=== args: [a |-> 1, b |-> <<1, 2, 3>>, c |-> {"x", "y"}]	20
+code: 0
+stderr: 
+stdout: 95
+********************
+[ a |-> 1,
+  b |-> <<1, 2, 3>>,
+  c |-> {"x", "y"} ]
+********************
+=== args: [a |-> 1, b |-> <<1, 2, 3>>, c |-> {"x", "y"}]	20	.. 
+code: 0
+stderr: 
+stdout: 101
+********************
+[ a |-> 1,
+..   b |-> <<1, 2, 3>>,
+..   c |-> {"x", "y"} ]
+********************
+=== args: (1 :> 2 @@ 3 :> 4)	8
+code: 0
+stderr: 
+stdout: 53
+********
+( 1 :>
+      2 @@
+  3 :>
+      4 )
+********
+=== args: {{1,2},{3,4}}	3	>>
+code: 0
+stderr: 
+stdout: 47
+***
+{ { 1,
+>>    2 },
+>>  { 3,
+>>    4 } }
+***
+=== args: <<1, 2>>xyz	5
+code: 0
+stderr: 
+stdout: 26
+*****
+<< 1,
+   2 >>
+*****
+=== args: SUBSET {1, 2, 3}	6
+code: 0
+stderr: 
+stdout: 40
+******
+SUBSET { 1,
+   2,
+   3 } 
+******
+=== args: {1, 2	10
+code: 0
+stderr: 
+stdout: 240
+**********
+TLC Bug: error while parsing {1, 2
+TLC Bug: while formating output, the formatter ran off the end of the string while skipping whitespace starting at index 5 in the value {1, 2
+Index 5 out of bounds for length 5
+{1, 2
+**********
+=== args: 	10
+code: 0
+stderr: 
+stdout: 144
+**********
+TLC Bug: error while parsing 
+TLC Bug: while formating output, the formatter was called with an empty string for a value
+
+**********
+=== args:   	3
+code: 0
+stderr: 
+stdout: 217
+***
+TLC Bug: error while parsing   
+TLC Bug: while formating output, the formatter ran off the end of the string while skipping whitespace starting at index 0 in the value   
+Index 2 out of bounds for length 2
+  
+***
+=== args: [a |-> 1, b]	3
+code: 0
+stderr: 
+stdout: 221
+***
+TLC Bug: error while parsing [a |-> 1, b]
+TLC Bug: while formating output, the formatter couldn't find the token |-> while parsing a record field/value pair starting at index 10 in value [a |-> 1, b]
+[a |-> 1, b]
+***
+=== args: (1 :> 2, 3)	3
+code: 0
+stderr: 
+stdout: 210
+***
+TLC Bug: error while parsing (1 :> 2, 3)
+TLC Bug: while formating output, the formatter discovered an illegal character while parsing a constant starting at index 7 in the value (1 :> 2, 3)
+(1 :> 2, 3)
+***
+=== args: {"ab	3
+code: 0
+stderr: 
+stdout: 222
+***
+TLC Bug: error while parsing {"ab
+TLC Bug: while formating output, the formatter ran off the end of the string while parsing a constant starting at index 1 in the value {"ab
+Index 4 out of bounds for length 4
+{"ab
+***
+=== args: {1, ?}	3
+code: 0
+stderr: 
+stdout: 195
+***
+TLC Bug: error while parsing {1, ?}
+TLC Bug: while formating output, the formatter discovered an illegal character while parsing a constant starting at index 4 in the value {1, ?}
+{1, ?}
+***
+=== args: <<1>	80
+code: 1
+stderr: Exception in thread "main" java.lang.StringIndexOutOfBoundsException: Range [0, 5) out of bounds for length 4
+stdout: 81
+********************************************************************************
+=== args: {1, 2}	-1
+code: 0
+stderr: 
+stdout: 13
+
+{ 1,
+  2 }
+
+=== args: {1, 2}	+4
+code: 0
+stderr: 
+stdout: 21
+****
+{ 1,
+  2 }
+****
+=== args: abc
+code: 1
+stderr: Exception in thread "main" java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1
+stdout: 0
+=== args: 
+code: 1
+stderr: Exception in thread "main" java.lang.ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0
+stdout: 0
+=== args: {1}	x
+code: 1
+stderr: Exception in thread "main" java.lang.NumberFormatException: For input string: "x"
+stdout: 0

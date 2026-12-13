@@ -347,9 +347,8 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         ("Naturals", "Nat") | ("Integers", "Nat") => Nat,
         ("Integers", "Int") => Int,
         ("Integers", "-.") => Neg,
-        ("Reals", "Real") => Real,
-        ("Reals", "/") => RealDiv,
-        ("Reals", "Infinity") => Infinity,
+        // Reals has no Java override: `Real == "Reals"`, `/` and `Infinity`
+        // are evaluated from their TLA+ definitions (and fail like in Java).
         ("Sequences", "Seq") => Seq,
         ("Sequences", "Len") => Len,
         ("Sequences", "\\o") => Concat,

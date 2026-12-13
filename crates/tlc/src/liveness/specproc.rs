@@ -159,7 +159,7 @@ impl<'a> Proc<'a> {
                         &["invariant", name],
                     ))
                 }
-                NameRef::Error(m) => return Err(perr(ec::GENERAL, &[m])),
+                NameRef::Error(m) => return Err(crate::compile::general_error(m.clone())),
             };
             match self.def_of(&ir) {
                 Def::Op(id, arity) => {
@@ -783,7 +783,7 @@ fn resolve(r: &NameRef, what: &str, name: &str) -> Result<IrRef, PErr> {
     match r {
         NameRef::Ir(ir) => Ok(ir.clone()),
         NameRef::Undefined => Err(perr(ec::TLC_CONFIG_SPECIFIED_NOT_DEFINED, &[what, name])),
-        NameRef::Error(m) => Err(perr(ec::GENERAL, &[m])),
+        NameRef::Error(m) => Err(crate::compile::general_error(m.clone())),
     }
 }
 

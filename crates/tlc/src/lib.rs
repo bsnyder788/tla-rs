@@ -48,6 +48,7 @@ pub mod mp;
 pub mod overrides;
 pub mod parallel;
 pub mod pretty;
+pub mod repl;
 pub mod simulate;
 pub mod spec_te;
 pub mod stack;

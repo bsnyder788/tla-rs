@@ -48,6 +48,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/debug/` | `tlc2/debug/*` (TLCDebugger, AttachingDebugger, the stack frames, DebugTLCVariable, TLCSourceBreakpoint, TLCDebuggerExpression) and the hooks of `tlc2/tool/impl/DebugTool.java`; `dap.rs`: the Debug Adapter Protocol server (lsp4j's `DSPLauncher`) |
 | `crates/tlc/src/distributed/` | `tlc2/tool/distributed/**`: `server.rs` (`TLCServer`, `DistributedFPSetTLCServer`, `TLCServerThread`, the server's `TLCTrace`/`StateQueue`), `worker.rs` (`TLCWorker`, `TLCWorkerRMI`, `TLCWorkerSmartProxy`, `NextStateResult`, `TLCTimerTask`, `TLCWorkerAndFPSet`), `app.rs` (`TLCApp`/`DistApp`), `fp.rs` (`fp/*`: `FPSetRMI`, `IFPSetManager`, `FPSetManager`, `DynamicFPSetManager`, `NonDistributedFPSetManager`, the callables, `DistributedFPSet`), `selector.rs` (`selector/*`), `wire.rs` (the TCP protocol replacing RMI) |
 | `crates/tlc/src/overrides.rs` | `tlc2/overrides/*` (`ITLCOverrides`, `@TLAPlusOperator`, `@Evaluation`, `@TLAPlusCallable`), `SpecProcessor.processModuleOverrides`, `TLAClass`, `MethodValue`/`EvaluatingValue`/`PriorityEvaluatingValue`/`CallableValue` for user classes |
+| `crates/tlc/src/pretty.rs` | `tlc2/pprint/*` (`PrettyPrint` incl. its `main`, `Parse`, `Format`, `Node`), `Values.ppr` |
+| `crates/tlc/src/repl.rs` | `tlc2/REPL.java` and what it observably uses of jline 3.25 (dumb terminal, `LineReaderImpl.readLine`/`acceptLine`/`finish`, `DefaultExpander.expandHistory`, `DefaultHistory`) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tlc/src/stack.rs` | the JVM's `java.lang.StackOverflowError` (stack guard for runaway recursion) |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
@@ -516,6 +518,9 @@ Last updated 2026-11-18.
       byte-identical to `java formatter.Main` on all test-model specs (also
       with other widths/indents and `--skip-ast-verification`), including the
       AST-verification failures and the CLI's messages, see "Formatter" below
+- [x] TLA+ REPL (`tlc tlc2.REPL`) and `tlc tlc2.pprint.PrettyPrint`: output
+      byte-identical to the jar's for the sessions and arguments of
+      `scripts/compare_repl.py`, see "REPL and PrettyPrint" below
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 - [x] User operator overrides (Java: override classes on the classpath,
       `tlc2.overrides`): a Rust API for programs embedding the `tlc` crate, with
@@ -539,6 +544,8 @@ states against Java's output, see "Parity rules";
 `tests/expected/setsize`;
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
+`crates/tlc/tests/repl.rs`, 6 tests: `tlc2.REPLTest`, REPL sessions and
+`PrettyPrint` runs against the jar's output in `tests/expected/repl`;
 `crates/tlc/tests/workers.rs`, 7 tests of
 our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
 user-override API; `checkpoint.rs`, 25 tests: hand ports of
@@ -618,7 +625,7 @@ via `simulate::get_trace`, `tlc2.tool.SimulatorTest` via
 result queue; the random behaviors are Java's), `simulation.SimulatorTest` and
 `SimulatorMultiThreadTest` as in-process `-simulate` runs) and `unit_model.rs`
 (`MCStateTest#testSimpleRecordPrinter`). Classes left unported carry their reason
-in `docs/TEST_PORTING.md` (REPL, `EvalControl` bitmask, the Toolbox APIs of
+in `docs/TEST_PORTING.md` (`EvalControl` bitmask, the Toolbox APIs of
 `tlc2.model`/`SpecTraceExpressionWriter`, `SimpleFilenameToStream`, Java I/O and
 JVM classes). Differences they revealed (fixed): in simulation an incompletely
 specified successor (`TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT`) was missing from
@@ -1430,8 +1437,23 @@ output in `tests/expected/stackoverflow`):
   `SimulationWorker` catches `Exception` only, so the JVM prints
   `Exception in thread "Thread-<n>" java.lang.StackOverflowError` (and
   the frames) to stderr and the worker never posts a result: Java waits
-  forever, printing a progress line every minute. The port does the same
-  (Java bug, reproduced).
+  forever, printing a progress line every minute. The port prints the same
+  line and then terminates (`Finished in ...`, exit 255,
+  EC.ExitStatus.ERROR_SYSTEM): see "Intentional divergences".
+* REPL (`tlc REPL "<expr>"` and the interactive REPL): `tlc2.REPL` catches
+  `Exception` only (`processInput`, `main`), so the error escapes `main`:
+  the JVM prints `Exception in thread "main" java.lang.StackOverflowError`
+  and its stack trace to stderr and exits with 1 (the interactive REPL saves
+  its history first, in `runREPL`'s `finally`). The port prints that first
+  line and exits with 1; the JVM stack trace is JVM-dependent and not
+  reproduced. (Other exceptions that escape `processInput`, e.g.
+  `WrongInvocationException`, are caught by `main` and printed with exit
+  code 0, as before.)
+* Liveness: `astToLive` re-checks a constant-level leaf with TLC's
+  `getLevelBound` (`AstToLive::lvb`), so `<>(R(x) > 0)` with `R(n) ==
+  R(n + 1) + 1` (SANY level constant, the argument at state level) is a
+  state predicate that overflows when the initial state is checked, as in
+  Java (`liver_*`), instead of being evaluated at startup.
 * A runaway recursive action in the next-state relation itself
   (`Next == A(0)`, `A(n) == A(n + 1) \/ ...`), which `Tool.getActionsAppl`
   expands at startup while its arguments are constant-level: Java swallows
@@ -1443,6 +1465,110 @@ output in `tests/expected/stackoverflow`):
   `stack::check()` fails, and adds the call as a plain action. The number of
   subactions created before that point is JVM-dependent in Java (only
   observable in `-coverage` output and in which action simulation picks).
+
+## REPL and PrettyPrint
+
+`crates/tlc/src/repl.rs` ports `tlc2.REPL`: `tlc tlc2.REPL` (also `tlc
+REPL`) prints the banner (`Welcome to the TLA+ REPL!`, the `TLC2 Version`
+message, `Enter a constant-level TLA+ expression.`) and the prompt `(tla+) `
+and evaluates each line; `tlc tlc2.REPL <expr>` evaluates one expression
+without the banner (exit code 0 even on errors, like Java's TODO). As in
+Java, every line becomes `replvalue == <line>` in a temporary module
+`tlarepl` (`EXTENDS Reals,Sequences,Bags,FiniteSets,TLC,Randomization`, a
+dummy variable `replvar`, config `INIT replinit NEXT replnext`) that is
+processed like a spec (SANY, `SpecProcessor` with its startup evaluation of
+constant definitions; all their output is swallowed, Java's
+`ToolIO.TOOL` mode), then the body of `replvalue` is evaluated in an empty
+state (`TLCState.Empty`: level 1, no variable values, no `IdThread`,
+`mainChecker` or `simulator`, so `TLCGet`/`TLCSet` behave as in
+distributed TLC) and printed with `toString` (no pretty-printing).
+The REPL evaluates with TLC's construction-time conversion of function
+constructors (`eval::HOOK_EAGER`, set only while the REPL evaluates; the
+model checker keeps them lazy): like `Tool.evalAppl` OPCODE_nrfs with
+`EvalControl.Clear`, a function constructor whose parameter domains are all
+`Reducible` (enumerated sets, intervals) becomes a `FcnRcdValue` when it is
+constructed, its body evaluated for every argument at once, wherever it
+occurs (nested in another function's body, in set elements, records,
+`SUBSET`/`[S -> T]` operands). `f[x]` (OPCODE_fa) evaluates `f` with
+`KeepLazy`, which reaches everything evaluated for `f`, then the argument,
+and applies `f` with the caller's control; `r.a` (OPCODE_rs) does not set
+`KeepLazy`; a recursive function keeps `KeepLazy` in its control
+(`makeRecursive`); `toFcnRcd` evaluates the body with the function's own
+control. So `[x \in {1,2} |-> [y \in {1} |-> 1 \div 0]]`,
+`SUBSET {[x \in {1} |-> 1 \div 0]}` or `[r |-> [x \in {1} |-> 1 \div 0]].r`
+are evaluation errors, `Print`s happen in TLC's order (`<<Print(1, TRUE),
+[x \in {1} |-> 1 \div 0], Print(2, TRUE)>>` prints only `1`), and
+`[x \in Nat |-> ...]` stays symbolic. Before printing, the port
+deep-normalizes the value (Java's `toString` normalizes sets, `SUBSET`,
+`[S -> T]`) and normalizes the parameter domains of functions left lazy
+(their symbolic `toString` prints them), so `{1, "a"}` or
+`[x \in {1,"a"} |-> x]` are evaluation errors as in Java. A set
+`{x \in S : P}` that cannot be enumerated prints as `SetPredValue.toString`
+does: `{x \in Nat : <expression line 6, col 27 to line 6, col 31 of module
+tlarepl> }` (the bound names, those of a tuple pattern `<<a, b>>` as
+`a, b`, the predicate's location, a space before `}`; also with `-terse`
+and in TLC's states and messages), and `e \in {x \in S : P}` whose
+predicate throws an `EvalException` is "Cannot decide if element: ..."
+(`SetPredValue.member`).
+`Print`/`PrintT` go to the REPL (`TLC.OUTPUT`, a buffered writer flushed
+after the result or after the error message; `PrintT` is not
+pretty-printed there because Java's `ppr` of `toString("\n")` gives up).
+Errors print `Error evaluating expression: '<line>'` and then, like
+`processInput`: an `EvalException` as `tlc2.tool.EvalException: <msg>`; a
+`TLCRuntimeException` with parameters as `[p1, p2]` (SANY's parse errors:
+`In module tlarepl\n\nCould not parse module tlarepl from file
+tlarepl.tla`; semantic errors: their `Errors` entries; `1.5`:
+`TLC_CANT_HANDLE_REAL_NUMBERS`), otherwise its message without the
+`tlarepl` location and with newlines replaced by spaces.
+
+Java reads lines with jline. On a non-terminal it creates a "dumb"
+terminal (the java.util.logging warning on stderr is reproduced, with
+local time) and the port follows what that does: the prompt is printed,
+input is not echoed, `\r` and `\n` both accept a line (CRLF yields an
+empty second line), `^G` beeps (`\a` on stdout) and is not inserted, every
+other character including tabs and NULs is inserted, EOF ends the REPL
+(`Warning: ignoring partial line '...'` on stderr for a non-blank partial
+last line). Accepted lines go through jline's history expansion
+(`DefaultExpander`: `!!`, `!n`, `!-n`, `!prefix`, `!?substring?`, `!$`,
+`!#`, `^old^new`; `'` toggles quoting, `\` escapes, `\u` skips four
+characters; the character after `!n`/`^old^new^` is dropped as in jline; a
+failed expansion leaves the line unchanged, which is why `[f EXCEPT ![1] =
+2]` normally works) and are appended to the persistent history
+`~/.tlaplus/history.repl` (`<epoch-millis>:<escaped line>`, the same file
+Java uses) with `DefaultHistory`'s rules: lines starting with a space are
+not recorded, lines are `trim`med, consecutive duplicates dropped, 500
+entries in memory, the file is rewritten without duplicates and capped at
+10000 entries once it exceeds 12500, a malformed file is ignored with a
+warning. So the output of a session depends on the history file, exactly as
+in Java. On a terminal, lines are read in the terminal's canonical mode (no
+jline line editing or completion; this does not change the output).
+
+`PrettyPrint.main` (`tlc tlc2.pprint.PrettyPrint value width [padding]`)
+prints `width` stars, `PrettyPrint.pp(value, width, padding)` and the stars
+again. Unlike `mypp` (used by `Values.ppr`), `pp` reports its failures as
+`TLC Bug: error while parsing <value>\n<ParseException message>` (the
+messages of `Parse`, e.g. `... ran off the end of the string while parsing a
+set starting at index 0 in the value {1, 2\nIndex 5 out of bounds for length
+5`) and then prints the value; missing or non-numeric arguments and
+`Node.value()`'s `StringIndexOutOfBoundsException` end with Java's
+`Exception in thread "main" ...` line on stderr and exit code 1.
+
+`scripts/compare_repl.py` pipes the sessions `tests/expected/repl/*.in`
+(with a fresh home directory, optionally a preloaded history) into both
+REPLs and compares stdout (except the version line), the resulting history
+file (except new timestamps) and the last stderr line, and runs 21
+`PrettyPrint` argument lists; all identical. `--update` regenerates the
+fixtures `tests/repl.rs` checks.
+
+Differences the REPL revealed and that were fixed in TLC too: the `Reals`
+module had Rust-only overrides (`Real` was a set, `/` and `Infinity` failed
+with own messages; Java has no override: `Real == "Reals"`, so `1 \in Real`
+and `1/2` fail with Java's messages now); a decimal literal was reported as
+`TLC does not support real numbers: 1.5` instead of `TLC can't handle real
+numbers.\n1.5`; `r.f` on a record without `f` used `RecordValue.apply`'s
+message instead of `OPCODE_rs`'s (`Attempted to select nonexistent field "f"
+from the record ...` with the location); an undefined `x'` was located
+including the prime.
 
 ## UniqueString tokens
 
@@ -1544,17 +1670,36 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   reports the StackOverflowError differs from Java's (which depends on the
   JVM's thread stack size and frame sizes and varies between runs), so side
   effects inside the recursion (`Print`, `TLCSet`) repeat a different number
-  of times; the JVM stack frames Java prints in some reports are not
-  reproduced. Recursion that does not go through a recursive definition
+  of times; the JVM stack frames Java prints in some reports (DFID's
+  `ECGeneralMsg`, `Exception in thread ...` in simulation workers and the
+  REPL) are not reproduced. Recursion that does not go through a recursive definition
   (a deeply nested value or expression) is not guarded and can still
   exhaust the native stack. An overflowing evaluation touches the whole
   512 MB stack of its thread (resident memory). With several simulation
-  workers, the others stop when one overflows (Java's keep generating
-  traces until they finish). A RECURSIVE operator whose parameter is only
-  used in the recursive call (`R(n) == R(n + 1) + 1`) applied to a state
-  variable in a liveness property is constant-level for the port's
-  `astToLive` (TLC's `getLevelBound` is ported by work item #8), so it is
-  evaluated at startup.
+  workers, the port terminates when one overflows (Java's other workers
+  keep generating traces until they finish, then Java hangs; see
+  "Intentional divergences").
+* REPL: the version line differs (as everywhere). `ENABLED` of an action
+  reading the unassigned `replvar` (`ENABLED (replvar = 0)`) treats it as
+  FALSE (Java: "identifier replvar is either undefined"). `Print` output of
+  more than 8 KiB is flushed by Java's writer before an error message; the
+  port prints it after. Java leaves its `tlarepl*` temporary directory
+  behind; the port removes it. The history file is found via `$HOME`
+  (Java: the `user.home` property). An unescaped trailing `\` in the
+  history file makes Java's REPL end with a stack trace; the port ignores
+  the file like other malformed files.
+
+* `-terse`: Java's `SetPredValue.toSetEnum` (e.g. fingerprinting a state)
+  replaces the set's `inVal` by the filtered result, so a `{x \in S : P}`
+  kept lazy in a state (`S` not `Reducible`, e.g. `(1..2) \X (1..2)`)
+  prints its result as the domain in a `-terse` trace
+  (`{p, q \in {<<1, 2>>} : <expression ...> }`); the port prints `S`.
+* `{<<p, q>> \in Nat \X Nat : P}` in a state: Java reports "Attempted to
+  enumerate a set of the form s1 \X s2 ... \X sn, but can't enumerate s0"
+  and "TLC was unable to fingerprint" with a fingerprint stack trace; the
+  port reports "TLC threw an unexpected exception" (sizing `Nat`). For
+  `{x \in Nat : P}` in a state both report "Attempted to enumerate
+  { x \in S : p(x) } ...", but the port's nested-expressions list is empty.
 * `UniqueString` tokens (string order, model-value fingerprints): see
   "UniqueString tokens" for the cases where they still differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
@@ -1632,6 +1777,21 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   bins would be a tree in Java (different iteration order); the exporter's
   dense uids make this practically impossible and it does not occur in the
   corpus.
+
+## Intentional divergences
+
+Java bugs that hang or crash the JVM are not replicated (project decision
+3): the port prints Java's error text up to the point of failure, then
+terminates as TLC does for other fatal errors.
+
+* `-simulate`, a StackOverflowError in a simulation worker (next-state
+  relation, invariant, liveness): Java prints `Exception in thread
+  "Thread-<n>" java.lang.StackOverflowError` to stderr and then waits for
+  the dead worker forever, printing a progress line every minute. The port
+  prints the same line, then `Finished in ...` and exits with 255
+  (EC.ExitStatus.ERROR_SYSTEM) (`simulate::uncaught_stack_overflow`; tests
+  `next_sim`, `inv_sim`, `live_sim`, `so4_split_sim` in
+  `tests/stack_overflow.rs`).
 
 ## Benchmarks
 

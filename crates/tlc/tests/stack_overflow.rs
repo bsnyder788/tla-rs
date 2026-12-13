@@ -1,7 +1,7 @@
 //! Runaway recursion: Java's evaluator overflows the JVM stack and the
 //! `java.lang.StackOverflowError` is reported by whichever handler catches
 //! it (EC.SYSTEM_STACK_OVERFLOW, TLC_INITIAL_STATE, an `ECGeneralMsg` with
-//! the JVM's stack trace, or not at all in simulation workers). The port's
+//! the JVM's stack trace, the JVM's uncaught-exception report in simulation workers and the REPL). The port's
 //! stack guard (`tlc::stack`) raises the same error before the native stack
 //! is exhausted. Compared against the output of Java TLC recorded in
 //! `tests/expected/stackoverflow` (`<case>.out`: the normalized console
@@ -14,8 +14,8 @@
 //!
 //! (Not generated: these are not ports of Java tests.)
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Mutex;
 
 /// Each overflowing run touches its evaluation thread's whole stack: run
@@ -74,7 +74,7 @@ fn mask_identity(line: &str) -> String {
     format!("{}<ID>{}", &line[..at + 1], &rest[n..])
 }
 
-fn normalize(out: &str, hang: bool) -> String {
+fn normalize(out: &str) -> String {
     const DROP: &[&str] = &[
         "TLC2 Version",
         "Running ",
@@ -87,11 +87,7 @@ fn normalize(out: &str, hang: bool) -> String {
         "SANY finished",
     ];
     out.lines()
-        .filter(|l| {
-            !l.trim().is_empty()
-                && !DROP.iter().any(|d| l.starts_with(d))
-                && !(hang && l.starts_with("Progress"))
-        })
+        .filter(|l| !l.trim().is_empty() && !DROP.iter().any(|d| l.starts_with(d)))
         .map(|l| mask_identity(&mask_times(l)))
         .collect::<Vec<_>>()
         .join("\n")
@@ -149,7 +145,7 @@ fn check(case: &str, spec: &str, cfg: &str, mode: &str) {
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         expected(case, "out"),
-        normalize(&text, false),
+        normalize(&text),
         "console output of case {}",
         case
     );
@@ -157,53 +153,6 @@ fn check(case: &str, spec: &str, cfg: &str, mode: &str) {
         expected(case, "exit"),
         format!("exit {}", out.status.code().unwrap_or(-1)),
         "exit status of case {}",
-        case
-    );
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-/// A StackOverflowError in a simulation worker ends the worker thread
-/// (the JVM prints `Exception in thread ...` and the stack trace to
-/// stderr) and Java waits for its result forever, printing a progress line
-/// every minute: check the output up to that line and that the process is
-/// still running.
-fn check_hang(case: &str, spec: &str, cfg: &str) {
-    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = scratch(case, spec, cfg);
-    let log = tmp.join("out.log");
-    let f = std::fs::File::create(&log).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tlc"))
-        .args(args(spec, cfg, "sim"))
-        .current_dir(&tmp)
-        .stdout(Stdio::from(f.try_clone().unwrap()))
-        .stderr(Stdio::from(f))
-        .spawn()
-        .expect("run tlc");
-    let marker = "java.lang.StackOverflowError";
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
-    while !read(&log).contains(marker) {
-        if let Ok(Some(st)) = child.try_wait() {
-            panic!("case {}: tlc exited ({}):\n{}", case, st, read(&log));
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "case {}: no overflow:\n{}",
-            case,
-            read(&log)
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    let alive = child.try_wait().unwrap().is_none();
-    let _ = child.kill();
-    let _ = child.wait();
-    let text = read(&log);
-    assert!(alive, "case {}: tlc should keep waiting:\n{}", case, text);
-    assert_eq!(
-        expected(case, "out"),
-        normalize(&text, true),
-        "console output of case {}",
         case
     );
     let _ = std::fs::remove_dir_all(&tmp);
@@ -250,16 +199,25 @@ cases! {
     assume_w4: "SO" "SO_assume" "w4";
     assume_sim: "SO" "SO_assume" "sim";
     assume_dfid: "SO" "SO_assume" "dfid";
+    // `sim` cases of next/inv/live (in a simulation worker): Java's
+    // SimulationWorker catches Exception only, so the JVM prints `Exception
+    // in thread "Thread-0" java.lang.StackOverflowError` (and its frames)
+    // and Java then waits forever for the worker's result, printing
+    // progress lines. The expected output is Java's up to that line; the
+    // port then terminates with exit 255 (decision 3: hangs are not
+    // replicated).
     // In the next-state relation: doNextFailed keeps the error (no
     // call-stack replay), the trace to the current state.
     next_w1: "SO" "SO_next" "w1";
     next_w4: "SO" "SO_next" "w4";
+    next_sim: "SO" "SO_next" "sim";
     next_dfid: "SO" "SO_next" "dfid";
     // In an invariant of a successor: not caught by doNextCheckInvariants'
     // `catch (Exception e)`, so doNextFailed(curState, null, e) (the trace
     // ends at the current state; DFID's includes the successor).
     inv_w1: "SO" "SO_inv" "w1";
     inv_w4: "SO" "SO_inv" "w4";
+    inv_sim: "SO" "SO_inv" "sim";
     inv_dfid: "SO" "SO_inv" "dfid";
     // In an invariant of the initial state: TLC_INITIAL_STATE; DFID passes
     // the null message, at which MP.replaceString stops.
@@ -271,6 +229,16 @@ cases! {
     // behavior graph (DoInitFunctor's catch (Throwable)).
     live_w1: "SO" "SO_live" "w1";
     live_w4: "SO" "SO_live" "w4";
+    live_sim: "SO" "SO_live" "sim";
+    // `R(x)` in a liveness property, R's parameter used only in the
+    // recursive call: constant-level for SANY's getLevel but not for TLC's
+    // getLevelBound, which astToLive's leaf check uses, so it is an
+    // LNStateAST that overflows when the initial state is checked (DFID:
+    // liveness is not supported).
+    liver_w1: "SO" "SO_liver" "w1";
+    liver_w4: "SO" "SO_liver" "w4";
+    liver_dfid: "SO" "SO_liver" "dfid";
+    liver_sim: "SO" "SO_liver" "sim";
     live_dfid: "SO" "SO_live" "dfid";
 }
 
@@ -313,24 +281,79 @@ cases! {
     so4_split_w1: "SO4" "SO4_split" "w1";
     so4_split_w4: "SO4" "SO4_split" "w4";
     so4_split_dfid: "SO4" "SO4_split" "dfid";
+    so4_split_sim: "SO4" "SO4_split" "sim";
+}
+
+/// tlc2.REPL catches `Exception` only (`processInput`, `main`), so a
+/// StackOverflowError escapes `main`: the JVM prints `Exception in thread
+/// "main" java.lang.StackOverflowError` and its stack trace (JVM-dependent,
+/// not reproduced) to stderr and exits with 1, in the one-shot and in the
+/// interactive mode (after the REPL saved its history).
+fn check_repl(expr: &str) {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let out = Command::new(env!("CARGO_BIN_EXE_tlc"))
+        .args(["REPL", expr])
+        .output()
+        .expect("run tlc");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "Exception in thread \"main\" java.lang.StackOverflowError\n"
+    );
+    assert_eq!(out.status.code(), Some(1));
+
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("stack_overflow")
+        .join(format!("repl_home_{}", expr.len()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tlc"))
+        .arg("REPL")
+        .env("HOME", &home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run tlc");
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        write!(stdin, "1+1\n{}\n2+2\n", expr).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout: Vec<&str> = stdout
+        .lines()
+        .filter(|l| !l.starts_with("TLC2 Version"))
+        .collect();
+    assert_eq!(
+        stdout,
+        [
+            "Welcome to the TLA+ REPL!",
+            "Enter a constant-level TLA+ expression.",
+            "(tla+) 2",
+            "(tla+) ",
+        ]
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.lines().last(),
+        Some("Exception in thread \"main\" java.lang.StackOverflowError"),
+        "{}",
+        stderr
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let history = std::fs::read_to_string(home.join(".tlaplus").join("history.repl")).unwrap();
+    assert_eq!(history.lines().count(), 2, "{}", history);
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
-fn so4_split_sim_hang() {
-    check_hang("so4_split_sim_hang", "SO4", "SO4_split");
+fn repl_recursive_function() {
+    check_repl("LET f[n \\in Nat] == f[n+1] + 1 IN f[0]");
 }
 
 #[test]
-fn next_sim_hang() {
-    check_hang("next_sim_hang", "SO", "SO_next");
-}
-
-#[test]
-fn inv_sim_hang() {
-    check_hang("inv_sim_hang", "SO", "SO_inv");
-}
-
-#[test]
-fn live_sim_hang() {
-    check_hang("live_sim_hang", "SO", "SO_live");
+fn repl_recursive_operator() {
+    check_repl("LET RECURSIVE R(_) R(n) == R(n+1) + 1 IN R(0)");
 }

@@ -793,6 +793,17 @@ pub fn main_with_args(args: &[String]) -> i32 {
     ) {
         return formatter::cli::main_with_args(&args[1..]);
     }
+    // The TLA+ REPL: `tlc tlc2.REPL [expr]` (`java tlc2.REPL`).
+    if matches!(args.first().map(String::as_str), Some("REPL" | "tlc2.REPL")) {
+        return crate::repl::main_with_args(&args[1..]);
+    }
+    // `tlc tlc2.pprint.PrettyPrint value width [padding]`.
+    if matches!(
+        args.first().map(String::as_str),
+        Some("PrettyPrint" | "tlc2.pprint.PrettyPrint")
+    ) {
+        return crate::pretty::main_with_args(&args[1..]);
+    }
     // SANY: `tlc SANY ...` (`java tla2sany.SANY`).
     if matches!(
         args.first().map(String::as_str),
@@ -950,7 +961,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn set_const_plan(p: Vec<tla_front::ConstPlanEntry>) {
+pub(crate) fn set_const_plan(p: Vec<tla_front::ConstPlanEntry>) {
     CONST_PLAN.with(|c| *c.borrow_mut() = Some(p));
 }
 
@@ -964,6 +975,9 @@ fn take_const_plan() -> Option<Vec<tla_front::ConstPlanEntry>> {
 pub const SANY_SEMANTIC_ERROR: i32 = -4200;
 
 fn sany_error(e: crate::compile::CompileError) -> (i32, Vec<String>) {
+    if e.msg.starts_with(crate::compile::REAL_NUMBERS_PREFIX) {
+        return crate::compile::general_error(e.msg);
+    }
     // SpecProcessor.processConstants (TLC, not SANY) reports unassigned constants.
     if let Some(rest) = e.msg.strip_prefix("The constant parameter ") {
         if let Some(name) = rest.strip_suffix(" is not assigned a value by the configuration file.")
@@ -1056,7 +1070,7 @@ fn build_overrides(
     ms: &tla_front::ModuleSet,
     cfg: &config::ModelConfig,
 ) -> Result<Overrides, (i32, Vec<String>)> {
-    let general = |m: String| (ec::GENERAL, vec![m]);
+    let general = crate::compile::general_error;
     let mut ov = Overrides::default();
     // SpecProcessor.makeConstantTable: `F(a1, ..., an) = v` lines build an
     // OpRcdValue per constant.
@@ -1158,7 +1172,7 @@ pub fn debug_overrides(opts: &Options, ms: &tla_front::ModuleSet) -> Result<Over
 }
 
 pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
-    let general = |m: String| (ec::GENERAL, vec![m]);
+    let general = crate::compile::general_error;
     let spec_path = &opts.spec;
     let cfg_path = cfg_path(opts);
     let _ = spec_path;
@@ -2877,6 +2891,23 @@ pub fn run(opts: &Options) -> i32 {
     crate::dump::close();
     crate::spec_te::finish();
     code
+}
+
+/// The run-wide state a `FastTool` created outside of `TLC.process` (the
+/// REPL) starts from: no checker, level 0, one worker, fresh caches.
+pub(crate) fn reset_for_tool(opts: &Options) {
+    mp::reset_message_control();
+    crate::eval::runtime()
+        .checker
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::eval::runtime()
+        .level
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    crate::coverage::reset();
+    crate::eval::reset_tlceval_cache();
+    crate::modules::set_fp_index(opts.fp_index);
+    crate::modules::set_num_workers(opts.workers);
+    crate::modules::EXIT_REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {

@@ -1,0 +1,2 @@
+Implied-temporal checking--satisfiability problem has 1 branches.
+Error: Depth-First Iterative Deepening mode does not support checking liveness properties (https://github.com/tlaplus/tlaplus/issues/548).  Please check liveness properties in Breadth-First-Search mode.

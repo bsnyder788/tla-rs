@@ -2188,7 +2188,7 @@ pub fn simulate(
     }) = &result
     {
         if e.is_stack_overflow() {
-            uncaught_stack_overflow(&shared, result_worker);
+            return uncaught_stack_overflow(&shared, result_worker);
         }
     }
     let mut error_code = 0;
@@ -2260,11 +2260,13 @@ fn stack_overflow_exit() -> i32 {
 /// A `StackOverflowError` in a simulation worker: `SimulationWorker.run`
 /// catches `Exception` only, so the error ends the worker thread (the JVM's
 /// default handler prints it, with its stack trace, to stderr) and the
-/// worker never posts a result. `Simulator.simulate` waits for it forever
-/// while the progress reporter prints a progress line every
-/// `TLCGlobals.progressInterval` (Java bug, reproduced).
+/// worker never posts a result. Java's `Simulator.simulate` then waits for
+/// it forever while the progress reporter prints a progress line every
+/// minute; the port prints the same line and terminates like TLC's other
+/// fatal errors (EC.ExitStatus.ERROR_SYSTEM, no statistics; decision 3,
+/// see PORTING.md "Intentional divergences").
 #[cold]
-fn uncaught_stack_overflow(shared: &Shared, worker: usize) -> ! {
+fn uncaught_stack_overflow(shared: &Shared, worker: usize) -> i32 {
     use std::io::Write;
     mp::flush();
     let _ = writeln!(
@@ -2273,10 +2275,7 @@ fn uncaught_stack_overflow(shared: &Shared, worker: usize) -> ! {
         worker
     );
     flush_local_gen_states(shared);
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(60_000));
-        progress_message(shared);
-    }
+    ec::exit_status::ERROR_SYSTEM
 }
 
 /// `Simulator.printBehavior(StateVec)`; `partial` is the incompletely
