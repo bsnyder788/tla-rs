@@ -546,9 +546,9 @@ states against Java's output, see "Parity rules";
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
 `crates/tlc/tests/repl.rs`, 6 tests: `tlc2.REPLTest`, REPL sessions and
 `PrettyPrint` runs against the jar's output in `tests/expected/repl`;
-`crates/tlc/tests/workers.rs`, 7 tests of
+`crates/tlc/tests/workers.rs`, 8 tests of
 our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
-user-override API; `checkpoint.rs`, 25 tests: hand ports of
+user-override API; `checkpoint.rs`, 27 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
 `DiskStateQueueCheckpointTest`, `FileUtilTest` and our checkpoint/recovery
 round trips and Java-interoperability tests; `counterexample.rs`, 18 tests comparing
@@ -907,8 +907,30 @@ loop (no overhead). The shared structures (`Shared` in `checker.rs`,
 * state queue: one FIFO under a mutex with Java's `StateQueue` protocol (a worker
   waiting on an empty queue; the search is done when all wait; `suspendAll` /
   `resumeAll` for the periodic liveness check; `finishAll` on errors and
-  `TLCSet("exit")`). Workers take up to 16 states at once (at most
-  `len/(2*workers)`) and enqueue a state's successors after exploring it;
+  `TLCSet("exit")`). Workers take up to 64 states at once (at most
+  `len/(2*workers)`) and buffer successors (up to 64) until their batch is
+  done, then push them and take the next batch under one lock
+  (`exchange_batch`). Java enqueues every successor at once, so a worker
+  woken by it runs while its producer is still busy; to keep that
+  observable property (a one-state frontier still reaches every worker,
+  e.g. Github866, which only ends once all workers evaluated `Next`; Java
+  gives 4 generated / 3 distinct with 2 workers) a worker flushes its
+  successors right away while another worker waits, and a returning worker
+  leaves one state for each *hungry* worker (one that found the queue empty,
+  or pushed no successors since its last take, and has not got a state
+  since), wakes it and waits itself if nothing remains. Workers that waited because they left
+  their own successors to others are woken when the frontier widens (more
+  states than the producer takes back), or else after returning workers
+  took states 64 times (a hand-off per state would cost a thread wake-up
+  per state on a chain); a woken worker always takes states. All workers
+  are created before they start (`ModelChecker`); worker 0 takes the first
+  states, and until every worker has made its first dequeue, states are
+  left to the ones not started yet (Java starts the workers in order and
+  its first states take long enough that the others are waiting: otherwise
+  one worker would explore alone for a while, and another worker than the
+  first exploring the initial states changes what `TLCGet("all")` shows,
+  e.g. Github866 with 2 workers generates 3 states instead of 4). The search ends exactly when
+  the queue is empty and every worker waits;
 * fingerprint set: 256 mutex-protected shards;
 * trace: one record vector per worker (`Worker.raf`); a trace index holds the
   worker id in its top 16 bits (worker 0, which also holds the initial states,
@@ -1035,7 +1057,9 @@ initial states (they are regenerated only for the behavior graphs);
 states explored after the recovery (the queued states keep their level), so
 the final distinct states, depth, violation and counterexample equal those of
 an uninterrupted run with one worker, while "states generated" is
-`distinct at the checkpoint + generated after it`.
+`distinct at the checkpoint + generated after it`. Exception, as in Java: a
+liveness violation can be lost by recovery (see "Liveness after `-recover`"
+below).
 
 Files (Java's names and formats; Java and the port recover each other's
 checkpoints, see `tests/checkpoint.rs`):
@@ -1072,7 +1096,10 @@ cycle is already in the checkpoint and it reports the violation. From 1152 /
 violation. The port gives the same results at the same checkpoints
 (`checkpoint::round_trip_liveness_lost_after_recovery`). With several workers
 the last periodic checkpoint is timing-dependent, so either verdict can occur,
-in Java as well.
+in Java as well (Java 2.20 recovering the same checkpoint files gives the same
+verdict); `checkpoint::periodic_liveness_checkpoints_workers_repeated` checks
+that every recovered run ends with the full run's distinct states and a
+verdict that depends only on the checkpoint.
 
 Model values are serialized as their creation index (`ModelValue.index`),
 like Java. Java system properties are read from environment variables of the
@@ -1088,8 +1115,11 @@ pre-made checkpoint (`CodePlexBug08EWD840FL2FromCheckpointTest`, whose
 `setUp()` extracts `checkpoint.zip`: `.unzip_checkpoint(...)`). The port's own
 round-trip tests use test hooks (not Java settings):
 `checkpoint::set_test_stop_after_distinct(n, time_bound)` stops the search at
-a deterministic point (checked every 64 states) and
-`checkpoint::set_test_periodic_ms` shortens the periodic work's schedule.
+a deterministic point (checked every 64 states),
+`checkpoint::set_test_stop_after_checkpoint` delays that stop until a
+periodic checkpoint was completed (with several workers the first tick can
+come after the stop point), and `checkpoint::set_test_periodic_ms` shortens
+the periodic work's schedule.
 
 Not ported: checkpoints of DFID (`DFIDModelChecker`, `-dfid` ignores
 `-recover` apart from the intern table); JMX-forced
