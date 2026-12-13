@@ -3157,7 +3157,6 @@ PKG_NOTES = OrderedDict([
 
 # TLC-side unit test classes that stay unported (checked first by pkg_note).
 TLC_UNPORTED_NOTES = OrderedDict([
-    ("tlc2.REPLTest", "the TLA+ REPL (tlc2.REPL) is not ported"),
     ("tlc2.tool.EvalControlTest", "tests the bit operations of Java's int flags EvalControl; the Rust "
      "evaluator keeps these modes in separate fields (Ctx.primed, the keep-lazy flag, ENABLED evaluation), "
      "there is no bitmask"),
@@ -3190,6 +3189,8 @@ PKG_NOTES = OrderedDict(list(TLC_UNPORTED_NOTES.items())
 # fqcn -> (Rust location, status).
 _FS = "crates/tla-front/tests/"
 PORTED_ELSEWHERE = OrderedDict([
+    ("tlc2.REPLTest", ("crates/tlc/tests/repl.rs",
+        "hand-ported; `tlc tlc2.REPL` sessions byte-compared with the jar (scripts/compare_repl.py)")),
     ("tlc2.tool.checkpoint.CheckpointSettingsTest", ("crates/tlc/tests/checkpoint.rs",
         "hand-ported against tlc::checkpoint::CheckpointSettings")),
     ("tlc2.tool.checkpoint.CheckpointRecoverySettingsTest", ("crates/tlc/tests/checkpoint.rs",

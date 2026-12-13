@@ -194,6 +194,32 @@ fn terse() {
     );
 }
 
+/// `SetPredValue.toString` with `-terse`: the bound names (a tuple
+/// pattern's separated by ", ") and `<expression LOCATION> }`.
+#[test]
+fn set_pred_terse() {
+    check(
+        "pred_terse",
+        "LazyPred.tla",
+        "LazyPred.cfg",
+        &["-terse"],
+        Dump::None,
+    );
+}
+
+/// `SetPredValue.member`: an EvalException while deciding membership is
+/// reported as "Cannot decide if element ...".
+#[test]
+fn set_pred_member_error() {
+    check(
+        "pred_member",
+        "LazyPred.tla",
+        "LazyPredMember.cfg",
+        &[],
+        Dump::None,
+    );
+}
+
 #[test]
 fn difftrace() {
     check(

@@ -32,15 +32,93 @@ pub fn mypp(s: &str, width: usize) -> String {
     };
     let tree = match p.parse(0) {
         Ok(t) => t,
-        Err(()) => return s.to_string(),
+        Err(_) => return s.to_string(),
     };
     if (tree.last as i64) < p.s.len() as i64 - 1 {
         return s.to_string();
     }
     match p.format(&tree, width as i64, 0, "") {
         Ok(f) => f,
-        Err(()) => s.to_string(),
+        Err(_) => s.to_string(),
     }
+}
+
+/// The failure of `PrettyPrint.pp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PpError {
+    /// A `ParseException` (message), reported as `EC.TLC_PP_PARSING_VALUE`.
+    Parse(String),
+    /// A `FormatException` (message), reported as `EC.TLC_PP_FORMATING_VALUE`.
+    Format(String),
+    /// An uncaught `StringIndexOutOfBoundsException` of `Node.value()`
+    /// (`String.substring`): its message.
+    Substring(String),
+}
+
+/// `PrettyPrint.pp(value, width, padding)` without the reporting: unlike
+/// `mypp` the whole string need not be consumed and failures are returned.
+pub fn pp(s: &str, width: i64, padding: &str) -> Result<String, PpError> {
+    let p = Parser {
+        s: s.encode_utf16().collect(),
+    };
+    let tree = p.parse(0).map_err(|e| p.pp_error(e))?;
+    p.format(&tree, width, 0, padding)
+        .map_err(|e| p.pp_error(e))
+}
+
+/// `PrettyPrint.main`: `tlc tlc2.pprint.PrettyPrint value width [padding]`
+/// prints `width` stars, the value formatted by `pp`, and the stars again.
+pub fn main_with_args(args: &[String]) -> i32 {
+    let java_exc = |m: String| {
+        eprintln!("Exception in thread \"main\" {}", m);
+        eprintln!("\tat tlc2.pprint.PrettyPrint.main(PrettyPrint.java:57)");
+        1
+    };
+    let Some(value) = args.first() else {
+        return java_exc(
+            "java.lang.ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0".into(),
+        );
+    };
+    let Some(w) = args.get(1) else {
+        return java_exc(
+            "java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1".into(),
+        );
+    };
+    let Some(width) = java_parse_int(w) else {
+        return java_exc(format!(
+            "java.lang.NumberFormatException: For input string: \"{}\"",
+            w
+        ));
+    };
+    let padding = args.get(2).map(String::as_str).unwrap_or("");
+    let stars = "*".repeat(width.max(0) as usize);
+    crate::mp::println(&stars);
+    let out = match pp(value, width as i64, padding) {
+        Ok(f) => f,
+        Err(PpError::Parse(m)) => {
+            crate::mp::print_tlc_bug(crate::ec::TLC_PP_PARSING_VALUE, &[value.clone(), m]);
+            value.clone()
+        }
+        Err(PpError::Format(m)) => {
+            crate::mp::print_tlc_bug(crate::ec::TLC_PP_FORMATING_VALUE, &[value.clone(), m]);
+            value.clone()
+        }
+        Err(PpError::Substring(m)) => {
+            return java_exc(format!("java.lang.StringIndexOutOfBoundsException: {}", m));
+        }
+    };
+    crate::mp::println(&out);
+    crate::mp::println(&stars);
+    0
+}
+
+/// `Integer.parseInt(s)` (decimal, optional sign, ASCII digits).
+fn java_parse_int(s: &str) -> Option<i32> {
+    let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i32>().ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -125,7 +203,19 @@ fn is_whitespace(c: u16) -> bool {
 // Parse
 // ---------------------------------------------------------------------------
 
-type PResult<T> = Result<T, ()>;
+/// A parse/format failure. `Oob` is a `StringIndexOutOfBoundsException` of
+/// `String.charAt` not yet turned into the `ParseException` of the method
+/// that made the access (`at`, `len`); the messages are only built on
+/// failure.
+#[derive(Debug)]
+enum PErr {
+    Oob(usize, usize),
+    Parse(String),
+    Format(String),
+    Substring(String),
+}
+
+type PResult<T> = Result<T, PErr>;
 
 const SET_OPEN: u16 = b'{' as u16;
 const SET_CLOSE: u16 = b'}' as u16;
@@ -146,7 +236,44 @@ struct Parser {
 impl Parser {
     /// `String.charAt`; out of bounds is a `StringIndexOutOfBoundsException`.
     fn at(&self, i: usize) -> PResult<u16> {
-        self.s.get(i).copied().ok_or(())
+        self.s.get(i).copied().ok_or(PErr::Oob(i, self.s.len()))
+    }
+
+    fn string(&self) -> String {
+        String::from_utf16_lossy(&self.s)
+    }
+
+    /// The `catch (StringIndexOutOfBoundsException e)` of a `Parse` method:
+    /// "...ran off the end of the string while parsing a `what` starting at
+    /// index `index` in the value `string`\n`e.getMessage()`".
+    #[cold]
+    fn ran_off(&self, e: PErr, what: &str, index: usize) -> PErr {
+        match e {
+            PErr::Oob(i, len) => PErr::Parse(format!(
+                "TLC Bug: while formating output, the formatter ran off the end of the string \
+                 while parsing {} starting at index {} in the value {}\nIndex {} out of bounds \
+                 for length {}",
+                what,
+                index,
+                self.string(),
+                i,
+                len
+            )),
+            e => e,
+        }
+    }
+
+    #[cold]
+    fn pp_error(&self, e: PErr) -> PpError {
+        match e {
+            PErr::Parse(m) => PpError::Parse(m),
+            PErr::Format(m) => PpError::Format(m),
+            PErr::Substring(m) => PpError::Substring(m),
+            // Not reached: every charAt failure is caught by its method.
+            PErr::Oob(i, len) => {
+                PpError::Substring(format!("Index {} out of bounds for length {}", i, len))
+            }
+        }
     }
 
     /// `String.regionMatches(i, tok, 0, tok.length())`.
@@ -158,20 +285,56 @@ impl Parser {
     /// `Node.value()`: `string.substring(first, last+1)`, which throws (and
     /// so makes `mypp` return its input) when `last` is past the end.
     fn value(&self, n: &Node) -> PResult<String> {
-        let u = self.s.get(n.first..=n.last).ok_or(())?;
+        let u = self.s.get(n.first..=n.last).ok_or_else(|| {
+            PErr::Substring(format!(
+                "Range [{}, {}) out of bounds for length {}",
+                n.first,
+                n.last + 1,
+                self.s.len()
+            ))
+        })?;
         Ok(String::from_utf16_lossy(u))
     }
 
-    fn skip_whitespace(&self, mut i: usize) -> PResult<usize> {
-        while is_whitespace(self.at(i)?) {
-            i += 1;
+    fn skip_whitespace(&self, index: usize) -> PResult<usize> {
+        let mut i = index;
+        loop {
+            match self.s.get(i) {
+                Some(&c) if is_whitespace(c) => i += 1,
+                Some(_) => return Ok(i),
+                None => return Err(self.skip_ws_error(index, i)),
+            }
         }
-        Ok(i)
+    }
+
+    #[cold]
+    fn skip_ws_error(&self, index: usize, i: usize) -> PErr {
+        PErr::Parse(format!(
+            "TLC Bug: while formating output, the formatter ran off the end of the string \
+             while skipping whitespace starting at index {} in the value {}\nIndex {} out of \
+             bounds for length {}",
+            index,
+            self.string(),
+            i,
+            self.s.len()
+        ))
     }
 
     fn parse(&self, index: usize) -> PResult<Node> {
-        if self.s.is_empty() || index > self.s.len() - 1 {
-            return Err(());
+        if self.s.is_empty() {
+            return Err(PErr::Parse(
+                "TLC Bug: while formating output, the formatter was called with an empty \
+                 string for a value"
+                    .into(),
+            ));
+        }
+        if index > self.s.len() - 1 {
+            return Err(PErr::Parse(format!(
+                "TLC Bug: while formating output, the formatter was called with a string {} \
+                 for a value and an index {} out of bounds",
+                self.string(),
+                index
+            )));
         }
         let index = self.skip_whitespace(index)?;
         let c = self.at(index)?;
@@ -202,6 +365,23 @@ impl Parser {
         close: u16,
         two_char_close: bool,
     ) -> PResult<Node> {
+        let what = if kind == Kind::Set {
+            "a set"
+        } else {
+            "a sequence"
+        };
+        self.parse_list0(index, kind, open_len, close, two_char_close)
+            .map_err(|e| self.ran_off(e, what, index))
+    }
+
+    fn parse_list0(
+        &self,
+        index: usize,
+        kind: Kind,
+        open_len: usize,
+        close: u16,
+        two_char_close: bool,
+    ) -> PResult<Node> {
         let mut node = Node::new(index, 0, kind);
         let mut last = index + open_len;
         last = self.skip_whitespace(last)?;
@@ -223,6 +403,11 @@ impl Parser {
     }
 
     fn parse_record(&self, index: usize) -> PResult<Node> {
+        self.parse_record0(index)
+            .map_err(|e| self.ran_off(e, "a record", index))
+    }
+
+    fn parse_record0(&self, index: usize) -> PResult<Node> {
         let mut node = Node::new(index, 0, Kind::Record);
         let mut last = self.skip_whitespace(index + 1)?;
         while self.at(last)? != REC_CLOSE {
@@ -240,6 +425,11 @@ impl Parser {
     }
 
     fn parse_function(&self, index: usize) -> PResult<Node> {
+        self.parse_function0(index)
+            .map_err(|e| self.ran_off(e, "a function", index))
+    }
+
+    fn parse_function0(&self, index: usize) -> PResult<Node> {
         let mut node = Node::new(index, 0, Kind::Function);
         let mut last = self.skip_whitespace(index + 1)?;
         while self.at(last)? != FUN_CLOSE {
@@ -262,7 +452,23 @@ impl Parser {
         let a = self.parse(index)?;
         let mut last = self.skip_whitespace(a.last + 1)?;
         if !self.region_matches(last, div) {
-            return Err(());
+            return Err(PErr::Parse(if kind == Kind::RecordPair {
+                format!(
+                    "TLC Bug: while formating output, the formatter couldn't find the token {} \
+                     while parsing a record field/value pair starting at index {} in value {}",
+                    div,
+                    index,
+                    self.string()
+                )
+            } else {
+                format!(
+                    "TLC Bug: while formating output, the formatter couldn't find token {} \
+                     while parsing a function arg/value pair starting at index {} in value {}",
+                    div,
+                    index,
+                    self.string()
+                )
+            }));
         }
         last = self.skip_whitespace(last + div.len())?;
         let b = self.parse(last)?;
@@ -282,6 +488,11 @@ impl Parser {
     }
 
     fn parse_constant(&self, index: usize) -> PResult<Node> {
+        self.parse_constant0(index)
+            .map_err(|e| self.ran_off(e, "a constant", index))
+    }
+
+    fn parse_constant0(&self, index: usize) -> PResult<Node> {
         let first = self.skip_whitespace(index)?;
         let mut last = first;
         let len = self.s.len();
@@ -326,7 +537,12 @@ impl Parser {
             return Ok(Node::new(first, last, Kind::Constant));
         }
 
-        Err(())
+        Err(PErr::Parse(format!(
+            "TLC Bug: while formating output, the formatter discovered an illegal character \
+             while parsing a constant starting at index {} in the value {}",
+            first,
+            self.string()
+        )))
     }
 
     fn parse_interval(&self, index: usize) -> Option<Node> {
@@ -379,7 +595,12 @@ impl Parser {
             Kind::Subset => {
                 self.format_simple(v, width, trailer, leftpad, "SUBSET ", " ", " ", ",")
             }
-            Kind::RecordPair | Kind::FunctionPair => Err(()),
+            Kind::RecordPair | Kind::FunctionPair => Err(PErr::Format(format!(
+                "TLC Bug: while formating output, the formatter called with an expression of \
+                 type {} while formatting {} and this should never happen",
+                if v.kind == Kind::RecordPair { 5 } else { 7 },
+                self.value(v)?
+            ))),
         }
     }
 

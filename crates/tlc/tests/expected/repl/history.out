@@ -1,0 +1,41 @@
+Welcome to the TLA+ REPL!
+TLC2 <version>
+Enter a constant-level TLA+ expression.
+(tla+) Error evaluating expression: '!1'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) Error evaluating expression: '!101'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) Error evaluating expression: '!100'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) Error evaluating expression: '!100'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) 104
+(tla+) Error evaluating expression: '!-501'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) 598
+(tla+) 600
+(tla+) 1
+(tla+) Error evaluating expression: '!7 +'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) Error evaluating expression: '!7 *'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) 14
+(tla+) Error evaluating expression: '!7 *'
+[In module tlarepl
+
+Could not parse module tlarepl from file tlarepl.tla]
+(tla+) 

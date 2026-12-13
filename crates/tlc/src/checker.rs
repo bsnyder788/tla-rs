@@ -125,7 +125,11 @@ pub fn cov_init_preds(init: &IrRef) -> Vec<(IrRef, Env, u32)> {
 }
 
 pub fn location(spec: &Spec, ir: &Ir) -> String {
-    let s = ir.span;
+    span_location(spec, ir.span, ir.module)
+}
+
+/// `Location.toString()` of a span of module number `module`.
+pub fn span_location(spec: &Spec, s: tla_front::ast::Span, module: u32) -> String {
     format!(
         "line {}, col {} to line {}, col {} of module {}",
         s.line,
@@ -133,7 +137,7 @@ pub fn location(spec: &Spec, ir: &Ir) -> String {
         s.end_line,
         s.end_col.saturating_sub(1),
         spec.module_names
-            .get(ir.module as usize)
+            .get(module as usize)
             .map(|s| s.as_str())
             .unwrap_or("?")
     )

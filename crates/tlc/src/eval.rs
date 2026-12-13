@@ -914,7 +914,7 @@ struct LambdaFcn {
     excepts: Vec<(Value, Value)>,
     /// `FcnLambdaValue.cm` (coverage).
     cm: u32,
-    /// `FcnLambdaValue.control` has KeepLazy (coverage).
+    /// `FcnLambdaValue.control` has KeepLazy (coverage, [`HOOK_EAGER`]).
     keep_lazy: bool,
     /// With the debugger: the values computed when the function was
     /// constructed (`toFcnRcd`), by domain element.
@@ -1030,11 +1030,17 @@ impl FcnFn for LambdaFcn {
         }
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
         let body = || {
-            if crate::coverage::on() {
+            let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
+            if hooks & HOOK_COVERAGE != 0 {
                 // FcnLambdaValue.select evaluates the body with its control.
                 return with_keep_lazy_as(self.keep_lazy, || {
                     crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env))
                 });
+            }
+            if hooks & HOOK_EAGER != 0 {
+                // toFcnRcd/select: the body with its control (`f[x]` passes
+                // the caller's, see `eval_eager`).
+                return with_keep_lazy_as(self.keep_lazy, || eval(&ctx, &self.body, &env));
             }
             eval(&ctx, &self.body, &env)
         };
@@ -1325,7 +1331,23 @@ impl PredFn for FilterPred {
         self.eval_pred(v, true)
     }
     fn describe(&self) -> String {
-        "...".into()
+        crate::checker::location(&self.spec, &self.body)
+    }
+    /// SetPredValue.toString: `{" + vars + " \\in " + inVal + " : <expression
+    /// " + pred + "> }`, the names of a tuple pattern separated by ", ".
+    fn terse_string(&self, domain: &Value) -> Option<String> {
+        let pn = crate::ir::param_names(&self.body)?;
+        let [(_, names)] = &pn.0[..] else {
+            return None;
+        };
+        let mut sb = String::from("{");
+        sb.push_str(&names.join(", "));
+        sb.push_str(" \\in ");
+        domain.write_tlc(&mut sb);
+        sb.push_str(" : <expression ");
+        sb.push_str(&self.describe());
+        sb.push_str("> }");
+        Some(sb)
     }
 }
 
@@ -1626,6 +1648,7 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
 
 fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VResult<Value> {
     let domain = fcn_domain(ctx, bounds, env)?;
+    let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
     // Inside a prime, lazy arguments in `env` are not cached (see `lookup`) and
     // must be re-evaluated in the (primed) state the function was created in.
     let st = ctx.primed || body.uses_state() || env_needs_state(env);
@@ -1640,9 +1663,57 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         primed: ctx.primed,
         excepts: vec![],
         cm: cur_cm(),
-        keep_lazy: crate::coverage::on() && KEEP_LAZY.with(|k| k.get()),
+        keep_lazy: hooks & HOOK_COVERAGE != 0 && KEEP_LAZY.with(|k| k.get()),
         memo: None,
     }))
+    .and_then(|v| {
+        if hooks & HOOK_EAGER != 0 {
+            eager_lambda(v)
+        } else {
+            Ok(v)
+        }
+    })
+}
+
+/// [`HOOK_EAGER`] (`Tool.evalAppl` OPCODE_nrfs/OPCODE_rfs): a function
+/// constructor whose parameter domains are all `Reducible` (enumerated sets,
+/// intervals) is converted to a `FcnRcdValue` when it is constructed
+/// (`fval.toFcnRcd()`), its body evaluated for every argument right away,
+/// unless the control has KeepLazy (the function of an application) or the
+/// function is recursive (`makeRecursive` adds KeepLazy to its control).
+#[cold]
+#[inline(never)]
+fn eager_lambda(v: Value) -> VResult<Value> {
+    let Value::FcnLambda(fl) = &v else {
+        return Ok(v);
+    };
+    let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() else {
+        return Ok(v);
+    };
+    let rec = crate::ir::param_names(&l.body).is_some_and(|p| p.1);
+    let keep = KEEP_LAZY.with(|k| k.get());
+    if !keep && !l.keeps_lambda() {
+        return v.to_explicit_fcn();
+    }
+    Ok(lambda_with_control(l, keep || rec))
+}
+
+/// `l` with `FcnLambdaValue.control` KeepLazy set to `keep_lazy`.
+fn lambda_with_control(l: &LambdaFcn, keep_lazy: bool) -> Value {
+    Value::fcn_lambda(LambdaFcn {
+        spec: l.spec.clone(),
+        domain: l.domain.clone(),
+        bounds: l.bounds.clone(),
+        body: l.body.clone(),
+        env: l.env.clone(),
+        s0: l.s0.clone(),
+        s1: l.s1.clone(),
+        primed: l.primed,
+        excepts: l.excepts.clone(),
+        cm: l.cm,
+        keep_lazy,
+        memo: l.memo.clone(),
+    })
 }
 
 /// The form of `v` stored in a state: TLC stores the value as evaluated and
@@ -2670,12 +2741,20 @@ pub mod fpsrc {
 }
 
 /// Evaluation hooks: [`HOOK_CALLSTACK`] (`CallStackTool`, takes precedence),
-/// [`HOOK_DEBUG`] (`DebugTool`), and [`HOOK_COVERAGE`] (`-coverage`). Zero in
-/// normal model checking, so the evaluator pays one relaxed load and branch.
+/// [`HOOK_DEBUG`] (`DebugTool`), [`HOOK_COVERAGE`] (`-coverage`) and
+/// [`HOOK_EAGER`] (the REPL). Zero in normal model checking, so the evaluator
+/// pays one relaxed load and branch.
 pub static HOOKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub const HOOK_CALLSTACK: u8 = 1;
 pub const HOOK_DEBUG: u8 = 2;
 pub const HOOK_COVERAGE: u8 = 4;
+/// TLC's construction-time conversion of function constructors
+/// (`Tool.evalAppl` OPCODE_nrfs `toFcnRcd()` unless `EvalControl.KeepLazy`,
+/// which OPCODE_fa sets for the function it applies), which the model
+/// checker's evaluator replaces by lazily represented functions. Used by the
+/// REPL (`tlc2.REPL`), where the difference shows: errors in a nested
+/// function's body and the order of side effects.
+pub const HOOK_EAGER: u8 = 8;
 
 #[inline]
 pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
@@ -2698,7 +2777,44 @@ fn eval_hooked(ctx: &Ctx, ir: &IrRef, env: &Env, hooks: u8) -> VResult<Value> {
     if crate::coverage::cur() != crate::coverage::NONE {
         return eval_cov(ctx, ir, env);
     }
+    if hooks & HOOK_EAGER != 0 {
+        return eval_eager(ctx, ir, env);
+    }
     eval_inner(ctx, ir, env)
+}
+
+/// [`eval`] with [`HOOK_EAGER`]: `Tool.evalAppl` OPCODE_fa evaluates the
+/// function with KeepLazy (a function constructor stays a FcnLambdaValue),
+/// then the argument, and applies the function with the caller's control
+/// (`fcn.apply(argVal, control)`). Function constructors themselves are
+/// converted by `make_lambda_fcn`.
+#[cold]
+#[inline(never)]
+fn eval_eager(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    let IrKind::FunApp(f, a) = &ir.kind else {
+        return eval_inner(ctx, ir, env);
+    };
+    if matches!(f.kind, IrKind::RecFcn(_)) {
+        return eval_inner(ctx, ir, env);
+    }
+    // OPCODE_rs (`r.a`, an application to a string literal spanning the
+    // whole expression) evaluates the record with the caller's control.
+    let rs = matches!(a.kind, IrKind::Lit(Value::Str(_))) && a.span == ir.span;
+    let fv = if rs {
+        eval(ctx, f, env)?
+    } else {
+        with_keep_lazy(|| eval(ctx, f, env))?
+    };
+    let arg = eval(ctx, a, env)?;
+    let keep = KEEP_LAZY.with(|k| k.get());
+    let fv = match &fv {
+        Value::FcnLambda(fl) => match fl.as_any().downcast_ref::<LambdaFcn>() {
+            Some(l) if l.keep_lazy != keep => lambda_with_control(l, keep),
+            _ => fv,
+        },
+        _ => fv,
+    };
+    apply_value(ctx, ir, fv, &arg)
 }
 
 /// [`eval`] recording the call stack (`CallStackTool`).
@@ -3131,7 +3247,9 @@ fn record_miss(fv: &Value, a: &IrKind) -> EvalError {
 
 /// The error `e` of applying `fv` in `ir`: Tool OPCODE_rs (`r.a`, compiled
 /// to an application to a string literal spanning the whole expression)
-/// reports a missing field of a record itself, with the location.
+/// reports a missing field of a record itself, with the location (not of a
+/// `FcnRcdValue` kept as a record, [`Record::fcn`]: `FcnRcdValue.apply`'s
+/// error).
 #[cold]
 #[inline(never)]
 pub(crate) fn select_err(ctx: &Ctx, ir: &IrRef, fv: &Value, e: EvalError) -> EvalError {
