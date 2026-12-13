@@ -1,0 +1,132 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Invariant Inv is violated.
+Error: The behavior up to this point is:
+State 1: <Init line 52, col 9 to line 56, col 28 of module DieHard>
+/\ action = "nondet"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 0
+State 2: <FixWater line 67, col 16 to line 69, col 56 of module DieHard>
+/\ action = "empty small"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 0
+State 3: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 0
+State 4: <FixWater line 70, col 16 to line 73, col 57 of module DieHard>
+/\ action = "pour big to small"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 0
+State 5: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 0
+State 6: <FixWater line 64, col 16 to line 66, col 56 of module DieHard>
+/\ action = "fill small"
+/\ smallBucket = 3
+/\ bigBucket = 0
+/\ water_to_pour = 0
+State 7: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 3
+/\ water_to_pour = 3
+State 8: <FixWater line 61, col 16 to line 63, col 58 of module DieHard>
+/\ action = "empty big"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 3
+State 9: <FixWater line 58, col 16 to line 60, col 58 of module DieHard>
+/\ action = "fill big"
+/\ smallBucket = 0
+/\ bigBucket = 5
+/\ water_to_pour = 3
+State 10: <FixWater line 61, col 16 to line 63, col 58 of module DieHard>
+/\ action = "empty big"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 3
+State 11: <FixWater line 64, col 16 to line 66, col 56 of module DieHard>
+/\ action = "fill small"
+/\ smallBucket = 3
+/\ bigBucket = 0
+/\ water_to_pour = 3
+State 12: <FixWater line 67, col 16 to line 69, col 56 of module DieHard>
+/\ action = "empty small"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 3
+State 13: <FixWater line 61, col 16 to line 63, col 58 of module DieHard>
+/\ action = "empty big"
+/\ smallBucket = 0
+/\ bigBucket = 0
+/\ water_to_pour = 3
+State 14: <FixWater line 58, col 16 to line 60, col 58 of module DieHard>
+/\ action = "fill big"
+/\ smallBucket = 0
+/\ bigBucket = 5
+/\ water_to_pour = 3
+State 15: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 5
+/\ water_to_pour = 0
+State 16: <FixWater line 70, col 16 to line 73, col 57 of module DieHard>
+/\ action = "pour big to small"
+/\ smallBucket = 3
+/\ bigBucket = 2
+/\ water_to_pour = 3
+State 17: <FixWater line 64, col 16 to line 66, col 56 of module DieHard>
+/\ action = "fill small"
+/\ smallBucket = 3
+/\ bigBucket = 2
+/\ water_to_pour = 3
+State 18: <FixWater line 67, col 16 to line 69, col 56 of module DieHard>
+/\ action = "empty small"
+/\ smallBucket = 0
+/\ bigBucket = 2
+/\ water_to_pour = 3
+State 19: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 2
+/\ water_to_pour = 0
+State 20: <FixWater line 64, col 16 to line 66, col 56 of module DieHard>
+/\ action = "fill small"
+/\ smallBucket = 3
+/\ bigBucket = 2
+/\ water_to_pour = 0
+State 21: <FixWater line 67, col 16 to line 69, col 56 of module DieHard>
+/\ action = "empty small"
+/\ smallBucket = 0
+/\ bigBucket = 2
+/\ water_to_pour = 0
+State 22: <FixWater line 74, col 16 to line 77, col 57 of module DieHard>
+/\ action = "pour small to big"
+/\ smallBucket = 0
+/\ bigBucket = 2
+/\ water_to_pour = 0
+State 23: <FixWater line 70, col 16 to line 73, col 57 of module DieHard>
+/\ action = "pour big to small"
+/\ smallBucket = 2
+/\ bigBucket = 0
+/\ water_to_pour = 2
+State 24: <FixWater line 58, col 16 to line 60, col 58 of module DieHard>
+/\ action = "fill big"
+/\ smallBucket = 2
+/\ bigBucket = 5
+/\ water_to_pour = 2
+State 25: <FixWater line 70, col 16 to line 73, col 57 of module DieHard>
+/\ action = "pour big to small"
+/\ smallBucket = 3
+/\ bigBucket = 4
+/\ water_to_pour = 1
+The number of states generated: 4982
+Simulation using seed 1 and aril 0
+Progress: 4982 states checked, 100 traces generated (trace length: mean=50, var(x)=0, sd=0)

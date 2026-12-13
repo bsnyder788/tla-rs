@@ -1693,18 +1693,32 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   fingerprinted): Java's second report of the failure is a
   `NullPointerException` ("Cannot read field \"state\" because
   \"currentStateInfo\" is null"); the port reports the evaluation error again.
-* Simulation: after a violation, Java's worker threads keep generating
-  behaviors until the main thread has printed the error, the behavior and the
-  summary (`Simulator.simulate` stops them only then), so Java's state/trace
-  counts (and messages such as EXCEPT warnings of those extra behaviors) are
-  racy even with one worker and a seed (e.g. `cdot/ActionCompositionB` with
-  `-simulate num=100 -depth 50 -seed 1`: 62/64/80 states in three runs; the
-  main thread finds 14 states when it takes the error off the queue). The
-  port's worker goes on for at most 50ms (Java's printing window): for cheap
-  behaviors both finish all `num` traces (stopping at the violation instead
-  makes ~15 more specs differ), for slow ones (liveness checking,
-  `RandomSubset`) Java's counts are lower. With `-continue` the counts after
-  each violation are those at the time it is printed.
+* Simulation without `-continue`: after a violation, Java's worker threads
+  keep generating behaviors while the main thread takes the error off the
+  queue and prints it and the behavior; `Simulator.simulate` interrupts them
+  only then. How much they do in that window depends on how expensive
+  Java's behaviors are, not on the port: for cheap ones Java finishes all
+  `num` behaviors in every run (`DieHard` with `-workers 1 -simulate num=100
+  -depth 50 -seed 1`: 4982 states / 100 traces; the recorded Java outputs of
+  `counterexample.rs` `siminv` and `lazy_state_values.rs` `simulate` with
+  `num=3`), while slow ones stop early and their counts are racy:
+  `cdot/ActionCompositionB` (liveness checking per behavior; the violation is
+  in behavior 3) gives 65-82 states / 15-19 traces, and `gh1134/MCa` (every
+  behavior prints an EXCEPT warning; the violation is in behavior 1) gives
+  39-91 states / 16-39 traces plus further warnings. The port's worker goes on
+  for at most 50ms after the violation, which reproduces the deterministic
+  cases (checked: stopping at the violation instead turns 17 specs of the
+  `-simulate` differential that match Java into count-only differences, e.g.
+  `DieHard`, `DiffTrace*`, `DieHardAlias*`, `LetDef*Boxedb`, `IncompleteNext`,
+  `RandomSubset`, and breaks the two recorded tests above). The port's
+  behaviors are cheap, so for the racy cases it finishes all `num` behaviors
+  (`ActionCompositionB`: 449 states / 100 traces; `MCa`: 196 / 100), which
+  Java never prints; these differ in the count lines (and `MCa` in the
+  number of EXCEPT warnings). When the violating behavior is the last one
+  (`num=3` resp. `num=1` above) Java has nothing left to generate and its
+  output, counts included, equals the port's (tested in
+  `tests/simulation_reporting.rs`, as is `DieHard`). With `-continue` the
+  counts after each violation are those at the time it is printed.
 * Simulation: the `_TLCTrace` `.bin` file of the TE spec is not written (Java's
   `_TLCTraceSilent` postcondition fails on a behavior ending in an incompletely
   specified state).

@@ -5,10 +5,13 @@
 //! -deadlock -simulate num=100 -depth 50 -seed 1`, Java with
 //! `-Dtlc2.tool.impl.Tool.cdot=true`).
 //!
-//! After a violation, Java's worker keeps generating behaviors until the main
-//! thread has printed the error and the summary, so its state and trace counts
-//! are racy (the port lets its worker go on for at most 50ms): the count lines
-//! are masked in the comparison.
+//! After a violation, Java's worker keeps generating behaviors while the main
+//! thread prints the error and the behavior (the port: for at most 50ms).
+//! Where that window lets Java's worker finish all `num` behaviors (cheap
+//! behaviors, e.g. `diehard`), or where the violating behavior is the last
+//! one (`num=<n>` cases), Java's counts are deterministic and compared
+//! exactly; otherwise (e.g. `action_composition_b`, where Java's liveness
+//! checking per behavior is slow) they are racy and masked.
 //! (Not generated: these are not ports of Java tests.)
 
 use std::path::PathBuf;
@@ -96,8 +99,23 @@ fn mask_counts(out: &str) -> String {
         .join("\n")
 }
 
-/// Run the case and compare its output with Java's.
-fn check(case: &str, sub: &str, spec: &str, cfg: &str, extra: &[&str]) {
+/// Run the case and compare its output with Java's (count lines masked);
+/// returns the port's normalized output.
+fn check(case: &str, sub: &str, spec: &str, cfg: &str, extra: &[&str]) -> String {
+    run_case(case, sub, spec, cfg, 100, true, extra)
+}
+
+/// Run the case with `num=<num>` and compare its output with Java's.
+fn run_case(
+    case: &str,
+    sub: &str,
+    spec: &str,
+    cfg: &str,
+    num: u32,
+    masked: bool,
+    extra: &[&str],
+) -> String {
+    let num = format!("num={}", num);
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("simulation_reporting")
         .join(case);
@@ -114,7 +132,7 @@ fn check(case: &str, sub: &str, spec: &str, cfg: &str, extra: &[&str]) {
         "1",
         "-deadlock",
         "-simulate",
-        "num=100",
+        &num,
         "-depth",
         "50",
         "-seed",
@@ -137,9 +155,16 @@ fn check(case: &str, sub: &str, spec: &str, cfg: &str, extra: &[&str]) {
     );
     let d = expected_dir();
     let expected_out = std::fs::read_to_string(d.join(format!("{}.out", case))).unwrap();
+    let mask = |t: &str| {
+        if masked {
+            mask_counts(t)
+        } else {
+            t.to_string()
+        }
+    };
     assert_eq!(
-        mask_counts(expected_out.trim_end()),
-        mask_counts(&text),
+        mask(expected_out.trim_end()),
+        mask(&text),
         "console output of case {}",
         case
     );
@@ -151,9 +176,10 @@ fn check(case: &str, sub: &str, spec: &str, cfg: &str, extra: &[&str]) {
         case
     );
     let _ = std::fs::remove_dir_all(&tmp);
+    text
 }
 
-/// An invariant violation with liveness checking (racy counts).
+/// An invariant violation with liveness checking (racy counts in Java).
 #[test]
 fn action_composition_b() {
     check(
@@ -163,6 +189,35 @@ fn action_composition_b() {
         "ActionCompositionB",
         &[],
     );
+    // Java's worker generates ~12-16 more behaviors (65-82 states, 15-19
+    // traces in all) while the error is printed; the port's typically all 100
+    // (449 states) within its 50ms: see PORTING.md. The counts of the work up
+    // to the violation are compared exactly in `action_composition_b_num3`.
+}
+
+/// The same with `num=3` (the violating behavior is the last one): Java's
+/// worker has no behavior left to generate while the error is printed, so
+/// its output, counts included (those of the work done up to the violation:
+/// 14 states, 3 traces), is deterministic.
+#[test]
+fn action_composition_b_num3() {
+    run_case(
+        "action_composition_b_num3",
+        "cdot",
+        "ActionComposition",
+        "ActionCompositionB",
+        3,
+        false,
+        &[],
+    );
+}
+
+/// Cheap behaviors: Java's worker generates the remaining behaviors of
+/// `num=100` while the error is printed (4982 states, 100 traces in every
+/// run); so does the port's.
+#[test]
+fn diehard() {
+    run_case("diehard", "", "DieHard", "DieHard", 100, false, &[]);
 }
 
 /// An invariant evaluation fails, then `getTrace(t)` throws comparing the
@@ -205,6 +260,15 @@ fn github696b() {
 #[test]
 fn gh1134_mcd() {
     check("gh1134_mcd", "gh1134", "MC", "MCd", &[]);
+}
+
+/// An action property violated in the first behavior: with `num=1` Java's
+/// output is deterministic (2 states, 1 trace, one EXCEPT warning). (With
+/// `num=100` Java's worker goes on while the error is printed, 16-39 traces
+/// and further EXCEPT warnings, racy; the port's: 100 traces.)
+#[test]
+fn gh1134_mca() {
+    run_case("gh1134_mca", "gh1134", "MC", "MCa", 1, false, &[]);
 }
 
 /// The initial predicate inside a parameterized INSTANCE is located at the

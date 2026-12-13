@@ -1,0 +1,13 @@
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Invariant Inv2 is violated.
+Error: The behavior up to this point is:
+State 1: <Init line 7, col 5 to line 7, col 9 of module ActionComposition>
+x = 0
+State 2: <Next line 22, col 5 to line 22, col 13 of module ActionComposition>
+x = 4
+State 3: <Next line 22, col 5 to line 22, col 13 of module ActionComposition>
+x = 6
+The number of states generated: 14
+Simulation using seed 1 and aril 0
+Progress: 14 states checked, 3 traces generated (trace length: mean=2, var(x)=0, sd=0)
