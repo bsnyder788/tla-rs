@@ -14,7 +14,7 @@ use crate::ec;
 use crate::eval::{runtime, Ctx};
 use crate::value::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering as AtOrd};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtOrd};
 use std::sync::Mutex;
 
 /// Marker prefix: the evaluator replaces it by appending the source location.
@@ -229,12 +229,20 @@ fn integers_loaded(ctx: &Ctx) -> bool {
 /// `Method#toString` without the parameter list): wraps every exception.
 pub(crate) fn wrap_evaluation(method: &str, mut e: EvalError) -> EvalError {
     e.eval_exception = false;
+    // A FingerprintException's trace is lost in the wrapping exception.
+    if crate::eval::fpsrc::has_frames() {
+        let _ = crate::eval::fpsrc::take_frames();
+    }
     wrap_override(&format!("{}({})", method, TOOL_ARGS), e)
 }
 
 /// `MethodValue.eval`: pass `EvalException`s through, wrap everything else.
 pub(crate) fn wrap_override(sig: &str, e: EvalError) -> EvalError {
-    if e.eval_exception {
+    // A FingerprintException (a failure inside a method of a value with a
+    // source) is no EvalException: wrapped, and its trace is lost.
+    if crate::eval::fpsrc::has_frames() {
+        let _ = crate::eval::fpsrc::take_frames();
+    } else if e.eval_exception {
         return e;
     }
     let text = match e.code {
@@ -317,6 +325,32 @@ fn with_rand_state<R>(f: impl FnOnce(&mut RandState) -> R) -> R {
         }
         f(&mut r)
     })
+}
+
+/// `tlc2.module.TLC.OUTPUT`: the writer the REPL installs while it
+/// evaluates an expression; `Print`/`PrintT` write to it instead of
+/// `ToolIO.out`.
+static TLC_OUTPUT_ON: AtomicBool = AtomicBool::new(false);
+static TLC_OUTPUT: Mutex<String> = Mutex::new(String::new());
+
+/// Install (`true`) or remove `TLC.OUTPUT`; removing it returns what was
+/// written to it.
+pub fn set_tlc_output(on: bool) -> String {
+    let out = std::mem::take(&mut *TLC_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()));
+    TLC_OUTPUT_ON.store(on, AtOrd::SeqCst);
+    out
+}
+
+#[cold]
+fn tlc_output(text: impl FnOnce() -> String) -> bool {
+    if !TLC_OUTPUT_ON.load(AtOrd::SeqCst) {
+        return false;
+    }
+    TLC_OUTPUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_str(&text());
+    true
 }
 
 /// `RandomEnumerableValues.setSeed` (TLC's `-seed`).
@@ -1935,13 +1969,21 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             a[0].check_to_string()?;
             a[1].check_to_string()?;
             let n = |v: &Value| v.deep_normalize().unwrap_or_else(|_| v.clone());
-            crate::mp::println(&format!("{}  {}", ppr(&n(&a[0])), ppr(&n(&a[1]))));
+            let line = format!("{}  {}", ppr(&n(&a[0])), ppr(&n(&a[1])));
+            if !tlc_output(|| format!("{}\n", line)) {
+                crate::mp::println(&line);
+            }
             a[1].clone()
         }
         PrintT => {
             a[0].check_to_string()?;
             let v = a[0].deep_normalize().unwrap_or_else(|_| a[0].clone());
-            crate::mp::println(&ppr(&v));
+            // With TLC.OUTPUT set, Java writes `Values.ppr(v.toString("\n"))`,
+            // which `mypp` leaves unformatted (the trailing newline is not
+            // consumed by the parse).
+            if !tlc_output(|| format!("{}\n", v)) {
+                crate::mp::println(&ppr(&v));
+            }
             TRUE
         }
         Assert | AssertError => unreachable!(),
@@ -2741,9 +2783,9 @@ fn permute(idx: &mut Vec<usize>, k: usize, f: &mut dyn FnMut(&[usize])) {
     }
 }
 
-/// Distributed TLC (`TLCServer`, `TLCWorker`): TLC's registers and
-/// statistics are unavailable (no `IdThread`, `TLCGlobals.mainChecker` and
-/// `TLCGlobals.simulator` are null).
+/// Distributed TLC (`TLCServer`, `TLCWorker`) and the REPL: TLC's
+/// registers and statistics are unavailable (no `IdThread`,
+/// `TLCGlobals.mainChecker` and `TLCGlobals.simulator` are null).
 pub static DISTRIBUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn distributed() -> bool {
@@ -2781,7 +2823,7 @@ fn tlc_set(k: &Value, v: &Value) -> VResult<Value> {
                     ec::TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE,
                     vec![
                         java_sig(Bi::TLCSet, false).unwrap_or_default(),
-                        "Cannot invoke \"tlc2.tool.Simulator.setAllValues(int, tlc2.value.impl.Value)\" because \"tlc2.TLCGlobals.simulator\" is null".into(),
+                        "Cannot invoke \"tlc2.tool.Simulator.setAllValues(int, tlc2.value.IValue)\" because \"tlc2.TLCGlobals.simulator\" is null".into(),
                     ],
                 ))
             }

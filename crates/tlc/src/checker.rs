@@ -125,7 +125,11 @@ pub fn cov_init_preds(init: &IrRef) -> Vec<(IrRef, Env, u32)> {
 }
 
 pub fn location(spec: &Spec, ir: &Ir) -> String {
-    let s = ir.span;
+    span_location(spec, ir.span, ir.module)
+}
+
+/// `Location.toString()` of a span of module number `module`.
+pub fn span_location(spec: &Spec, s: tla_front::ast::Span, module: u32) -> String {
     format!(
         "line {}, col {} to line {}, col {} of module {}",
         s.line,
@@ -133,7 +137,7 @@ pub fn location(spec: &Spec, ir: &Ir) -> String {
         s.end_line,
         s.end_col.saturating_sub(1),
         spec.module_names
-            .get(ir.module as usize)
+            .get(module as usize)
             .map(|s| s.as_str())
             .unwrap_or("?")
     )
@@ -146,6 +150,9 @@ pub struct Model {
     pub actions: Vec<Action>,
     pub invariants: Vec<(String, IrRef, Env)>,
     pub implied_actions: Vec<(String, IrRef, Env)>,
+    /// The configuration names of predicates from properties (see
+    /// `specproc::Processed::cfg_names`).
+    pub cfg_names: Arc<std::collections::HashMap<usize, String>>,
     /// State-level properties checked on initial states only.
     pub implied_inits: Vec<(String, IrRef, Env)>,
     pub constraints: Vec<IrRef>,
@@ -1543,6 +1550,7 @@ fn permute_fast(v: &Value, perm: &FastPerm) -> VResult<Option<Value>> {
                 Value::Record(VArc::new(crate::value::Record {
                     names: r.names.clone(),
                     order: r.order.clone(),
+                    fcn: r.fcn,
                     values,
                 }))
             }))
@@ -2302,18 +2310,17 @@ pub struct Stats {
     pub distinct: u64,
     pub left: u64,
     pub depth: u64,
-    pub outdegree: std::collections::BTreeMap<u32, u64>,
-    outdegree_small: [u64; 64],
+    /// Out-degree histogram. Java's Worker uses a
+    /// `FixedSizedBucketStatistics(32)`: out-degrees above 31 land in the
+    /// last (overflow) bucket, so the reported maximum is at most 31.
+    outdegree_small: [u64; 32],
 }
 
 impl Stats {
     #[inline]
     fn record_outdegree(&mut self, k: u32) {
-        if (k as usize) < self.outdegree_small.len() {
-            self.outdegree_small[k as usize] += 1;
-        } else {
-            *self.outdegree.entry(k).or_insert(0) += 1;
-        }
+        let i = (k as usize).min(self.outdegree_small.len() - 1);
+        self.outdegree_small[i] += 1;
     }
 
     fn outdegree_iter(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
@@ -2322,7 +2329,6 @@ impl Stats {
             .enumerate()
             .filter(|&(_, &v)| v > 0)
             .map(|(k, &v)| (k as u32, v))
-            .chain(self.outdegree.iter().map(|(&k, &v)| (k, v)))
     }
 }
 
@@ -2747,8 +2753,7 @@ impl Checker {
                 distinct: 0,
                 left: 0,
                 depth: 0,
-                outdegree: Default::default(),
-                outdegree_small: [0; 64],
+                outdegree_small: [0; 32],
             },
             live: None,
             live_multiplier: 1,
@@ -2952,6 +2957,12 @@ impl Checker {
     /// The reporting worker holds the error lock until it terminates and
     /// stops the other workers (`printTraceAndStop` -> `finishAll`).
     fn claim_error(&self) -> bool {
+        self.claim_error_or(|_| {})
+    }
+
+    /// [`Self::claim_error`]; a worker that loses the race runs `lost`
+    /// while still holding the error lock (same `synchronized (tlc)` block).
+    fn claim_error_or(&self, lost: impl FnOnce(&Self)) -> bool {
         let Some(p) = self.par.as_ref() else {
             self.err_state.set(true);
             // setErrState: IdThread.resetCurrentState().
@@ -2965,6 +2976,7 @@ impl Checker {
         p.sh.lock_errors(p.wid);
         use std::sync::atomic::Ordering::SeqCst;
         if p.sh.done.load(SeqCst) && !features().cont {
+            lost(self);
             p.sh.unlock_errors(p.wid);
             return false;
         }
@@ -2974,6 +2986,15 @@ impl Checker {
         p.sh.queue.finish_all();
         crate::modules::set_current_state(None);
         true
+    }
+
+    /// [`Self::claim_error`] for `Worker.doNextSetErr`: a worker that lost
+    /// the race (another one reported an error) still runs
+    /// `doPostCondition` with `isConsole` false, inside `synchronized
+    /// (tlc)`; `post` does that. The check and the claim happen under one
+    /// acquisition of the error lock, so a losing worker always runs it.
+    fn claim_set_err(&self, post: impl FnOnce(&Self)) -> bool {
+        self.claim_error_or(post)
     }
 
     /// `synchronized (tlc)` around the report of a `-continue` violation
@@ -3672,7 +3693,14 @@ impl Checker {
                     }
                     _ => init.clone(),
                 };
-                let failed = init_states(&spec, &init_body, &mut sink2).is_err();
+                let replay = init_states(&spec, &init_body, &mut sink2);
+                if let Err(re) = &replay {
+                    // catch (FingerprintException fe): TLC_FINGERPRINT_EXCEPTION.
+                    if let Some(c) = self.report_replay_fingerprint(re, None) {
+                        return Ok(Some(Outcome::Error(c)));
+                    }
+                }
+                let failed = replay.is_err();
                 let stack = crate::eval::callstack::take(&spec);
                 if failed {
                     // result = MP.printError(EC.TLC_NESTED_EXPRESSION, ...)
@@ -3745,6 +3773,19 @@ impl Checker {
                     match self.do_init_state(st, true) {
                         Ok(_) => Ok(true),
                         Err(f) => {
+                            // DoInitFunctor rethrows the exception through the
+                            // frames of the initial predicate being enumerated:
+                            // CallStackTool freezes the stack with them (an
+                            // error inside an evaluation froze it already).
+                            // (A FingerprintException is caught by the functor's
+                            // `catch (Throwable)`, rethrown only after the init
+                            // states: the frames are gone.)
+                            let fp_failed = f.1.as_ref().is_some_and(|s| {
+                                state_fingerprint(&spec, &self.m.fp, s).is_err()
+                            });
+                            if f.0.is_stateful() && !fp_failed {
+                                crate::eval::callstack::freeze();
+                            }
                             replay_failed = true;
                             replay_err = Some(f);
                             Ok(false)
@@ -4102,9 +4143,6 @@ impl Checker {
                     for (i, &v) in st.outdegree_small.iter().enumerate() {
                         self.stats.outdegree_small[i] += v;
                     }
-                    for (k, v) in st.outdegree {
-                        *self.stats.outdegree.entry(k).or_insert(0) += v;
-                    }
                 }
                 Err(p) => std::panic::resume_unwind(p),
             }
@@ -4396,7 +4434,7 @@ impl Checker {
         // popNextStatesFrame (DebugTool.getNextStates' finally block).
         drop(_next_frame);
         if self.m.check_deadlock && pre == self.stats.generated {
-            if !self.claim_error() {
+            if !self.claim_set_err(|me| me.do_post_condition(cur_idx, &cur[..], None, false)) {
                 return Ok(Some(LOST));
             }
             mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
@@ -4584,8 +4622,10 @@ impl Checker {
                 }
                 self.queue.push_back((s.clone(), idx, 1, fp));
                 if let Some(live) = self.live.as_mut() {
+                    // DoInitFunctor: an exception of liveCheck.addInitState is
+                    // the initial state's failure (TLC_INITIAL_STATE, replay).
                     if let Err(e) = crate::debug::without(|| live.add_init_state(&s, fp)) {
-                        return Ok(Some(Outcome::Error(crate::liveness::report_error(&e))));
+                        return Err(fail(e, &s));
                     }
                 }
             }
@@ -4834,7 +4874,10 @@ impl Checker {
                     let cont = features().cont;
                     if cont {
                         self.lock_errors();
-                    } else if !self.claim_error() {
+                    } else if !self.claim_set_err(|me| {
+                        let idx = if in_model { Some(succ_idx) } else { None };
+                        me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
+                    }) {
                         return Ok(Some(LOST));
                     }
                     mp::print_error(
@@ -4889,7 +4932,14 @@ impl Checker {
                 let cont = features().cont;
                 if cont {
                     self.lock_errors();
-                } else if !self.claim_error() {
+                } else if !self.claim_set_err(|me| {
+                    let idx = if unseen && in_model {
+                        Some(succ_idx)
+                    } else {
+                        None
+                    };
+                    me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
+                }) {
                     return Ok(Some(LOST));
                 }
                 mp::print_error(
@@ -4949,6 +4999,10 @@ impl Checker {
         let code = e.code.unwrap_or(ec::GENERAL);
         report_failure(&e);
         self.print_trace(cur_idx, cur, None)?;
+        if e.is_stack_overflow() {
+            // No CallStackTool replay (see next_failed_inner).
+            return Ok(Outcome::Error(code));
+        }
         if deadlocked {
             // Worker.run then finds no successor: doNextSetErr(curState, null,
             // .., TLC_DEADLOCK_REACHED) reports nothing (the error state is
@@ -4980,6 +5034,11 @@ impl Checker {
         self.print_trace(cur_idx, &cur[..], succ.as_deref())?;
         if fp_succ {
             report_failure(&e);
+        }
+        if e.is_stack_overflow() {
+            // doNextFailed: a StackOverflowError is kept (setErrState with
+            // keepCallStack = false), so there is no CallStackTool replay.
+            return Ok(Outcome::Error(code));
         }
         self.after_next_failed(cur, cur_idx, code, live_set)
     }

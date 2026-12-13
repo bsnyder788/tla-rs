@@ -816,6 +816,14 @@ impl OpFn for Closure {
     fn name(&self) -> String {
         self.name0()
     }
+    /// `OpLambdaValue.toString`: `<Operator name>` for a user-defined
+    /// operator (a LAMBDA is named `LAMBDA`).
+    fn display(&self) -> String {
+        match &self.kind {
+            ClosureKind::Builtin(_) => self.name0(),
+            _ => format!("<Operator {}>", self.name0()),
+        }
+    }
     fn call_lazy(&self, outer: &Ctx, args: &[IrRef], env: &Env) -> Option<VResult<Value>> {
         let base = match &self.kind {
             ClosureKind::Op(_) => Env::empty(),
@@ -906,7 +914,7 @@ struct LambdaFcn {
     excepts: Vec<(Value, Value)>,
     /// `FcnLambdaValue.cm` (coverage).
     cm: u32,
-    /// `FcnLambdaValue.control` has KeepLazy (coverage).
+    /// `FcnLambdaValue.control` has KeepLazy (coverage, [`HOOK_EAGER`]).
     keep_lazy: bool,
     /// With the debugger: the values computed when the function was
     /// constructed (`toFcnRcd`), by domain element.
@@ -1022,11 +1030,17 @@ impl FcnFn for LambdaFcn {
         }
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
         let body = || {
-            if crate::coverage::on() {
+            let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
+            if hooks & HOOK_COVERAGE != 0 {
                 // FcnLambdaValue.select evaluates the body with its control.
                 return with_keep_lazy_as(self.keep_lazy, || {
                     crate::coverage::with_cur(self.cm, || eval(&ctx, &self.body, &env))
                 });
+            }
+            if hooks & HOOK_EAGER != 0 {
+                // toFcnRcd/select: the body with its control (`f[x]` passes
+                // the caller's, see `eval_eager`).
+                return with_keep_lazy_as(self.keep_lazy, || eval(&ctx, &self.body, &env));
             }
             eval(&ctx, &self.body, &env)
         };
@@ -1317,7 +1331,23 @@ impl PredFn for FilterPred {
         self.eval_pred(v, true)
     }
     fn describe(&self) -> String {
-        "...".into()
+        crate::checker::location(&self.spec, &self.body)
+    }
+    /// SetPredValue.toString: `{" + vars + " \\in " + inVal + " : <expression
+    /// " + pred + "> }`, the names of a tuple pattern separated by ", ".
+    fn terse_string(&self, domain: &Value) -> Option<String> {
+        let pn = crate::ir::param_names(&self.body)?;
+        let [(_, names)] = &pn.0[..] else {
+            return None;
+        };
+        let mut sb = String::from("{");
+        sb.push_str(&names.join(", "));
+        sb.push_str(" \\in ");
+        domain.write_tlc(&mut sb);
+        sb.push_str(" : <expression ");
+        sb.push_str(&self.describe());
+        sb.push_str("> }");
+        Some(sb)
     }
 }
 
@@ -1618,6 +1648,7 @@ pub fn lookup(ctx: &Ctx, env: &Env, k: usize) -> VResult<Value> {
 
 fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VResult<Value> {
     let domain = fcn_domain(ctx, bounds, env)?;
+    let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
     // Inside a prime, lazy arguments in `env` are not cached (see `lookup`) and
     // must be re-evaluated in the (primed) state the function was created in.
     let st = ctx.primed || body.uses_state() || env_needs_state(env);
@@ -1632,9 +1663,57 @@ fn make_lambda_fcn(ctx: &Ctx, bounds: &[BoundIr], body: &IrRef, env: &Env) -> VR
         primed: ctx.primed,
         excepts: vec![],
         cm: cur_cm(),
-        keep_lazy: crate::coverage::on() && KEEP_LAZY.with(|k| k.get()),
+        keep_lazy: hooks & HOOK_COVERAGE != 0 && KEEP_LAZY.with(|k| k.get()),
         memo: None,
     }))
+    .and_then(|v| {
+        if hooks & HOOK_EAGER != 0 {
+            eager_lambda(v)
+        } else {
+            Ok(v)
+        }
+    })
+}
+
+/// [`HOOK_EAGER`] (`Tool.evalAppl` OPCODE_nrfs/OPCODE_rfs): a function
+/// constructor whose parameter domains are all `Reducible` (enumerated sets,
+/// intervals) is converted to a `FcnRcdValue` when it is constructed
+/// (`fval.toFcnRcd()`), its body evaluated for every argument right away,
+/// unless the control has KeepLazy (the function of an application) or the
+/// function is recursive (`makeRecursive` adds KeepLazy to its control).
+#[cold]
+#[inline(never)]
+fn eager_lambda(v: Value) -> VResult<Value> {
+    let Value::FcnLambda(fl) = &v else {
+        return Ok(v);
+    };
+    let Some(l) = fl.as_any().downcast_ref::<LambdaFcn>() else {
+        return Ok(v);
+    };
+    let rec = crate::ir::param_names(&l.body).is_some_and(|p| p.1);
+    let keep = KEEP_LAZY.with(|k| k.get());
+    if !keep && !l.keeps_lambda() {
+        return v.to_explicit_fcn();
+    }
+    Ok(lambda_with_control(l, keep || rec))
+}
+
+/// `l` with `FcnLambdaValue.control` KeepLazy set to `keep_lazy`.
+fn lambda_with_control(l: &LambdaFcn, keep_lazy: bool) -> Value {
+    Value::fcn_lambda(LambdaFcn {
+        spec: l.spec.clone(),
+        domain: l.domain.clone(),
+        bounds: l.bounds.clone(),
+        body: l.body.clone(),
+        env: l.env.clone(),
+        s0: l.s0.clone(),
+        s1: l.s1.clone(),
+        primed: l.primed,
+        excepts: l.excepts.clone(),
+        cm: l.cm,
+        keep_lazy,
+        memo: l.memo.clone(),
+    })
 }
 
 /// The form of `v` stored in a state: TLC stores the value as evaluated and
@@ -1736,6 +1815,7 @@ fn normalize_deep(v: &Value) -> VResult<Option<Value>> {
                     names: r.names.clone(),
                     values: changed.unwrap_or_else(|| r.values.clone()),
                     order: r.order.clone(),
+                    fcn: r.fcn,
                 };
                 Some(Value::Record(VArc::new(base.sorted().into_owned())))
             }
@@ -1832,7 +1912,25 @@ fn force_set(ctx: &Ctx, set: &Value, bound: &IrRef) -> VResult<VArc<Vec<Value>>>
     if !set.is_set() || !set.is_enumerable() {
         return Err(non_enumerable_bound_err(ctx, set, bound));
     }
-    set.to_set_vec()
+    match set.to_set_vec() {
+        Ok(v) => Ok(v),
+        Err(e) => bound_elems_failed(set, e),
+    }
+}
+
+/// The enumeration of a quantifier bound failed. `SubsetValue.elements(Ordering)`
+/// is its `elements()`, which turns the failure into a `FingerprintException`
+/// when the set has a source; other sets enumerate with `toSetEnum()`, which
+/// does not.
+#[cold]
+#[inline(never)]
+fn bound_elems_failed(set: &Value, e: EvalError) -> VResult<VArc<Vec<Value>>> {
+    if let Value::Lazy(l) = set {
+        if matches!(&**l, LazySet::Subset(_)) {
+            return fpsrc::wrap(set, Err(e));
+        }
+    }
+    Err(e)
 }
 
 #[cold]
@@ -2337,6 +2435,58 @@ pub mod callstack {
     pub fn enabled() -> bool {
         super::HOOKS.load(Ordering::Relaxed) & super::HOOK_CALLSTACK != 0
     }
+
+    type InstFrames = std::collections::HashMap<usize, IrRef>;
+    static INST_FRAMES: std::sync::RwLock<Option<std::sync::Arc<InstFrames>>> =
+        std::sync::RwLock::new(None);
+
+    /// Register the expressions TLC evaluates as the body of a `SubstInNode`
+    /// (the definitions of an INSTANCE'd module with declarations, and the
+    /// properties found inside them, `Specs.addSubsts`), with the location
+    /// of the INSTANCE: `CallStackTool` records the `SubstInNode` as a frame
+    /// of its own around the body.
+    pub fn set_inst_frames(
+        spec: &crate::compile::Spec,
+        preds: &std::collections::HashMap<usize, Option<(tla_front::ast::Span, u32)>>,
+    ) {
+        let mut frames: std::collections::HashMap<(tla_front::ast::Span, u32), IrRef> =
+            std::collections::HashMap::new();
+        let mut frame = |sp: tla_front::ast::Span, m: u32| {
+            frames
+                .entry((sp, m))
+                .or_insert_with(|| {
+                    crate::ir::Ir::new(
+                        crate::ir::IrKind::Lit(crate::value::Value::Bool(true)),
+                        sp,
+                        m,
+                    )
+                })
+                .clone()
+        };
+        let mut map = InstFrames::new();
+        for op in &spec.ops {
+            if let (Some((_, sp, m)), Some(b)) = (&op.inst_action, &op.body) {
+                if op.fcn.is_none() {
+                    map.insert(std::sync::Arc::as_ptr(b) as *const u8 as usize, frame(*sp, *m));
+                }
+            }
+        }
+        for (&k, l) in preds {
+            if let Some((sp, m)) = l {
+                map.entry(k).or_insert_with(|| frame(*sp, *m));
+            }
+        }
+        *INST_FRAMES.write().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(map));
+    }
+
+    /// The `SubstInNode` frame around `ir` (see [`set_inst_frames`]).
+    #[cold]
+    pub fn inst_frame(ir: &IrRef) -> Option<IrRef> {
+        let g = INST_FRAMES.read().unwrap_or_else(|e| e.into_inner());
+        g.as_ref()?
+            .get(&(std::sync::Arc::as_ptr(ir) as *const u8 as usize))
+            .cloned()
+    }
     pub fn start() {
         STACK.with(|s| s.borrow_mut().clear());
         FROZEN.with(|f| f.set(false));
@@ -2591,12 +2741,20 @@ pub mod fpsrc {
 }
 
 /// Evaluation hooks: [`HOOK_CALLSTACK`] (`CallStackTool`, takes precedence),
-/// [`HOOK_DEBUG`] (`DebugTool`), and [`HOOK_COVERAGE`] (`-coverage`). Zero in
-/// normal model checking, so the evaluator pays one relaxed load and branch.
+/// [`HOOK_DEBUG`] (`DebugTool`), [`HOOK_COVERAGE`] (`-coverage`) and
+/// [`HOOK_EAGER`] (the REPL). Zero in normal model checking, so the evaluator
+/// pays one relaxed load and branch.
 pub static HOOKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub const HOOK_CALLSTACK: u8 = 1;
 pub const HOOK_DEBUG: u8 = 2;
 pub const HOOK_COVERAGE: u8 = 4;
+/// TLC's construction-time conversion of function constructors
+/// (`Tool.evalAppl` OPCODE_nrfs `toFcnRcd()` unless `EvalControl.KeepLazy`,
+/// which OPCODE_fa sets for the function it applies), which the model
+/// checker's evaluator replaces by lazily represented functions. Used by the
+/// REPL (`tlc2.REPL`), where the difference shows: errors in a nested
+/// function's body and the order of side effects.
+pub const HOOK_EAGER: u8 = 8;
 
 #[inline]
 pub fn eval(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
@@ -2619,13 +2777,54 @@ fn eval_hooked(ctx: &Ctx, ir: &IrRef, env: &Env, hooks: u8) -> VResult<Value> {
     if crate::coverage::cur() != crate::coverage::NONE {
         return eval_cov(ctx, ir, env);
     }
+    if hooks & HOOK_EAGER != 0 {
+        return eval_eager(ctx, ir, env);
+    }
     eval_inner(ctx, ir, env)
+}
+
+/// [`eval`] with [`HOOK_EAGER`]: `Tool.evalAppl` OPCODE_fa evaluates the
+/// function with KeepLazy (a function constructor stays a FcnLambdaValue),
+/// then the argument, and applies the function with the caller's control
+/// (`fcn.apply(argVal, control)`). Function constructors themselves are
+/// converted by `make_lambda_fcn`.
+#[cold]
+#[inline(never)]
+fn eval_eager(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    let IrKind::FunApp(f, a) = &ir.kind else {
+        return eval_inner(ctx, ir, env);
+    };
+    if matches!(f.kind, IrKind::RecFcn(_)) {
+        return eval_inner(ctx, ir, env);
+    }
+    // OPCODE_rs (`r.a`, an application to a string literal spanning the
+    // whole expression) evaluates the record with the caller's control.
+    let rs = matches!(a.kind, IrKind::Lit(Value::Str(_))) && a.span == ir.span;
+    let fv = if rs {
+        eval(ctx, f, env)?
+    } else {
+        with_keep_lazy(|| eval(ctx, f, env))?
+    };
+    let arg = eval(ctx, a, env)?;
+    let keep = KEEP_LAZY.with(|k| k.get());
+    let fv = match &fv {
+        Value::FcnLambda(fl) => match fl.as_any().downcast_ref::<LambdaFcn>() {
+            Some(l) if l.keep_lazy != keep => lambda_with_control(l, keep),
+            _ => fv,
+        },
+        _ => fv,
+    };
+    apply_value(ctx, ir, fv, &arg)
 }
 
 /// [`eval`] recording the call stack (`CallStackTool`).
 #[cold]
 #[inline(never)]
 fn eval_callstack(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
+    let subst = callstack::inst_frame(ir);
+    if let Some(f) = &subst {
+        callstack::push(f);
+    }
     callstack::push(ir);
     // The CallStackTool replay counts too (it shares the cost model).
     let r = if crate::coverage::on() && crate::coverage::cur() != crate::coverage::NONE {
@@ -2637,8 +2836,16 @@ fn eval_callstack(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         Ok(v) => {
             fpsrc::record(ir, v);
             callstack::pop();
+            if subst.is_some() {
+                callstack::pop();
+            }
         }
-        Err(e) => callstack::on_error(e),
+        Err(e) => {
+            callstack::on_error(e);
+            if subst.is_some() {
+                callstack::on_error(e);
+            }
+        }
     }
     r
 }
@@ -3022,7 +3229,43 @@ fn apply_value(ctx: &Ctx, ir: &IrRef, fv: Value, arg: &Value) -> VResult<Value> 
     if !fv.is_fcn_like() {
         return Err(non_fcn_err(ctx, ir, &fv));
     }
-    fv.apply(arg)
+    fv.apply(arg).map_err(|e| select_err(ctx, ir, &fv, e))
+}
+
+/// `RecordValue.apply`'s error for a missing field `a` of the record `fv`.
+#[cold]
+#[inline(never)]
+fn record_miss(fv: &Value, a: &IrKind) -> EvalError {
+    match a {
+        IrKind::Lit(v) => match fv.apply(v) {
+            Err(e) => e,
+            Ok(_) => unreachable!("record_miss of an existing field"),
+        },
+        _ => unreachable!(),
+    }
+}
+
+/// The error `e` of applying `fv` in `ir`: Tool OPCODE_rs (`r.a`, compiled
+/// to an application to a string literal spanning the whole expression)
+/// reports a missing field of a record itself, with the location (not of a
+/// `FcnRcdValue` kept as a record, [`Record::fcn`]: `FcnRcdValue.apply`'s
+/// error).
+#[cold]
+#[inline(never)]
+pub(crate) fn select_err(ctx: &Ctx, ir: &IrRef, fv: &Value, e: EvalError) -> EvalError {
+    if let (Value::Record(r), IrKind::FunApp(_, a)) = (fv, &ir.kind) {
+        if let IrKind::Lit(f @ Value::Str(s)) = &a.kind {
+            if a.span == ir.span && !r.fcn && !r.names.contains(s) {
+                return gen_err(format!(
+                    "Attempted to select nonexistent field {} from the record\n{}\n{}",
+                    ppr(f),
+                    ppr(fv),
+                    crate::checker::location(ctx.spec, ir)
+                ));
+            }
+        }
+    }
+    e
 }
 
 /// The domain and cost model of a lazily represented function without
@@ -3172,6 +3415,7 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
                     if let Some(i) = r.names.iter().position(|n| n == field) {
                         return Ok(r.values[i].clone());
                     }
+                    return Err(select_err(ctx, ir, fv, record_miss(fv, &a.kind)));
                 }
             }
             if fv.is_fcn_like() {
@@ -3198,6 +3442,7 @@ fn eval_fun_app(ctx: &Ctx, ir: &IrRef, f: &IrRef, a: &IrRef, env: &Env) -> VResu
                     if let Some(i) = r.names.iter().position(|n| n == field) {
                         return Ok(r.values[i].clone());
                     }
+                    return Err(select_err(ctx, ir, &fv, record_miss(&fv, &a.kind)));
                 }
             }
             if !fv.is_fcn_like() {
@@ -3317,10 +3562,26 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         },
         PrimedVar(i) => match ctx.s1.get(*i) {
             Some(v) => Ok(v.clone()),
-            None => Err(EvalError::assert_code(
-                crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
-                vec![ctx.spec.vars[*i].to_string(), crate::checker::location(ctx.spec, ir)],
-            )),
+            // Tool.evalPrime evaluates the variable (located without the
+            // prime) in the next state.
+            None => {
+                let name = ctx.spec.vars[*i].to_string();
+                let sp = ir.span;
+                let var = crate::ir::Ir::new(
+                    Lit(Value::Bool(true)),
+                    tla_front::ast::Span {
+                        line: sp.line,
+                        col: sp.col,
+                        end_line: sp.line,
+                        end_col: sp.col + name.chars().count() as u32,
+                    },
+                    ir.module,
+                );
+                Err(EvalError::assert_code(
+                    crate::ec::TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR,
+                    vec![name, crate::checker::location(ctx.spec, &var)],
+                ))
+            }
         },
         Prime(e) => {
             let c2 = Ctx { spec: ctx.spec, s0: ctx.s1, s1: StateView::None, primed: true };
@@ -3375,6 +3636,10 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         CallLocal(k, args) => call_local(ctx, env, *k, args),
         ApplyOp(f, args) => {
             let fv = eval(ctx, f, env)?;
+            if !matches!(fv, Value::Op(_)) {
+                // Tool.evalAppl: a non-OpValue (see call_local) is the result.
+                return Ok(fv);
+            }
             // DebugTool: like Java, a user-defined operator argument gets
             // its arguments as LazyValues (frames in the order Java pushes).
             if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
@@ -3548,6 +3813,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             }
         }
         Fail(m) => Err(EvalError::new(m.clone())),
+        StackOverflow(call) => eval_cyclic_redefinition(ctx, call.as_ref(), env),
         ChooseUnbounded(_) => Err(gen_err(format!(
             "TLC attempted to evaluate an unbounded CHOOSE.\nMake sure that the expression is of form CHOOSE x \\in S: P(x).\n{}",
             crate::checker::location(ctx.spec, ir)
@@ -3662,10 +3928,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             // Tool.evalAppl OPCODE_fa: the function first, then the argument.
             let fv = eval(ctx, f, env)?;
             let arg = eval(ctx, a, env)?;
-            if !fv.is_fcn_like() {
-                return Err(non_fcn_err(ctx, ir, &fv));
-            }
-            fv.apply(&arg)
+            apply_value(ctx, ir, fv, &arg)
         }
         FunApp(f, a) => {
             let arg = eval(ctx, a, env)?;
@@ -3674,7 +3937,7 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             if let Var(i) = &f.kind {
                 if let Some(fv) = ctx.s0.get(*i) {
                     if fv.is_fcn_like() {
-                        return fv.apply(&arg);
+                        return fv.apply(&arg).map_err(|e| select_err(ctx, ir, fv, e));
                     }
                 }
             }
@@ -3696,11 +3959,8 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 return eval(ctx, body, &e);
             }
             let fv = eval(ctx, f, env)?;
-            if !fv.is_fcn_like() {
-                // Tool.evalAppl OPCODE_fa
-                return Err(non_fcn_err(ctx, ir, &fv));
-            }
-            fv.apply(&arg)
+            // Tool.evalAppl OPCODE_fa
+            apply_value(ctx, ir, fv, &arg)
         }
         Record(shape, vals) => {
             let mut values = Vec::with_capacity(vals.len());
@@ -4017,6 +4277,13 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
         }
         _ => {
             let f = lookup(ctx, env, k)?;
+            if !matches!(f, Value::Op(_)) {
+                // Tool.evalAppl: a non-OpValue (the value of an operator
+                // whose body is a numeral or a string, see
+                // compile::literal_body) is the result; the arguments are
+                // not evaluated.
+                return Ok(f);
+            }
             if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
                 if let Value::Op(o) = &f {
                     if let Some(r) = o.call_lazy(ctx, args, env) {
@@ -4120,6 +4387,9 @@ fn except_update(
                     VArc::make_mut(r).values[i] = child;
                     return Ok(true);
                 }
+            }
+            if r.fcn {
+                crate::value::fcn_record_select(r, k)?;
             }
             Ok(false)
         }
@@ -4431,10 +4701,10 @@ fn tlc_eval_definition(ctx: &Ctx, arg: &IrRef, env: &Env) -> VResult<Value> {
     };
     let op = &ctx.spec.ops[id];
     if op.own_params != 0 {
-        let params = vec!["_"; op.own_params].join(", ");
+        // OpDefNode.getSignature.
         return Err(one_arg(
             "a zero-arity definition",
-            format!("{}({})", op.name, params),
+            format!("{}({})", op.name, op.param_images.join(", ")),
         ));
     }
     eval_call(ctx, id, &[], &Env::default())
@@ -4781,4 +5051,50 @@ fn eval_builtin_strict(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env) 
         return eval_builtin_slice(ctx, ir, b, &vals);
     }
     eval_builtin_general(ctx, ir, b, args, env)
+}
+
+/// How deeply the calls of a cyclic redefinition ([`IrKind::StackOverflow`])
+/// may nest before evaluating them raises Java's `StackOverflowError`
+/// (Java's limit is its thread stack; this keeps well inside the port's
+/// smallest evaluation stack, the 8 MB main thread).
+pub const CYCLIC_REDEFINITION_DEPTH: u32 = 1000;
+
+thread_local! {
+    static CYCLIC_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One nesting level of a cyclic redefinition's recursive call (shared by
+/// evaluation and the state enumerators); restores the depth when dropped.
+pub struct CyclicRedefinitionGuard(u32);
+
+impl Drop for CyclicRedefinitionGuard {
+    fn drop(&mut self) {
+        CYCLIC_DEPTH.with(|c| c.set(self.0));
+    }
+}
+
+/// Enter the recursive call of a cyclic redefinition: the call to evaluate
+/// (or enumerate) and the guard of its nesting level, or Java's
+/// `StackOverflowError` when there is no call or it nests too deeply.
+#[cold]
+#[inline(never)]
+pub fn cyclic_redefinition_enter(
+    call: Option<&IrRef>,
+) -> VResult<(&IrRef, CyclicRedefinitionGuard)> {
+    let Some(call) = call else {
+        return Err(EvalError::stack_overflow());
+    };
+    let d = CYCLIC_DEPTH.with(|c| c.get());
+    if d >= CYCLIC_REDEFINITION_DEPTH {
+        return Err(EvalError::stack_overflow());
+    }
+    CYCLIC_DEPTH.with(|c| c.set(d + 1));
+    Ok((call, CyclicRedefinitionGuard(d)))
+}
+
+#[cold]
+#[inline(never)]
+fn eval_cyclic_redefinition(ctx: &Ctx, call: Option<&IrRef>, env: &Env) -> VResult<Value> {
+    let (call, _g) = cyclic_redefinition_enter(call)?;
+    eval(ctx, call, env)
 }

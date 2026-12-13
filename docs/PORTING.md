@@ -48,6 +48,8 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/debug/` | `tlc2/debug/*` (TLCDebugger, AttachingDebugger, the stack frames, DebugTLCVariable, TLCSourceBreakpoint, TLCDebuggerExpression) and the hooks of `tlc2/tool/impl/DebugTool.java`; `dap.rs`: the Debug Adapter Protocol server (lsp4j's `DSPLauncher`) |
 | `crates/tlc/src/distributed/` | `tlc2/tool/distributed/**`: `server.rs` (`TLCServer`, `DistributedFPSetTLCServer`, `TLCServerThread`, the server's `TLCTrace`/`StateQueue`), `worker.rs` (`TLCWorker`, `TLCWorkerRMI`, `TLCWorkerSmartProxy`, `NextStateResult`, `TLCTimerTask`, `TLCWorkerAndFPSet`), `app.rs` (`TLCApp`/`DistApp`), `fp.rs` (`fp/*`: `FPSetRMI`, `IFPSetManager`, `FPSetManager`, `DynamicFPSetManager`, `NonDistributedFPSetManager`, the callables, `DistributedFPSet`), `selector.rs` (`selector/*`), `wire.rs` (the TCP protocol replacing RMI) |
 | `crates/tlc/src/overrides.rs` | `tlc2/overrides/*` (`ITLCOverrides`, `@TLAPlusOperator`, `@Evaluation`, `@TLAPlusCallable`), `SpecProcessor.processModuleOverrides`, `TLAClass`, `MethodValue`/`EvaluatingValue`/`PriorityEvaluatingValue`/`CallableValue` for user classes |
+| `crates/tlc/src/pretty.rs` | `tlc2/pprint/*` (`PrettyPrint` incl. its `main`, `Parse`, `Format`, `Node`), `Values.ppr` |
+| `crates/tlc/src/repl.rs` | `tlc2/REPL.java` and what it observably uses of jline 3.25 (dumb terminal, `LineReaderImpl.readLine`/`acceptLine`/`finish`, `DefaultExpander.expandHistory`, `DefaultHistory`) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
@@ -78,6 +80,34 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `EvalException`s through.
 * **Lazy operator arguments** (TLC `LazyValue`): arguments are thunks; caching is
   disabled while a partial state is being built.
+* **Operators whose body is a numeral or a string are that value.** Java's
+  `lookup` of a user-defined operator returns its body's tool object, which
+  `SpecProcessor.processConstants` sets for `NumeralNode`s and `StringNode`s,
+  whatever the operator's arity. So `F` with `F(a) == 1` (also a LAMBDA, a
+  LET or an instance's operator) passed as an argument is the value `1`, not
+  an operator (`SelectSeq(s, LAMBDA x : 1)`: "should be a operator, but
+  instead it is:\n1"), and applying an operator parameter bound to such a
+  value yields it without evaluating the arguments (`compile::literal_body`,
+  `eval::call_local`). A configuration substitution `F <- G` stays an
+  operator (its tool object is `G`'s `OpDefNode`). Operator values print as
+  `<Operator F>` (`OpLambdaValue.toString`; a LAMBDA is `<Operator LAMBDA>`).
+  Tests: `tests/parity_batch_a.rs`.
+* **String-keyed functions built with `:>`/`@@`** (Java `FcnRcdValue`s) are
+  `Value::Record`s with `Record::fcn` set: they print, compare and
+  fingerprint like records, but Json treats them as functions
+  (`ToJsonArray` gives an object, a record literal fails), errors are the
+  function's (`Attempted to apply function: ... not in the domain`, a
+  non-string argument fails in the domain search, equality with a
+  non-function, `tlc2.value.impl.FcnRcdValue` in ClassCastExceptions), and
+  EXCEPT keeps the flag. Their `.vos` form is still a `RecordValue`.
+* **FingerprintExceptions of lazy sets.** `elements()` and `size()` of a lazy
+  set (and the enumeration of a quantifier bound) that fail inside the
+  `CallStackTool` replay become a FingerprintException when the set has a
+  source, so `x' \in SUBSET 3` (next state, initial predicate, quantifier
+  bounds) reports "TLC was unable to fingerprint" with the call stack plus
+  the sources of the sets. A Java override (`MethodValue`, `@Evaluation`)
+  wraps a FingerprintException, whose trace is then lost (nested
+  expressions).
 * **Lazily represented sets stay lazy in states.** TLC binds a variable to the
   value exactly as evaluated (`TLCStateMut.bind`): `SubsetValue`,
   `SetOfFcnsValue`, `SetOfRcdsValue`, `SetOfTuplesValue`, `UnionValue`,
@@ -221,7 +251,10 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   counterexample once more after every violation reported through
   `doNextSetErr` (invariants, implied actions, deadlock -- also the
   deadlock a worker finds after a failed next-state evaluation, whose
-  report is suppressed), with or without POSTCONDITIONs, evaluating the
+  report is suppressed; with several workers also the violations other
+  workers find after the first one was reported, inside `synchronized
+  (tlc)` with `isConsole` false, i.e. `CounterExample.console = FALSE`:
+  `Checker::claim_set_err`), with or without POSTCONDITIONs, evaluating the
   ALIAS on every state; if a state cannot be regenerated (different random
   draws) the postconditions are not checked (Java's NullPointerException).
   `Print` output and random draws follow from Java's random generators,
@@ -302,6 +335,68 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   its own application error prints symbolically (Java recurses until a
   StackOverflowError it swallows). Tests: `tests/java_order.rs`
   (`wrong_kind`).
+
+* **Batch-B model-checking details** (`tests/divergences_b.rs`, against
+  Java output recorded in `tests/expected/batchb`):
+  - Out-degree statistics: a worker's `FixedSizedBucketStatistics(32)`
+    counts out-degrees above 31 in the last bucket, so the summary's
+    maximum is at most 31 (and the mean/percentile use the capped values).
+  - `processConfigProps` names each conjunct of a split property after its
+    location (`conj.toString()`), and a property reached through an
+    operator parameter (`x1(def_arg(_)) == def_arg(..)`) or a LET
+    definition after the name applied (`def_arg`, `x2`). `P(3)!Op` of a
+    parameterized INSTANCE is a zero-arity application for TLC and always
+    inlined. TLC's own `getLevelBound` (the level of an application is at
+    least each argument's, even of an argument the body ignores) decides
+    `processConstantDefns` and the property/spec classification
+    (`Leveler::new_bound`); SANY's `getLevel` stays for invariants and
+    `[]S`. The level of a recursive function definition is its body's (an
+    invariant using one is not evaluated at startup).
+  - `Liveness.processLiveness` returns before TLC_LIVE_IMPLIED for a
+    formula that simplifies to FALSE (`<>[]TRUE => TRUE`). The
+    `SubscriptCollector` ignores a constant definition (its startup value)
+    substituted for a variable (no "could not determine" warning).
+  - An exception of `liveCheck.addInitState` is the initial state's failure
+    (TLC_INITIAL_STATE with the state, replay, statistics); an undefined
+    primed variable is located without the prime. The `CallStackTool`
+    replay of the initial states keeps the initial predicate's frames when
+    the functor (a constraint) throws a `StatefulRuntimeException` (not
+    for a FingerprintException, which the functor stores). `CallStackTool`
+    records a `SubstInNode` as a frame of its own: the body of every
+    definition of an INSTANCE'd module with declarations, and every
+    property predicate found inside one (`Specs.addSubsts`), is preceded by
+    a frame at the INSTANCE (`callstack::set_inst_frames`, consulted only
+    while the call stack is recorded).
+  - `IntervalValue.equals`/`compareTo` convert to a `SetEnumValue`, which
+    reports the failure (`{1, 2}`, not `1..2`). A missing field in `r.a` is
+    Tool OPCODE_rs's error ("Attempted to select nonexistent field "a"
+    from the record ... <location>"); `r["a"]` keeps `RecordValue.apply`'s.
+  - The ALIAS is looked up whenever it is evaluated (`Spec.getAliasSpec`):
+    an undefined ALIAS gives every printed state an `_ALIASEvalError`
+    field instead of a startup error, so e.g. an undefined SPECIFICATION is
+    reported first.
+  - Cyclic redefinitions (`CONSTANT F <- RF` where RF's definition refers
+    to F): with `-Dtlc2.tool.impl.SpecProcessor.allowCyclicRedefinitions=true`
+    (the environment variable of that name) F inside RF is the original
+    definition; by default TLC resolves it to RF again and recurses until
+    a `StackOverflowError`. The port compiles that reference to
+    `IrKind::StackOverflow`, a recursive call of RF that raises the error
+    when these calls nest deeper than `eval::CYCLIC_REDEFINITION_DEPTH`
+    (1000; Java's limit is its thread stack, ~850-900 levels of a simple
+    RF on the main thread), so a recursion that leaves through a guard
+    (`RF(n) == IF n = 0 THEN 0 ELSE F(n-1) + 1`) terminates as in Java.
+    The initial-state and next-state enumerators (enumerate.rs) expand that
+    call like any operator application under the same depth counter, so a
+    terminating cyclic redefinition in Init or Next generates states.
+    Passes over the IR structure (action splitting, subscript collection)
+    treat it as a leaf that overflows, as Java's recursion through them
+    does unconditionally. The error is reported as
+    (EC.SYSTEM_STACK_OVERFLOW: GENERAL plus an empty call stack for the
+    initial predicate, the trace without replay in the next-state
+    relation, exit 255 at startup when it is part of the behavior spec's
+    subscript). The ported tests that set the property pass it with
+    `Setup::system_property` (the generator reads literal
+    `System.setProperty` calls of test constructors).
 
 ## Status / roadmap
 
@@ -422,6 +517,9 @@ Last updated 2026-11-18.
       byte-identical to `java formatter.Main` on all test-model specs (also
       with other widths/indents and `--skip-ast-verification`), including the
       AST-verification failures and the CLI's messages, see "Formatter" below
+- [x] TLA+ REPL (`tlc tlc2.REPL`) and `tlc tlc2.pprint.PrettyPrint`: output
+      byte-identical to the jar's for the sessions and arguments of
+      `scripts/compare_repl.py`, see "REPL and PrettyPrint" below
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 - [x] User operator overrides (Java: override classes on the classpath,
       `tlc2.overrides`): a Rust API for programs embedding the `tlc` crate, with
@@ -445,9 +543,11 @@ states against Java's output, see "Parity rules";
 `tests/expected/setsize`;
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
+`crates/tlc/tests/repl.rs`, 6 tests: `tlc2.REPLTest`, REPL sessions and
+`PrettyPrint` runs against the jar's output in `tests/expected/repl`;
 `crates/tlc/tests/workers.rs`, 8 tests of
 our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
-user-override API; `checkpoint.rs`, 26 tests: hand ports of
+user-override API; `checkpoint.rs`, 27 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
 `DiskStateQueueCheckpointTest`, `FileUtilTest` and our checkpoint/recovery
 round trips and Java-interoperability tests; `counterexample.rs`, 18 tests comparing
@@ -524,7 +624,7 @@ via `simulate::get_trace`, `tlc2.tool.SimulatorTest` via
 result queue; the random behaviors are Java's), `simulation.SimulatorTest` and
 `SimulatorMultiThreadTest` as in-process `-simulate` runs) and `unit_model.rs`
 (`MCStateTest#testSimpleRecordPrinter`). Classes left unported carry their reason
-in `docs/TEST_PORTING.md` (REPL, `EvalControl` bitmask, the Toolbox APIs of
+in `docs/TEST_PORTING.md` (`EvalControl` bitmask, the Toolbox APIs of
 `tlc2.model`/`SpecTraceExpressionWriter`, `SimpleFilenameToStream`, Java I/O and
 JVM classes). Differences they revealed (fixed): in simulation an incompletely
 specified successor (`TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT`) was missing from
@@ -956,18 +1056,9 @@ initial states (they are regenerated only for the behavior graphs);
 states explored after the recovery (the queued states keep their level), so
 the final distinct states, depth, violation and counterexample equal those of
 an uninterrupted run with one worker, while "states generated" is
-`distinct at the checkpoint + generated after it`. Exception, as in Java:
-a behavior graph with a tableau is checkpointed as its *written* nodes only
-(`ptrs_N`/`nodes_N`); the nodes recorded for successors still on the queue
-(`TableauDiskGraph.recordNode`, `UNDONE` in the node-pointer table) are not,
-so after recovery a queued state has no tableau nodes, neither have the
-states found from it, and a liveness violation is reported only if the
-checkpointed graph already holds it. Whether it does depends on where the
-checkpoint fell: with several workers and periodic checkpoints EWD840MC2
-(FalseLiveness2) recovers to the violation or to "No error has been found"
-depending on the run, and Java 2.20 recovering the same checkpoint files
-gives the same verdict (`tests/checkpoint.rs`,
-`periodic_liveness_checkpoints_workers_repeated`).
+`distinct at the checkpoint + generated after it`. Exception, as in Java: a
+liveness violation can be lost by recovery (see "Liveness after `-recover`"
+below).
 
 Files (Java's names and formats; Java and the port recover each other's
 checkpoints, see `tests/checkpoint.rs`):
@@ -980,6 +1071,34 @@ checkpoints, see `tests/checkpoint.rs`):
 | fingerprint set | `DiskFPSet.recover(TLCTrace)` | nothing is written; recovery re-inserts the trace's fingerprints (a duplicate is `SYSTEM_CHECKPOINT_RECOVERY_CORRUPT`) |
 | `nodes_<i>`, `ptrs_<i>`, `dgraph_<i>.chkpt` | `AbstractDiskGraph` (`GraphNode.write`, node-pointer file) | yes. Java appends nodes as they are added; the port rewrites the files from its in-memory graph at each checkpoint (one record per node, in first-write order). Recovery rebuilds the graph like `makeNodePtrTbl`, including Java's loss of the tableau nodes that were only recorded and its "done" flags |
 | `settings.chkpt` | `CheckpointSettings` | yes (revision `development`, so Java warns about a revision mismatch, and vice versa) |
+
+Liveness after `-recover` (Java's behaviour, kept): the recovered behavior
+graph holds only the nodes written before the checkpoint (`makeNodePtrTbl`
+reads `ptrs_<i>` up to the checkpointed length) plus the initial states, which
+`ModelChecker.recover` adds again (`liveCheck.addInitState`, i.e.
+`recordNode`). The `(state, tableau node)` pairs that were only recorded in
+memory for successors (`TableauDiskGraph.recordNode`) are lost, so a queued
+non-initial state has no tableau node after recovery: `setDone` returns an
+entry without nodes and exploring the state adds nothing to the graph (nor
+does anything below it, unless it is reached again from a state that still
+has nodes). A checkpoint taken after the last initial state left the queue
+but before the violating cycle was written therefore loses a liveness
+violation, and the recovered run reports "No error has been found". This was
+verified against tla2tools.jar (an `AbstractDiskGraph.addNode` copy
+instrumented to log every write, compiled against the jar): for
+CodePlexBug08's `EWD840MC2`/`FalseLiveness2` with one worker, stopped by
+`TLCSet("exit", TRUE)` at a given number of distinct states in time-bound
+mode (so `cleanup` checkpoints), Java's recovered run from 1155 distinct /
+125 queued exits 0 with no error and writes no graph node. From 1165 / 92 the
+cycle is already in the checkpoint and it reports the violation. From 1152 /
+163 (initial states still queued) it writes 18269 nodes and also reports the
+violation. The port gives the same results at the same checkpoints
+(`checkpoint::round_trip_liveness_lost_after_recovery`). With several workers
+the last periodic checkpoint is timing-dependent, so either verdict can occur,
+in Java as well (Java 2.20 recovering the same checkpoint files gives the same
+verdict); `checkpoint::periodic_liveness_checkpoints_workers_repeated` checks
+that every recovered run ends with the full run's distinct states and a
+verdict that depends only on the checkpoint.
 
 Model values are serialized as their creation index (`ModelValue.index`),
 like Java. Java system properties are read from environment variables of the
@@ -995,8 +1114,11 @@ pre-made checkpoint (`CodePlexBug08EWD840FL2FromCheckpointTest`, whose
 `setUp()` extracts `checkpoint.zip`: `.unzip_checkpoint(...)`). The port's own
 round-trip tests use test hooks (not Java settings):
 `checkpoint::set_test_stop_after_distinct(n, time_bound)` stops the search at
-a deterministic point (checked every 64 states) and
-`checkpoint::set_test_periodic_ms` shortens the periodic work's schedule.
+a deterministic point (checked every 64 states),
+`checkpoint::set_test_stop_after_checkpoint` delays that stop until a
+periodic checkpoint was completed (with several workers the first tick can
+come after the stop point), and `checkpoint::set_test_periodic_ms` shortens
+the periodic work's schedule.
 
 Not ported: checkpoints of DFID (`DFIDModelChecker`, `-dfid` ignores
 `-recover` apart from the intern table); JMX-forced
@@ -1290,6 +1412,110 @@ outputs and exit codes are identical; 29 error-corpus specs differ only in
 SANY's semantic error messages (the known jar differences). The formatter's
 own test resources are all identical.
 
+## REPL and PrettyPrint
+
+`crates/tlc/src/repl.rs` ports `tlc2.REPL`: `tlc tlc2.REPL` (also `tlc
+REPL`) prints the banner (`Welcome to the TLA+ REPL!`, the `TLC2 Version`
+message, `Enter a constant-level TLA+ expression.`) and the prompt `(tla+) `
+and evaluates each line; `tlc tlc2.REPL <expr>` evaluates one expression
+without the banner (exit code 0 even on errors, like Java's TODO). As in
+Java, every line becomes `replvalue == <line>` in a temporary module
+`tlarepl` (`EXTENDS Reals,Sequences,Bags,FiniteSets,TLC,Randomization`, a
+dummy variable `replvar`, config `INIT replinit NEXT replnext`) that is
+processed like a spec (SANY, `SpecProcessor` with its startup evaluation of
+constant definitions; all their output is swallowed, Java's
+`ToolIO.TOOL` mode), then the body of `replvalue` is evaluated in an empty
+state (`TLCState.Empty`: level 1, no variable values, no `IdThread`,
+`mainChecker` or `simulator`, so `TLCGet`/`TLCSet` behave as in
+distributed TLC) and printed with `toString` (no pretty-printing).
+The REPL evaluates with TLC's construction-time conversion of function
+constructors (`eval::HOOK_EAGER`, set only while the REPL evaluates; the
+model checker keeps them lazy): like `Tool.evalAppl` OPCODE_nrfs with
+`EvalControl.Clear`, a function constructor whose parameter domains are all
+`Reducible` (enumerated sets, intervals) becomes a `FcnRcdValue` when it is
+constructed, its body evaluated for every argument at once, wherever it
+occurs (nested in another function's body, in set elements, records,
+`SUBSET`/`[S -> T]` operands). `f[x]` (OPCODE_fa) evaluates `f` with
+`KeepLazy`, which reaches everything evaluated for `f`, then the argument,
+and applies `f` with the caller's control; `r.a` (OPCODE_rs) does not set
+`KeepLazy`; a recursive function keeps `KeepLazy` in its control
+(`makeRecursive`); `toFcnRcd` evaluates the body with the function's own
+control. So `[x \in {1,2} |-> [y \in {1} |-> 1 \div 0]]`,
+`SUBSET {[x \in {1} |-> 1 \div 0]}` or `[r |-> [x \in {1} |-> 1 \div 0]].r`
+are evaluation errors, `Print`s happen in TLC's order (`<<Print(1, TRUE),
+[x \in {1} |-> 1 \div 0], Print(2, TRUE)>>` prints only `1`), and
+`[x \in Nat |-> ...]` stays symbolic. Before printing, the port
+deep-normalizes the value (Java's `toString` normalizes sets, `SUBSET`,
+`[S -> T]`) and normalizes the parameter domains of functions left lazy
+(their symbolic `toString` prints them), so `{1, "a"}` or
+`[x \in {1,"a"} |-> x]` are evaluation errors as in Java. A set
+`{x \in S : P}` that cannot be enumerated prints as `SetPredValue.toString`
+does: `{x \in Nat : <expression line 6, col 27 to line 6, col 31 of module
+tlarepl> }` (the bound names, those of a tuple pattern `<<a, b>>` as
+`a, b`, the predicate's location, a space before `}`; also with `-terse`
+and in TLC's states and messages), and `e \in {x \in S : P}` whose
+predicate throws an `EvalException` is "Cannot decide if element: ..."
+(`SetPredValue.member`).
+`Print`/`PrintT` go to the REPL (`TLC.OUTPUT`, a buffered writer flushed
+after the result or after the error message; `PrintT` is not
+pretty-printed there because Java's `ppr` of `toString("\n")` gives up).
+Errors print `Error evaluating expression: '<line>'` and then, like
+`processInput`: an `EvalException` as `tlc2.tool.EvalException: <msg>`; a
+`TLCRuntimeException` with parameters as `[p1, p2]` (SANY's parse errors:
+`In module tlarepl\n\nCould not parse module tlarepl from file
+tlarepl.tla`; semantic errors: their `Errors` entries; `1.5`:
+`TLC_CANT_HANDLE_REAL_NUMBERS`), otherwise its message without the
+`tlarepl` location and with newlines replaced by spaces.
+
+Java reads lines with jline. On a non-terminal it creates a "dumb"
+terminal (the java.util.logging warning on stderr is reproduced, with
+local time) and the port follows what that does: the prompt is printed,
+input is not echoed, `\r` and `\n` both accept a line (CRLF yields an
+empty second line), `^G` beeps (`\a` on stdout) and is not inserted, every
+other character including tabs and NULs is inserted, EOF ends the REPL
+(`Warning: ignoring partial line '...'` on stderr for a non-blank partial
+last line). Accepted lines go through jline's history expansion
+(`DefaultExpander`: `!!`, `!n`, `!-n`, `!prefix`, `!?substring?`, `!$`,
+`!#`, `^old^new`; `'` toggles quoting, `\` escapes, `\u` skips four
+characters; the character after `!n`/`^old^new^` is dropped as in jline; a
+failed expansion leaves the line unchanged, which is why `[f EXCEPT ![1] =
+2]` normally works) and are appended to the persistent history
+`~/.tlaplus/history.repl` (`<epoch-millis>:<escaped line>`, the same file
+Java uses) with `DefaultHistory`'s rules: lines starting with a space are
+not recorded, lines are `trim`med, consecutive duplicates dropped, 500
+entries in memory, the file is rewritten without duplicates and capped at
+10000 entries once it exceeds 12500, a malformed file is ignored with a
+warning. So the output of a session depends on the history file, exactly as
+in Java. On a terminal, lines are read in the terminal's canonical mode (no
+jline line editing or completion; this does not change the output).
+
+`PrettyPrint.main` (`tlc tlc2.pprint.PrettyPrint value width [padding]`)
+prints `width` stars, `PrettyPrint.pp(value, width, padding)` and the stars
+again. Unlike `mypp` (used by `Values.ppr`), `pp` reports its failures as
+`TLC Bug: error while parsing <value>\n<ParseException message>` (the
+messages of `Parse`, e.g. `... ran off the end of the string while parsing a
+set starting at index 0 in the value {1, 2\nIndex 5 out of bounds for length
+5`) and then prints the value; missing or non-numeric arguments and
+`Node.value()`'s `StringIndexOutOfBoundsException` end with Java's
+`Exception in thread "main" ...` line on stderr and exit code 1.
+
+`scripts/compare_repl.py` pipes the sessions `tests/expected/repl/*.in`
+(with a fresh home directory, optionally a preloaded history) into both
+REPLs and compares stdout (except the version line), the resulting history
+file (except new timestamps) and the last stderr line, and runs 21
+`PrettyPrint` argument lists; all identical. `--update` regenerates the
+fixtures `tests/repl.rs` checks.
+
+Differences the REPL revealed and that were fixed in TLC too: the `Reals`
+module had Rust-only overrides (`Real` was a set, `/` and `Infinity` failed
+with own messages; Java has no override: `Real == "Reals"`, so `1 \in Real`
+and `1/2` fail with Java's messages now); a decimal literal was reported as
+`TLC does not support real numbers: 1.5` instead of `TLC can't handle real
+numbers.\n1.5`; `r.f` on a record without `f` used `RecordValue.apply`'s
+message instead of `OPCODE_rs`'s (`Attempted to select nonexistent field "f"
+from the record ...` with the location); an undefined `x'` was located
+including the prime.
+
 ## UniqueString tokens
 
 Java's `UniqueString` tokens (`InternTable`: `++tokenCnt`, from 1) order
@@ -1386,12 +1612,42 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 
 ## Known divergences (not yet ported)
 
-* A LAMBDA argument whose body is a numeral (`SelectSeq(s, LAMBDA x : 1)`) is
-  passed by Java as the numeral itself (see `ModulesOverrides.tla`).
-* EXCEPT on a missing key does not print `TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD`.
+* REPL: the version line differs (as everywhere). `ENABLED` of an action
+  reading the unassigned `replvar` (`ENABLED (replvar = 0)`) treats it as
+  FALSE (Java: "identifier replvar is either undefined"). `Print` output of
+  more than 8 KiB is flushed by Java's writer before an error message; the
+  port prints it after. Java leaves its `tlarepl*` temporary directory
+  behind; the port removes it. The history file is found via `$HOME`
+  (Java: the `user.home` property). An unescaped trailing `\` in the
+  history file makes Java's REPL end with a stack trace; the port ignores
+  the file like other malformed files.
+
+* `-terse`: Java's `SetPredValue.toSetEnum` (e.g. fingerprinting a state)
+  replaces the set's `inVal` by the filtered result, so a `{x \in S : P}`
+  kept lazy in a state (`S` not `Reducible`, e.g. `(1..2) \X (1..2)`)
+  prints its result as the domain in a `-terse` trace
+  (`{p, q \in {<<1, 2>>} : <expression ...> }`); the port prints `S`.
+* `{<<p, q>> \in Nat \X Nat : P}` in a state: Java reports "Attempted to
+  enumerate a set of the form s1 \X s2 ... \X sn, but can't enumerate s0"
+  and "TLC was unable to fingerprint" with a fingerprint stack trace; the
+  port reports "TLC threw an unexpected exception" (sizing `Nat`). For
+  `{x \in Nat : P}` in a state both report "Attempted to enumerate
+  { x \in S : p(x) } ...", but the port's nested-expressions list is empty.
 * `UniqueString` tokens (string order, model-value fingerprints): see
   "UniqueString tokens" for the cases where they still differ from Java's.
 * `PERIODIC` (config) is parsed but not evaluated by the periodic work.
+* Stack overflows: only a *direct* cyclic redefinition (the replaced name
+  used in the replacing definition itself) is emulated (see "Batch-B
+  model-checking details"). Unbounded recursion otherwise (an indirect
+  cyclic redefinition through another operator, a RECURSIVE operator or
+  recursive function that never terminates) overflows the port's native
+  stack and aborts the process, where Java reports a StackOverflowError;
+  a general guard would cost a check on every operator application.
+  Side effects before Java's overflow repeat once per recursion level (a
+  number that varies between Java runs, e.g. `CyclicRedefineSubAction`'s
+  `Print`); the port performs them once. A terminating recursion between
+  roughly 850 and 1000 levels deep overflows in Java but not in the port
+  (Java's depth limit depends on its thread stack and JIT state).
 * `-fpmem`/`-fpbits` are
   only validated (the fingerprint set has no configured memory).
 * Lazy sets in states: Java's `DiskStateQueue` writes states beyond its
@@ -1411,9 +1667,12 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   constraint regenerates the explored state once more than Java; DFID's
   call-stack replay of the initial states does not re-check the states
   that were not checked before the failure.
-* `x' \in SUBSET 3` (a lazy set whose elements cannot be computed) is
-  reported with the nested expressions where Java reports
-  "TLC was unable to fingerprint" (FingerprintException of the replay).
+* A builtin operator passed as an argument prints as its name; Java prints a
+  `MethodValue` as `<Java Method: <java.lang.reflect.Method>>`.
+* `x' = {y \in SUBSET 3 : TRUE}` (a lazy successor value that cannot be
+  fingerprinted): Java's second report of the failure is a
+  `NullPointerException` ("Cannot read field \"state\" because
+  \"currentStateInfo\" is null"); the port reports the evaluation error again.
 * `-simulate -continue`: the state counts in the summary after each violation
   are those at the time it is printed (Java's worker threads race ahead of the
   printing main thread).
@@ -1424,10 +1683,14 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   (when files are written, intern tokens, DFID).
 * `.vos`: Rust de-duplicates by `Arc` pointer/interned string (Java by object
   identity), writes the variable-location field as -1, and its gzip output for
-  larger data is valid but not zlib's exact encoding.
-* Json: a string-keyed function built with `:>`/`@@` is a `Value::Record` in the
-  port, so `ToJsonArray` rejects it like a record literal (Java: FcnRcdValue ->
-  JSON object). Unpaired UTF-16 surrogates in JSON strings become U+FFFD.
+  larger data is valid but not zlib's exact encoding. A string-keyed function
+  built with `:>`/`@@` is written as a `RecordValue` (Java: `FcnRcdValue`,
+  normalized or not) and reads back as a record.
+* Json: an unpaired UTF-16 surrogate read by `JsonDeserialize` cannot be held
+  by a Rust string; it becomes `?`, which is how Java's UTF-8 encoders
+  (console, files) write it, but such a string equals `"?"` (and two
+  different unpaired surrogates are equal) where Java's do not. An escaped
+  surrogate pair is one character, like in Java.
 * `-dumpTrace tlc` files: the `.vos` divergences above (variable locations,
   gzip encoding; the string tokens are Java's) make them differ from
   Java's byte-wise; they read back identically (Java and the port read each
@@ -1438,10 +1701,6 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   (`DotLivenessStateWriter`, `<file>_liveness.dot`) and is not written by DFID
   (`constrained`, the `IsNotInModel` states, is supported);
   `class,...` state writers are not supported.
-* With several workers, Java also checks the postconditions for a violation
-  found after the first one (with `console |-> FALSE`); the port does not.
-* `TLCEvalDefinition` of an operator with parameters prints its signature as
-  `Op(_, _)` (Java: the parameter names).
 * Debugger: see "Debugger" for the stepping differences.
 * `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
   is ignored).

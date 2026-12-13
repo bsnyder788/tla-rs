@@ -17,8 +17,8 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 |---|---:|---:|---:|---:|
 | ModelCheckerTestCase (generated) | 706 | 708 | 708 | 92 |
 | Unit tests ported by hand | 45 | 430 | 439 | 17 |
-| Ported elsewhere (`crates/tla-front/tests`, `crates/pcal/tests`, `crates/formatter/tests`, ...) | 75 | 310 | see below | see below |
-| Not yet ported | 64 | 435 | 0 | - |
+| Ported elsewhere (`crates/tla-front/tests`, `crates/pcal/tests`, `crates/formatter/tests`, ...) | 76 | 311 | see below | see below |
+| Not yet ported | 63 | 434 | 0 | - |
 | **All** | 890 | 1883 | 1147 | 109 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
@@ -841,7 +841,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tla2sany.xml.TestXMLExporterHelpText` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
 | `tla2sany.xml.TestXMLExporterModule` | 20 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (20 tests; DOM queries and schema validation with tla_front::xml/xsd) |
 | `tla2sany.xml.TestXMLExporterStringEscapes` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
-| `tlc2.REPLTest` | 1 | - | not yet ported: the TLA+ REPL (tlc2.REPL) is not ported |
+| `tlc2.REPLTest` | 1 | `crates/tlc/tests/repl.rs` | hand-ported; `tlc tlc2.REPL` sessions byte-compared with the jar (scripts/compare_repl.py) |
 | `tlc2.TLCTest` | 10 | `unit_tlc.rs` | ported by hand (10 tests, 0 ignored) |
 | `tlc2.debug.DebugTLCVariableTest` | 4 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
 | `tlc2.debug.GetScopedIdentifiersTests` | 1 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |

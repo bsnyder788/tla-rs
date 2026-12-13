@@ -1,0 +1,36 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Invariant InvD is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ a = 0
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ _ALIASEvalError = "The alias FailingAlias specified in the configuration file\nis not defined in the specification."
+State 2: <SetA line 6, col 9 to line 6, col 48 of module DiffTrace>
+/\ a = 1
+/\ b = 0
+/\ c = 0
+/\ d = 0
+/\ _ALIASEvalError = "The alias FailingAlias specified in the configuration file\nis not defined in the specification."
+State 3: <SetB line 7, col 9 to line 7, col 57 of module DiffTrace>
+/\ a = 1
+/\ b = 1
+/\ c = 0
+/\ d = 0
+/\ _ALIASEvalError = "The alias FailingAlias specified in the configuration file\nis not defined in the specification."
+State 4: <SetC line 8, col 9 to line 8, col 57 of module DiffTrace>
+/\ a = 1
+/\ b = 1
+/\ c = 1
+/\ d = 0
+/\ _ALIASEvalError = "The alias FailingAlias specified in the configuration file\nis not defined in the specification."
+State 5: <SetD line 9, col 9 to line 9, col 57 of module DiffTrace>
+/\ a = 1
+/\ b = 1
+/\ c = 1
+/\ d = 1
+/\ _ALIASEvalError = "The alias FailingAlias specified in the configuration file\nis not defined in the specification."
+5 states generated, 5 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.

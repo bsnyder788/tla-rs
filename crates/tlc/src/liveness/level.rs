@@ -21,6 +21,10 @@ pub struct Leveler<'a> {
     /// The nesting of argument environments exceeded the depth limit (where
     /// Java's recursive level computation would overflow the stack).
     pub overflowed: bool,
+    /// TLC's `getLevelBound` (rather than SANY's `getLevel`): the level of
+    /// an operator application is at least that of each argument, even of
+    /// an argument the body does not use (`getLevelBoundAppl`).
+    bound: bool,
 }
 
 /// Get the env slot `k` (0 = innermost) if it exists.
@@ -35,6 +39,15 @@ impl<'a> Leveler<'a> {
             memo: HashMap::new(),
             depth: 0,
             overflowed: false,
+            bound: false,
+        }
+    }
+
+    /// A leveler computing TLC's `getLevelBound` (see [`Leveler::bound`]).
+    pub fn new_bound(spec: &'a Spec) -> Self {
+        Leveler {
+            bound: true,
+            ..Self::new(spec)
         }
     }
 
@@ -53,12 +66,14 @@ impl<'a> Leveler<'a> {
         self.memo.insert(key.clone(), 0);
         let spec = self.spec;
         let op = &spec.ops[id];
-        let l = if let Some(b) = &op.body {
-            let mut st = key.1.clone();
-            self.lvl(b, &Env::empty(), &mut st)
-        } else if let Some((bs, b)) = &op.fcn {
+        // A function definition's body is a `RecFcn` of itself: its level is
+        // that of the function (bounds and body).
+        let l = if let Some((bs, b)) = &op.fcn {
             let mut st = vec![];
             self.bounds_body(bs, b, &Env::empty(), &mut st)
+        } else if let Some(b) = &op.body {
+            let mut st = key.1.clone();
+            self.lvl(b, &Env::empty(), &mut st)
         } else {
             0
         };
@@ -159,7 +174,12 @@ impl<'a> Leveler<'a> {
             LocalOpRef(k) => self.local(env, st, *k),
             Call(id, args) => {
                 let ls: Vec<u8> = args.iter().map(|a| self.lvl(a, env, st)).collect();
-                self.op_level(*id, ls)
+                let amax = if self.bound {
+                    ls.iter().copied().max().unwrap_or(0)
+                } else {
+                    0
+                };
+                self.op_level(*id, ls).max(amax)
             }
             OpRef(id) => {
                 let n = self.spec.ops[*id].nargs;

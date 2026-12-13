@@ -2117,6 +2117,7 @@ class Setup:
         self.ttrace = None       # TTraceModelCheckerTestCase: simple name of the original test class
         self.ttrace_path = None  # its spec path (AST)
         self.pcal = None   # PCalModelCheckerTestCase: AST of extra pcal.trans args ("newarr") or None
+        self.sysprops = []  # (name, value) of System.setProperty in the test's constructor
 
 
 def choose_ctor(cls, args):
@@ -2243,6 +2244,15 @@ def eval_ctor(classes, cls, args, fields, notes, binding_outer=None):
                 if sup is None:
                     raise Untranslatable("unknown superclass %s" % cls.superclass)
                 result = eval_ctor(classes, sup, cargs, fields, notes)
+            continue
+        # System.setProperty("literal.name", "value" | Boolean.TRUE.toString()):
+        # the harness sets the property (the port reads it from the
+        # environment) while TLC runs.
+        mm = re.match(r'^System\.setProperty\("([\w.]+)",(?:"([^"]*)"|Boolean\.(TRUE|FALSE)\.toString\(\))\);?$',
+                      "".join(t.text for t in toks))
+        if mm:
+            val = mm.group(2) if mm.group(2) is not None else mm.group(3).lower()
+            fields.setdefault("__sysprops", []).append((mm.group(1), val))
             continue
         # ModelCheckerTestCase.setExitStatus(x) in a constructor
         if toks and toks[0].text == "setExitStatus" and len(toks) > 1 and toks[1].text == "(":
@@ -2468,6 +2478,8 @@ def convert_class(classes, cls):
         setup = eval_ctor(classes, cls, [], fields, notes)
         if setup is not None and "__exit_status" in fields:
             setup.exit = fields["__exit_status"]
+        if setup is not None and "__sysprops" in fields:
+            setup.sysprops = fields["__sysprops"]
     except Untranslatable as ex:
         class_reasons.append("constructor: %s" % ex)
     except Exception as ex:  # pragma: no cover
@@ -2942,6 +2954,8 @@ def render_setup(ctx, s, builder):
         code += ".pcal(&[])" if pc_ in ("[]", "([] as [&str; 0])") else ".pcal(&%s)" % pc_
     for _, b in builder:
         code += b
+    for n, v in getattr(s, "sysprops", []):
+        code += ".system_property(%s, %s)" % (rust_str_lit(n), rust_str_lit(v))
     if ctx.cls is not None and ctx.cls.name in JAVA_OVERRIDE_TESTS:
         code += ".java_overrides()"
     return code
@@ -3143,7 +3157,6 @@ PKG_NOTES = OrderedDict([
 
 # TLC-side unit test classes that stay unported (checked first by pkg_note).
 TLC_UNPORTED_NOTES = OrderedDict([
-    ("tlc2.REPLTest", "the TLA+ REPL (tlc2.REPL) is not ported"),
     ("tlc2.tool.EvalControlTest", "tests the bit operations of Java's int flags EvalControl; the Rust "
      "evaluator keeps these modes in separate fields (Ctx.primed, the keep-lazy flag, ENABLED evaluation), "
      "there is no bitmask"),
@@ -3176,6 +3189,8 @@ PKG_NOTES = OrderedDict(list(TLC_UNPORTED_NOTES.items())
 # fqcn -> (Rust location, status).
 _FS = "crates/tla-front/tests/"
 PORTED_ELSEWHERE = OrderedDict([
+    ("tlc2.REPLTest", ("crates/tlc/tests/repl.rs",
+        "hand-ported; `tlc tlc2.REPL` sessions byte-compared with the jar (scripts/compare_repl.py)")),
     ("tlc2.tool.checkpoint.CheckpointSettingsTest", ("crates/tlc/tests/checkpoint.rs",
         "hand-ported against tlc::checkpoint::CheckpointSettings")),
     ("tlc2.tool.checkpoint.CheckpointRecoverySettingsTest", ("crates/tlc/tests/checkpoint.rs",

@@ -1,0 +1,9 @@
+Computing initial states...
+Error: TLC expected a boolean value, but did not find one. line 15, col 15 to line 15, col 18 of module DoInitFunctorEvalException
+While working on the initial state:
+x = 1
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 7, column 9 to line 7, column 19 in DoInitFunctorEvalException
+1 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
