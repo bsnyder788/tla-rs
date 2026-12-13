@@ -229,6 +229,11 @@ def main():
     ap.add_argument("--write-fixtures", action="store_true",
                     help="regenerate crates/tla2tex/tests/fixtures from the jar and exit")
     a = ap.parse_args()
+    # Every run uses cwd=<temp dir>, so make relative paths absolute now.
+    a.rust = os.path.abspath(a.rust)
+    a.jar = os.path.abspath(os.path.expanduser(a.jar))
+    if os.sep in a.java:
+        a.java = os.path.abspath(a.java)
     if a.write_fixtures:
         write_fixtures(a.java, a.jar)
         return 0
