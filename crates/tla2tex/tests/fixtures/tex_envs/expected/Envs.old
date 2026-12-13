@@ -1,0 +1,34 @@
+\documentclass{article}
+\usepackage{tlatex}
+\begin{document}
+Some text with a TLA+ formula:
+\begin{tla}
+Init == /\ x = 0   \* start
+        /\ y = <<1, 2>>
+Next == x' = x + 1
+\end{tla}
+\begin{tlatex}
+stale output that is replaced
+\end{tlatex}
+A C-syntax PlusCal algorithm:
+\begin{pcal}
+--algorithm Foo {
+  variables x = 0, y = {1, 2} ;
+  process (P \in 1..2) {
+    l1: while (x < 3) {
+          x := x + 1 ;
+          if (x = 2) { skip } else { y := y \cup {x} } ;
+        } ;
+    l2: print x ;
+  }
+}
+\end{pcal}
+And a P-syntax fragment:
+\begin{ppcal}
+while x < 3 do
+  l1: x := x + 1 ;
+      either y := 1 or y := 2 end either ;
+end while ;
+\end{ppcal}
+The end.
+\end{document}

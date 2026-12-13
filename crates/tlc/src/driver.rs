@@ -793,6 +793,12 @@ pub fn main_with_args(args: &[String]) -> i32 {
     ) {
         return formatter::cli::main_with_args(&args[1..]);
     }
+    // TLATeX: `tlc tla2tex.TLA ...` / `tlc tla2tex.TeX ...`.
+    if let Some(class) = args.first() {
+        if let Some(code) = tla2tex::dispatch(class, &args[1..]) {
+            return code;
+        }
+    }
     // The TLA+ REPL: `tlc tlc2.REPL [expr]` (`java tlc2.REPL`).
     if matches!(args.first().map(String::as_str), Some("REPL" | "tlc2.REPL")) {
         return crate::repl::main_with_args(&args[1..]);

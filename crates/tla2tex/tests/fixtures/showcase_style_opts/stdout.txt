@@ -1,0 +1,5 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+looking for file: outfile
+looking for file: outfile.log
+looking for file: outfile
+TLATeX pdf output written on outfile.pdf.

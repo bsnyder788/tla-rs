@@ -51,6 +51,7 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 | `crates/tlc/src/pretty.rs` | `tlc2/pprint/*` (`PrettyPrint` incl. its `main`, `Parse`, `Format`, `Node`), `Values.ppr` |
 | `crates/tlc/src/repl.rs` | `tlc2/REPL.java` and what it observably uses of jline 3.25 (dumb terminal, `LineReaderImpl.readLine`/`acceptLine`/`finish`, `DefaultExpander.expandHistory`, `DefaultHistory`) |
 | `crates/tlc/src/driver.rs`, `main.rs` | `tlc2/TLC.java` |
+| `crates/tla2tex/` (binary `tla2tex`) | `tla2tex/*` (TLATeX: `TLA`, `TeX`, `TokenizeSpec`, `TokenizeComment`, `FindAlignments`, `FormatComments`, `LaTeXOutput`, `WriteTLAFile`, `BuiltInSymbols`, `Misc`, `Parameters`, `ExecuteCommand`, `OutputFileWriter`, `Debug`, the resources `help.txt`, `info.txt`, `texhelp.txt`, `texinfo.txt`, `tlatex.sty`, `words.all`) |
 | `crates/tlc/tests/` | `test/tlc2/**` (JUnit), models in `tests/test-model` (copied from `test-model/`) |
 
 ## Parity rules that are easy to get wrong
@@ -1486,6 +1487,46 @@ message instead of `OPCODE_rs`'s (`Attempted to select nonexistent field "f"
 from the record ...` with the location); an undefined `x'` was located
 including the prime.
 
+## TLATeX (tla2tex)
+
+`crates/tla2tex` ports TLATeX (`src/tla2tex`): `tlc tla2tex.TLA <args>`
+and `tlc tla2tex.TeX <args>` behave like `java -cp tla2tools.jar
+tla2tex.TLA` / `tla2tex.TeX` (also the standalone binary `tla2tex
+[TLA|TeX] <args>`). All options, messages, exit codes, the `.tex`,
+`.dvi`/`.ps`/`.pdf` handling, `-tlaOut`, `-alignOut`, `-style`, `-shade`,
+`-number`, PlusCal shading, the TeX-file mode (`tlatex`/`pcal`/`ppcal`
+environments, `.new` and `.old` files) and the embedded `tlatex.sty` are
+reproduced. Notes:
+
+* Java statics that persist across calls (the tokenizers' mode/depth state,
+  identifier tables) live in `TokState`/`ComState` for the whole run, so
+  the TeX mode's environment-to-environment carry-over matches Java.
+* Exceptions are panics with a `Thrown` payload caught in `main`; an
+  uncaught `TLA2TexException` prints `Exception in thread "main"
+  tla2tex.TLA2TexException: <msg>` and exits 1, like the JVM.
+* Text is handled as UTF-16 (non-BMP characters count as two columns and
+  are split like Java's `char`s; a lone surrogate is written as `?`), and
+  float output emulates `Float.toString`.
+* latex (and `-psCommand`) is run like `ExecuteCommand`: the command line is
+  split on whitespace, output discarded, the exit status ignored. TLATeX
+  reads the alignment file's `.log` that latex writes, so tests use
+  `scripts/tla2tex_fake_latex.sh`, which writes a deterministic `.log`
+  (and the `.dvi`) without a TeX installation.
+
+Tests: `crates/tla2tex/tests/java_fixtures.rs` runs 12 checked-in cases
+(`tests/fixtures/<case>/`: command, inputs, Java's output files, stdout,
+stderr, exit code; covering `-shade`, `-ps`, `-noPcalShade`, `-number`,
+`-tlaOut`, `-alignOut`, `-style` and other layout options, PlusCal in both
+syntaxes, the TeX mode, an illegal lexeme and command-line errors);
+`crates/tlc/tests/tla2tex_dispatch.rs` checks the `tlc` dispatch.
+`scripts/compare_tla2tex.py` runs the jar and the port on every `.tla` under
+`crates/tlc/tests/test-model` with 10 option variants (default, `-shade`,
+`-ps`, `-noPcalShade`, `-number`, `-tlaOut`, `-alignOut`, `-style` with
+size options, `-noProlog -noEpilog`, and a TeX document built from the
+module) and compares all produced files byte for byte, plus stdout, the
+first stderr line and the exit code: 6830 / 6830 identical (683 modules x
+10 variants). `--write-fixtures` regenerates the fixtures from the jar.
+
 ## UniqueString tokens
 
 Java's `UniqueString` tokens (`InternTable`: `++tokenCnt`, from 1) order
@@ -1687,6 +1728,12 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   bins would be a tree in Java (different iteration order); the exporter's
   dense uids make this practically impossible and it does not occur in the
   corpus.
+* TLATeX: Java's stack frames after `Exception in thread "main" ...` are not
+  printed. With `-debug`, the elapsed-time lines differ (as do the
+  `Total execution time` lines, which are timing). When latex or the
+  `-psCommand` cannot be started, the message is the macOS JDK's
+  (`Cannot run program "X": Exec failed, error: 2 (No such file or
+  directory) `); other JDKs word it differently.
 
 ## Benchmarks
 

@@ -1,0 +1,311 @@
+\batchmode %% Suppresses most terminal output.
+\documentclass{article}
+\setlength{\textwidth}{360pt}
+\setlength{\textheight}{541pt}
+\usepackage{tlatex}
+\begin{document}
+\tlatex
+\begin{lcom}{0}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+\cdash{4} \ensuremath{dekker} \cdash{4}
+ SPECIFICATION
+\end{cpar}%
+\begin{cpar}{0}{T}{F}{10.0}{0}{}%
+Spec
+\end{cpar}%
+\begin{cpar}{1}{T}{F}{0}{10.0}{}%
+PROPERTIES
+ Termination
+ Tautology
+\end{cpar}%
+\begin{cpar}{1}{F}{F}{0}{0}{}%
+\ensuremath{{\CONSTANT}
+}%
+\end{cpar}%
+\begin{cpar}{0}{T}{F}{10.0}{0}{}%
+\ensuremath{Threads \.{=} \{t1,\,t2,\,t3\}
+}%
+\end{cpar}%
+\begin{cpar}{1}{F}{F}{0}{0}{}%
+\ceqdash{4}
+\end{cpar}%
+\end{lcom}%
+ \@x{\makebox[0pt][r]{\scriptsize 10\hspace{1em}}}\moduleLeftDash\@xx{
+ {\MODULE} dekker}\moduleRightDash\@xx{}%
+\@x{\makebox[0pt][r]{\scriptsize 11\hspace{1em}} {\EXTENDS} TLC ,\, Integers}%
+\@x{\makebox[0pt][r]{\scriptsize 12\hspace{1em}} {\CONSTANT} Threads}%
+\@pvspace{8.0pt}%
+\pcalsymbolstrue
+\csyntaxfalse
+ \@x{\makebox[0pt][r]{\scriptsize 14\hspace{1em}}\@s{8.2} {\p@mmalgorithm}
+ dekker}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 16\hspace{1em}} {\p@variables}}%
+ \@x{\makebox[0pt][r]{\scriptsize 17\hspace{1em}}\@s{8.2} flag \.{=} [ t
+ \.{\in} Threads \.{\mapsto} {\FALSE} ] ,\,}%
+ \@x{\makebox[0pt][r]{\scriptsize 18\hspace{1em}}\@s{8.2} next\_thread \.{\in}
+ Threads {\p@semicolon}}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 20\hspace{1em}} {\p@define}}%
+\@x{\makebox[0pt][r]{\scriptsize 21\hspace{1em}}\@s{8.2}}%
+\@y{\@s{0}%
+ At most one thread is in the critical section at a time
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 22\hspace{1em}}\@s{8.2} AtMostOneCritical
+ \.{\defeq} \A\, t1 ,\, t2 \.{\in} Threads \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 23\hspace{1em}}\@s{16.4} t1 \.{\neq} t2
+ \.{\implies} {\lnot} ( pc [ t1 ] \.{=}\@w{CS} \.{\land} pc [ t2 ]
+ \.{=}\@w{CS} )}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 25\hspace{1em}}\@s{8.2}}%
+\@y{\@s{0}%
+ All threads eventually reach the critical section
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 26\hspace{1em}}\@s{8.2} Liveness \.{\defeq}
+ \A\, t \.{\in} Threads \.{:} {\Diamond} ( pc [ t ] \.{=}\@w{CS} )}%
+ \@x{\makebox[0pt][r]{\scriptsize 27\hspace{1em}} {\p@end} {\p@define}
+ {\p@semicolon}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 29\hspace{1em}} {\p@fair} {\p@process}
+ thread \.{\in} Threads}%
+\@x{\makebox[0pt][r]{\scriptsize 30\hspace{1em}} {\p@begin}}%
+ \@x{\makebox[0pt][r]{\scriptsize 31\hspace{1em}}\@s{8.2}
+ P1\@s{.5}\textrm{:}\@s{3} flag [ self ] \.{:=} {\TRUE} {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 32\hspace{1em}}\@s{8.2}
+ P2\@s{.5}\textrm{:}\@s{3}}%
+ \@x{\makebox[0pt][r]{\scriptsize 33\hspace{1em}}\@s{16.4} {\p@while} \E\, t
+ \.{\in} Threads \.{\,\backslash\,} \{ self \} \.{:} flag [ t ] {\p@do}}%
+ \@x{\makebox[0pt][r]{\scriptsize 34\hspace{1em}}\@s{24.59}
+ P2\_1\@s{.5}\textrm{:}\@s{3}}%
+ \@x{\makebox[0pt][r]{\scriptsize 35\hspace{1em}}\@s{32.8} {\p@if}
+ next\_thread \.{\neq} self {\p@then}}%
+ \@x{\makebox[0pt][r]{\scriptsize 36\hspace{1em}}\@s{41.0}
+ P2\_1\_1\@s{.5}\textrm{:}\@s{3}\@s{21.30} flag [ self ] \.{:=} {\FALSE}
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 37\hspace{1em}}\@s{41.0}
+ P2\_1\_2\@s{.5}\textrm{:}\@s{3}\@s{22.12} {\p@await} next\_thread \.{=} self
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 38\hspace{1em}}\@s{41.0}
+ P2\_1\_3\@s{.5}\textrm{:}\@s{3}\@s{22.93} flag [ self ] \.{:=} {\TRUE}
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 39\hspace{1em}}\@s{32.8} {\p@end} {\p@if}
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 40\hspace{1em}}\@s{16.4} {\p@end} {\p@while}
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 41\hspace{1em}}\@s{8.2}
+ CS\@s{.5}\textrm{:}\@s{3} {\p@skip} {\p@semicolon}}%
+\@y{\@s{0}%
+ \ensuremath{CS} means ``critical section''
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 42\hspace{1em}}\@s{8.2}
+ P3\@s{.5}\textrm{:}\@s{3}\@s{0.81} {\p@with} t \.{\in} Threads
+ \.{\,\backslash\,} \{ self \} {\p@do}}%
+ \@x{\makebox[0pt][r]{\scriptsize 43\hspace{1em}}\@s{38.79} next\_thread
+ \.{:=} t {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 44\hspace{1em}}\@s{25.42} {\p@end} {\p@with}
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 45\hspace{1em}}\@s{8.2}
+ P4\@s{.5}\textrm{:}\@s{3}\@s{3.24} {\p@goto} P1 {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 46\hspace{1em}} {\p@end} {\p@process}
+ {\p@semicolon}}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 48\hspace{1em}} {\p@end} {\p@algorithm}}%
+\@y{%
+ ;
+}%
+\@xx{}%
+\pcalshadingfalse \pcalsymbolsfalse
+\@x{\makebox[0pt][r]{\scriptsize 49\hspace{1em}}}%
+\@y{\@s{0}%
+ BEGIN TRANSLATION
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 50\hspace{1em}} {\VARIABLES} flag ,\,
+ next\_thread ,\, pc}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 52\hspace{1em}}}%
+\@y{\@s{0}%
+ define statement
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 53\hspace{1em}} AtMostOneCritical \.{\defeq}
+ \A\, t1 ,\, t2 \.{\in} Threads \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 54\hspace{1em}}\@s{8.2} t1 \.{\neq} t2
+ \.{\implies} {\lnot} ( pc [ t1 ] \.{=}\@w{CS} \.{\land} pc [ t2 ]
+ \.{=}\@w{CS} )}%
+\@pvspace{16.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 57\hspace{1em}} Liveness \.{\defeq} \A\, t
+ \.{\in} Threads \.{:} {\Diamond} ( pc [ t ] \.{=}\@w{CS} )}%
+\@pvspace{16.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 60\hspace{1em}} vars \.{\defeq} {\langle}
+ flag ,\, next\_thread ,\, pc {\rangle}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 62\hspace{1em}} ProcSet \.{\defeq} ( Threads
+ )}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 64\hspace{1em}} Init \.{\defeq}}%
+\@y{\@s{0}%
+ Global variables
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 65\hspace{1em}}\@s{38.55} \.{\land} flag
+ \.{=} [ t \.{\in} Threads \.{\mapsto} {\FALSE} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 66\hspace{1em}}\@s{38.55} \.{\land}\@s{0.81}
+ next\_thread \.{\in} Threads}%
+ \@x{\makebox[0pt][r]{\scriptsize 67\hspace{1em}}\@s{38.55} \.{\land}\@s{1.62}
+ pc \.{=} [ self \.{\in} ProcSet \.{\mapsto}\@w{P1} ]}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 69\hspace{1em}} P1 ( self ) \.{\defeq}
+ \.{\land} pc [ self ] \.{=}\@w{P1}}%
+ \@x{\makebox[0pt][r]{\scriptsize 70\hspace{1em}}\@s{88.87} \.{\land}\@s{5.88}
+ flag \.{'} \.{=} [ flag {\EXCEPT} {\bang} [ self ] \.{=} {\TRUE} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 71\hspace{1em}}\@s{88.87} \.{\land}\@s{6.69}
+ pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ] \.{=}\@w{P2} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 72\hspace{1em}}\@s{88.87} \.{\land}
+ {\UNCHANGED} next\_thread}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 74\hspace{1em}} P2 ( self )\@s{4.05}
+ \.{\defeq} \.{\land} pc [ self ] \.{=}\@w{P2}}%
+ \@x{\makebox[0pt][r]{\scriptsize 75\hspace{1em}}\@s{98.87} \.{\land} {\IF}
+ \E\, t \.{\in} Threads \.{\,\backslash\,} \{ self \} \.{:} flag [ t ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 76\hspace{1em}}\@s{138.51} \.{\THEN}
+ \.{\land} pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ] \.{=}\@w{P2\_1} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 77\hspace{1em}}\@s{138.51}
+ \.{\ELSE}\@s{0.81} \.{\land} pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ]
+ \.{=}\@w{CS} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 78\hspace{1em}}\@s{98.87} \.{\land}\@s{2.43}
+ {\UNCHANGED} {\langle} flag ,\, next\_thread {\rangle}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 80\hspace{1em}} P2\_1 ( self ) \.{\defeq}
+ \.{\land} pc [ self ] \.{=}\@w{P2\_1}}%
+ \@x{\makebox[0pt][r]{\scriptsize 81\hspace{1em}}\@s{89.96} \.{\land}\@s{4.80}
+ {\IF} next\_thread\@s{58.76} \.{\neq} self}%
+ \@x{\makebox[0pt][r]{\scriptsize 82\hspace{1em}}\@s{139.54} \.{\THEN}
+ \.{\land} pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ] \.{=}\@w{P2\_1\_1}
+ ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 83\hspace{1em}}\@s{139.54}
+ \.{\ELSE}\@s{0.80} \.{\land} pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ]
+ \.{=}\@w{P2} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 84\hspace{1em}}\@s{89.96} \.{\land}\@s{7.23}
+ {\UNCHANGED} {\langle} flag ,\, next\_thread {\rangle}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 86\hspace{1em}} P2\_1\_1 ( self )\@s{5.95}
+ \.{\defeq} \.{\land} pc [ self ] \.{=}\@w{P2\_1\_1}}%
+ \@x{\makebox[0pt][r]{\scriptsize 87\hspace{1em}}\@s{101.05} \.{\land} flag
+ \.{'} \.{=} [ flag {\EXCEPT} {\bang} [ self ] \.{=} {\FALSE} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 88\hspace{1em}}\@s{101.05}
+ \.{\land}\@s{0.80} pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ]
+ \.{=}\@w{P2\_1\_2} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 89\hspace{1em}}\@s{101.05}
+ \.{\land}\@s{1.61} {\UNCHANGED} next\_thread}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 91\hspace{1em}} P2\_1\_2 ( self ) \.{\defeq}
+ \.{\land} pc [ self ] \.{=}\@w{P2\_1\_2}}%
+ \@x{\makebox[0pt][r]{\scriptsize 92\hspace{1em}}\@s{91.05} \.{\land}
+ next\_thread \.{=} self}%
+ \@x{\makebox[0pt][r]{\scriptsize 93\hspace{1em}}\@s{91.05} \.{\land}\@s{0.80}
+ pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ] \.{=}\@w{P2\_1\_3} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 94\hspace{1em}}\@s{91.05} \.{\land}\@s{1.62}
+ {\UNCHANGED} {\langle} flag ,\, next\_thread {\rangle}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 96\hspace{1em}} P2\_1\_3 ( self )\@s{4.05}
+ \.{\defeq} \.{\land} pc [ self ] \.{=}\@w{P2\_1\_3}}%
+ \@x{\makebox[0pt][r]{\scriptsize 97\hspace{1em}}\@s{101.05} \.{\land} flag
+ \.{'} \.{=} [ flag {\EXCEPT} {\bang} [ self ] \.{=} {\TRUE} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 98\hspace{1em}}\@s{101.05}
+ \.{\land}\@s{0.80} pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ]
+ \.{=}\@w{P2} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 99\hspace{1em}}\@s{101.05}
+ \.{\land}\@s{1.61} {\UNCHANGED} next\_thread}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 101\hspace{1em}} CS ( self )\@s{1.08}
+ \.{\defeq} \.{\land} pc [ self ] \.{=}\@w{CS}}%
+ \@x{\makebox[0pt][r]{\scriptsize 102\hspace{1em}}\@s{94.03} \.{\land}
+ {\TRUE}}%
+ \@x{\makebox[0pt][r]{\scriptsize 103\hspace{1em}}\@s{94.03}
+ \.{\land}\@s{0.80} pc \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ]
+ \.{=}\@w{P3} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 104\hspace{1em}}\@s{94.03}
+ \.{\land}\@s{1.61} {\UNCHANGED} {\langle} flag ,\, next\_thread {\rangle}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 106\hspace{1em}} P3 ( self )\@s{5.13}
+ \.{\defeq} \.{\land} pc [ self ] \.{=}\@w{P3}}%
+ \@x{\makebox[0pt][r]{\scriptsize 107\hspace{1em}}\@s{94.04}
+ \.{\land}\@s{5.86} \E\, t \.{\in} Threads \.{\,\backslash\,} \{ self \}
+ \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 108\hspace{1em}}\@s{127.03} next\_thread
+ \.{'} \.{=} t}%
+ \@x{\makebox[0pt][r]{\scriptsize 109\hspace{1em}}\@s{94.04} \.{\land} pc
+ \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ] \.{=}\@w{P4} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 110\hspace{1em}}\@s{94.04}
+ \.{\land}\@s{0.80} flag \.{'} \.{=} flag}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 112\hspace{1em}} P4 ( self ) \.{\defeq}
+ \.{\land} pc [ self ] \.{=}\@w{P4}}%
+ \@x{\makebox[0pt][r]{\scriptsize 113\hspace{1em}}\@s{94.04} \.{\land} pc
+ \.{'} \.{=} [ pc {\EXCEPT} {\bang} [ self ] \.{=}\@w{P1} ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 114\hspace{1em}}\@s{94.04}
+ \.{\land}\@s{0.80} {\UNCHANGED} {\langle} flag ,\, next\_thread {\rangle}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 116\hspace{1em}} thread ( self ) \.{\defeq}
+ P1 ( self ) \.{\lor} P2 ( self ) \.{\lor} P2\_1 ( self ) \.{\lor} P2\_1\_1 (
+ self )}%
+ \@x{\makebox[0pt][r]{\scriptsize 117\hspace{1em}}\@s{130.38} \.{\lor}
+ P2\_1\_2 ( self ) \.{\lor} P2\_1\_3 ( self )\@s{23.53} \.{\lor} CS ( self )
+ \.{\lor} P3 ( self )}%
+ \@x{\makebox[0pt][r]{\scriptsize 118\hspace{1em}}\@s{130.38}
+ \.{\lor}\@s{0.80} P4 ( self )}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 120\hspace{1em}}}%
+\@y{\@s{0}%
+ Allow infinite stuttering to prevent deadlock on termination.
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 121\hspace{1em}} Terminating \.{\defeq}
+ \.{\land} \A\, self \.{\in} ProcSet \.{:} pc [ self ] \.{=}\@w{Done}}%
+ \@x{\makebox[0pt][r]{\scriptsize 122\hspace{1em}}\@s{42.38} \.{\land}
+ {\UNCHANGED} vars}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 124\hspace{1em}} Next \.{\defeq} ( \E\, self
+ \.{\in} Threads \.{:} thread ( self ) )}%
+ \@x{\makebox[0pt][r]{\scriptsize 125\hspace{1em}}\@s{58.84} \.{\lor}
+ Terminating}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 127\hspace{1em}} Spec\@s{2.43} \.{\defeq}
+ \.{\land} Init \.{\land} {\Box} [ Next ]_{ vars}}%
+ \@x{\makebox[0pt][r]{\scriptsize 128\hspace{1em}}\@s{39.95}
+ \.{\land}\@s{2.87} \A\, self \.{\in} Threads \.{:} {\WF}_{ vars} ( thread (
+ self ) )}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 130\hspace{1em}} Termination \.{\defeq}
+ {\Diamond} ( \A\, self \.{\in} ProcSet \.{:} pc [ self ] \.{=}\@w{Done} )}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 132\hspace{1em}}}%
+\@y{\@s{0}%
+ END TRANSLATION
+}%
+\@xx{}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 134\hspace{1em}} Tautology \.{\defeq} ( vars
+ \.{=} vars ) \.{\leadsto} ( vars \.{=} vars )}%
+\@x{\makebox[0pt][r]{\scriptsize 135\hspace{1em}}}\bottombar\@xx{}%
+\setboolean{shading}{false}
+\begin{lcom}{0}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+\ensuremath{\.{\,\backslash\,}}* Modification History
+\end{cpar}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+ \ensuremath{\.{\,\backslash\,}}* Last modified Sun \ensuremath{Sep} 29
+ 12:39:24 \ensuremath{PDT} 2019 by \ensuremath{tony
+}%
+\end{cpar}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+ \ensuremath{\.{\,\backslash\,}}* Created Sun \ensuremath{Sep} 29 12:18:45
+ \ensuremath{PDT} 2019 by \ensuremath{tony
+}%
+\end{cpar}%
+\end{lcom}%
+\end{document}

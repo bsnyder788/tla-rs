@@ -1,0 +1,6 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+Wrote -tlaOut file stripped.tla
+looking for file: aligned
+looking for file: aligned.log
+looking for file: Showcase
+TLATeX dvi output written on Showcase.dvi.

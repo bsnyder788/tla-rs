@@ -1,0 +1,7 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+
+TLATeX unrecoverable error:
+
+ -- Illegal lexeme `§' found at
+    line 2, column 12.
+

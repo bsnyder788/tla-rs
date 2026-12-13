@@ -1,0 +1,152 @@
+\batchmode %% Suppresses most terminal output.
+\documentclass{article}
+\usepackage{color}
+\definecolor{boxshade}{gray}{0.85}
+\setlength{\textwidth}{360pt}
+\setlength{\textheight}{541pt}
+\usepackage{tlatex}
+\begin{document}
+\tlatex
+\begin{lcom}{0}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+This prolog text precedes the module and is typeset as a comment.
+ It contains TLA symbols like \ensuremath{x\.{'} \.{=} x \.{+} 1} and words.
+\end{cpar}%
+\end{lcom}%
+\setboolean{shading}{true}
+\@x{}\moduleLeftDash\@xx{ {\MODULE} Showcase}\moduleRightDash\@xx{}%
+\begin{lcom}{9.47}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+ A boxed multi-line comment. It mentions \ensuremath{Init} and
+ \ensuremath{Next}, the variable
+ ``\ensuremath{x}'', a string ``abc'', a step
+ \ensuremath{\@pfstepnum{2}{3a.}} and some   \textbf{\TeX} text.
+\end{cpar}%
+\vshade{5.0}%
+\begin{cpar}{0}{T}{F}{5.0}{0}{}%
+Indented paragraph with aligned columns:
+\end{cpar}%
+\begin{cpar}{0}{T}{F}{7.5}{0}{}%
+\ensuremath{Foo \.{\defeq} 1 \.{\,\backslash\,}\.{*}} first
+\end{cpar}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+Bar \ensuremath{\.{\defeq} 22 \.{\,\backslash\,}\.{*}} second
+\end{cpar}%
+\vshade{5.0}%
+\begin{cpar}{2}{F}{F}{0}{0}{}%
+\begin{minipage}[t]{\linewidth}
+\begin{verbatim}
+     verbatim text   
+\end{verbatim}%
+\end{minipage}
+ and
+\end{cpar}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+\cdash{66}
+\end{cpar}%
+\end{lcom}%
+\@x{\@s{9.47} {\EXTENDS} Naturals ,\, Sequences ,\, TLC}%
+\@pvspace{8.0pt}%
+\@x{\@s{9.47} {\CONSTANTS} N ,\,\@s{27.15}}%
+\@y{\@s{0}%
+ the number of processes
+}%
+\@xx{}%
+\@x{\@s{30.49} Procs\@s{46.52}}%
+\@y{\@s{0}%
+ the set of processes
+}%
+\@xx{}%
+\@pvspace{8.0pt}%
+\@x{\@s{9.47} {\VARIABLES} x ,\, y ,\,}%
+\@y{\@s{0}%
+ two variables
+}%
+\@xx{}%
+\@x{\@s{28.06} z}%
+\@pvspace{8.0pt}%
+\@x{\@s{9.47} vars \.{\defeq} {\langle} x ,\, y ,\, z {\rangle}}%
+\@pvspace{8.0pt}%
+\@x{\@s{9.47}}%
+\@y{\@s{0}%
+ A one-line comment before a definition.
+}%
+\@xx{}%
+\@x{\@s{9.47} Init \.{\defeq} \.{\land} x \.{=} 0}%
+\@x{\@s{47.99} \.{\land} y\@s{1.87} \.{\in} \{ 1 ,\, 2 ,\, 3 \}\@s{24.59}}%
+\@y{\@s{0}%
+ right comment
+}%
+\@xx{}%
+ \@x{\@s{47.99} \.{\land}\@s{0.80} z\@s{1.87} \.{=} [ p \.{\in} Procs
+ \.{\mapsto}\@w{idle} ]\@s{8.2}}%
+\@y{\@s{0}%
+ another
+}%
+\@xx{}%
+\@pvspace{8.0pt}%
+\@x{\@s{9.47} Inc ( v ) \.{\defeq} v \.{+} 1\@s{12.29}}%
+\@y{\@s{0}%
+ a right comment that
+}%
+\@xx{}%
+\@x{\@s{160.90}}%
+\@y{\@s{0}%
+ continues on two lines
+}%
+\@xx{}%
+\@pvspace{8.0pt}%
+\@x{\@s{9.47} Next\@s{1.09} \.{\defeq} \.{\lor} \.{\land} x \.{<} N}%
+\@x{\@s{68.2} \.{\land} x \.{'} \.{=} Inc ( x )}%
+\@x{\@s{79.04} \.{\land} {\UNCHANGED} {\langle} y ,\, z {\rangle}}%
+\@x{\@s{53.41} \.{\lor} \.{\land} x \.{\geq} N}%
+\@x{\@s{79.04} \.{\land} y \.{'} \.{=} y \.{*} 2}%
+ \@x{\@s{79.04} \.{\land}\@s{0.80} z \.{'} \.{=} [ z {\EXCEPT} {\bang} [
+ {\CHOOSE} p \.{\in} Procs \.{:} {\TRUE} ] \.{=}\@w{done} ]}%
+\@x{\@s{79.04} \.{\land}\@s{1.61} x \.{'} \.{=} x}%
+\@x{\@s{53.41} \.{\lor}\@s{3.23} \.{\LET} a \.{\defeq} x}%
+\@x{\@s{103.90} bb \.{\defeq} y}%
+\@x{\@s{79.03} \.{\IN}\@s{4.09} a \.{=} bb}%
+\@pvspace{8.0pt}%
+ \@x{\@s{9.47} Spec \.{\defeq} Init \.{\land} {\Box} [ Next ]_{ vars}
+ \.{\land} {\WF}_{ vars} ( Next ) \.{\land} {\SF}_{ {\langle} x ,\, y
+ {\rangle}} ( Next )}%
+\@pvspace{8.0pt}%
+ \@x{\@s{9.47} Sub \.{\defeq} x ^{ 2} \.{+} y ^{ ( z )} \.{+} Len ( {\langle}
+ 1 ,\, 2 {\rangle} )}%
+ \@x{\@s{9.47} F [ i \.{\in} 1 \.{\dotdot} N ] \.{\defeq} {\IF} i \.{=} 1
+ \.{\THEN} 1 \.{\ELSE} i \.{*} F [ i \.{-} 1 ]}%
+ \@x{\@s{9.47} G \.{\defeq} {\CASE} x\@s{18.51} \.{=} 1\@s{10.0}
+ \.{\rightarrow}\@w{a}}%
+\@x{\@s{58.37} {\Box} x \.{=}\@s{10.0} 2 \.{\rightarrow}\@w{b}}%
+\@x{\@s{58.37} {\Box}\@s{0.80} {\OTHER}\@s{49.57} \.{\rightarrow}\@w{c}}%
+ \@x{\@s{9.47} Nums \.{\defeq} \ensuremath{\backslash}b101 \.{+}
+ \ensuremath{\backslash}o17 \.{+} \ensuremath{\backslash}h17 \.{+} 12
+ \.{+}\@w{a\ string\ with\ spaces\ {-}\ and\ \ensuremath{\backslash}"\
+ quote}}%
+\@pvspace{8.0pt}%
+\@x{\@s{9.47} {\THEOREM} Thm \.{\defeq} Spec \.{\implies} {\Box} {\TRUE}}%
+\@x{\@s{9.47}\@pfstepnum{1}{1.}\  Init \.{\implies} {\TRUE}}%
+\@x{\@s{17.67} {\BY} {\DEF} Init}%
+\@x{\@s{9.47}\@pfstepnum{1}{2.}\  {\QED}}%
+\@x{\@s{17.67}\@pfstepnum{2}{1.}\  {\TRUE}}%
+\@x{\@s{25.86} {\OBVIOUS}}%
+\@x{\@s{17.67}\@pfstepnum{2}{} . {\QED} {\BY}\@pfstepnum{2}{1}\ }%
+\@x{\@s{9.47}}\midbar\@xx{}%
+\@x{ Inv \.{\defeq} x \.{\in} Nat\@s{4.1}}%
+\begin{mcom}{261.36}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+A right-side multi-line comment block that
+ gets shaded.
+\end{cpar}%
+\end{mcom}%
+\multivspace{1}%
+\@x{}\bottombar\@xx{}%
+\setboolean{shading}{false}
+\begin{lcom}{0}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+This epilog follows the module.
+ \ensuremath{\.{\,\backslash\,}\.{*}} Modification History
+\end{cpar}%
+\end{lcom}%
+\end{document}

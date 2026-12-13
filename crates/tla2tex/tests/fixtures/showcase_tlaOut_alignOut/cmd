@@ -1,0 +1,10 @@
+tla2tex.TLA
+-tlaOut
+stripped
+-alignOut
+aligned
+-style
+tlatex
+-latexCommand
+@FAKE@
+Showcase.tla

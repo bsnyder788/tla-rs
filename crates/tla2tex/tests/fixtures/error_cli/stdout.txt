@@ -1,0 +1,3 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+TLATeX command-line error: -ptSize option must be 10, 11, or 12.
+Use -help option for more information.

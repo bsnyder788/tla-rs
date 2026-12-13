@@ -1,0 +1,6 @@
+tla2tex.TLA
+-ptSize
+9
+-latexCommand
+@FAKE@
+Bad.tla
