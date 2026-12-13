@@ -447,7 +447,7 @@ states against Java's output, see "Parity rules";
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
 `crates/tlc/tests/workers.rs`, 8 tests of
 our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
-user-override API; `checkpoint.rs`, 25 tests: hand ports of
+user-override API; `checkpoint.rs`, 26 tests: hand ports of
 `CheckpointSettingsTest`, `CheckpointRecoverySettingsTest`,
 `DiskStateQueueCheckpointTest`, `FileUtilTest` and our checkpoint/recovery
 round trips and Java-interoperability tests; `counterexample.rs`, 18 tests comparing
@@ -956,7 +956,18 @@ initial states (they are regenerated only for the behavior graphs);
 states explored after the recovery (the queued states keep their level), so
 the final distinct states, depth, violation and counterexample equal those of
 an uninterrupted run with one worker, while "states generated" is
-`distinct at the checkpoint + generated after it`.
+`distinct at the checkpoint + generated after it`. Exception, as in Java:
+a behavior graph with a tableau is checkpointed as its *written* nodes only
+(`ptrs_N`/`nodes_N`); the nodes recorded for successors still on the queue
+(`TableauDiskGraph.recordNode`, `UNDONE` in the node-pointer table) are not,
+so after recovery a queued state has no tableau nodes, neither have the
+states found from it, and a liveness violation is reported only if the
+checkpointed graph already holds it. Whether it does depends on where the
+checkpoint fell: with several workers and periodic checkpoints EWD840MC2
+(FalseLiveness2) recovers to the violation or to "No error has been found"
+depending on the run, and Java 2.20 recovering the same checkpoint files
+gives the same verdict (`tests/checkpoint.rs`,
+`periodic_liveness_checkpoints_workers_repeated`).
 
 Files (Java's names and formats; Java and the port recover each other's
 checkpoints, see `tests/checkpoint.rs`):
