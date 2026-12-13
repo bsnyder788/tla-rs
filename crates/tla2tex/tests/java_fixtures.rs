@@ -6,7 +6,9 @@
 //! Each case holds `cmd` (main class, then one argument per line; `@FAKE@`
 //! stands for `scripts/tla2tex_fake_latex.sh`, a stand-in for latex, so no
 //! TeX installation is needed), `input/` (files copied into the working
-//! directory), `expected/` (every file Java created or changed), and
+//! directory), optionally `dirs` (subdirectories created first, one per
+//! line), `expected/` (every file Java created or changed, subdirectories
+//! included), and
 //! Java's `stdout.txt` (minus the timing line), `stderr.txt` (first line
 //! only) and `exit` status.
 
@@ -19,16 +21,20 @@ fn manifest() -> PathBuf {
 }
 
 fn snapshot(dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    snapshot_rec(dir, "", out);
+}
+
+fn snapshot_rec(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<u8>>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
+        let name = format!("{}{}", prefix, e.file_name().to_string_lossy());
         if p.is_file() {
-            out.insert(
-                e.file_name().to_string_lossy().into_owned(),
-                std::fs::read(&p).unwrap(),
-            );
+            out.insert(name, std::fs::read(&p).unwrap());
+        } else if p.is_dir() {
+            snapshot_rec(&p, &format!("{}/", name), out);
         }
     }
 }
@@ -57,6 +63,11 @@ fn run_fixture(binary: &Path, name: &str) {
     snapshot(&fdir.join("input"), &mut expected);
     for (f, data) in &expected {
         std::fs::write(tmp.join(f), data).unwrap();
+    }
+    if let Ok(dirs) = std::fs::read_to_string(fdir.join("dirs")) {
+        for d in dirs.lines() {
+            std::fs::create_dir_all(tmp.join(d)).unwrap();
+        }
     }
     snapshot(&fdir.join("expected"), &mut expected);
 
@@ -146,6 +157,8 @@ fixtures!(
     error_lexeme,
     error_cli,
     help,
+    metadir_copy_error,
+    metadir_tex,
 );
 
 /// Every fixture directory is exercised by a test above.

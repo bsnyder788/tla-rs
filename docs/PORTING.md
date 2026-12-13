@@ -1541,19 +1541,28 @@ reproduced. Notes:
   split on whitespace, output discarded, the exit status ignored. TLATeX
   reads the alignment file's `.log` that latex writes, so tests use
   `scripts/tla2tex_fake_latex.sh`, which writes a deterministic `.log`
-  (and the `.dvi`) without a TeX installation.
+  (and no `.dvi`) without a TeX installation.
+* `-metadir`'s copy of the output back next to the input is
+  `FileUtil.copyFile`, i.e. `Files.copy(..., REPLACE_EXISTING)`; the port
+  follows JDK's `UnixCopyFile.copy` (same file: no-op; the target is
+  deleted first, a non-empty directory target fails; a directory source
+  makes an empty directory) and its error messages are the
+  `java.nio.file.FileSystemException` ones: `<path>` for
+  `NoSuchFileException`/`AccessDeniedException`/`FileAlreadyExistsException`/
+  `DirectoryNotEmptyException`, otherwise `<path>: <strerror>`.
 
-Tests: `crates/tla2tex/tests/java_fixtures.rs` runs 12 checked-in cases
+Tests: `crates/tla2tex/tests/java_fixtures.rs` runs 14 checked-in cases
 (`tests/fixtures/<case>/`: command, inputs, Java's output files, stdout,
 stderr, exit code; covering `-shade`, `-ps`, `-noPcalShade`, `-number`,
 `-tlaOut`, `-alignOut`, `-style` and other layout options, PlusCal in both
-syntaxes, the TeX mode, an illegal lexeme and command-line errors);
+syntaxes, the TeX mode, an illegal lexeme, command-line errors, and
+`-metadir` with a successful copy and a failing one);
 `crates/tlc/tests/tla2tex_dispatch.rs` checks the `tlc` dispatch.
 `scripts/compare_tla2tex.py` runs the jar and the port on every `.tla` under
-`crates/tlc/tests/test-model` with 10 option variants (default, `-shade`,
+`crates/tlc/tests/test-model` with 11 option variants (default, `-shade`,
 `-ps`, `-noPcalShade`, `-number`, `-tlaOut`, `-alignOut`, `-style` with
-size options, `-noProlog -noEpilog`, and a TeX document built from the
-module) and compares all produced files byte for byte, plus stdout, the
+size options, `-noProlog -noEpilog`, `-metadir meta -latexOutputExt tex`,
+and a TeX document built from the module) and compares all produced files byte for byte, plus stdout, the
 first stderr line and the exit code: 6830 / 6830 identical (683 modules x
 10 variants). `--write-fixtures` regenerates the fixtures from the jar.
 

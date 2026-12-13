@@ -141,24 +141,101 @@ pub fn run_translation(args: &[String]) {
             jsub(inp, 0, jlen(inp).saturating_sub(3)),
             p.latex_output_ext
         );
-        if let Err(e) = std::fs::copy(&src, &dst) {
+        if let Err(msg) = nio_copy(&src, &dst) {
             report_error(&format!(
                 "Trying to copy output from metadir produced the error:\n{}",
-                java_io_message(&src, &e)
+                msg
             ));
         }
     }
     debug::print_elapsed_time(start_time, "Total execution time:");
 }
 
-/// The message of the `IOException` Java's `FileUtil.copyFile` raises.
-fn java_io_message(path: &str, e: &std::io::Error) -> String {
+/// `Files.copy(source, target, REPLACE_EXISTING)` as Java's
+/// `FileUtil.copyFile` calls it (JDK `UnixCopyFile.copy`); on failure the
+/// result is the message of the `IOException` it throws.
+fn nio_copy(source: &str, target: &str) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let src_attrs = std::fs::metadata(source).map_err(|e| nio_message(source, None, &e))?;
+    match std::fs::symlink_metadata(target) {
+        Ok(t) => {
+            if same_file(&src_attrs, &t) {
+                return Ok(());
+            }
+            let r = if t.is_dir() {
+                std::fs::remove_dir(target)
+            } else {
+                std::fs::remove_file(target)
+            };
+            if let Err(e) = r {
+                // EEXIST/ENOTEMPTY: DirectoryNotEmptyException(target).
+                if e.raw_os_error() == Some(17) || e.kind() == ErrorKind::DirectoryNotEmpty {
+                    return Err(target.to_string());
+                }
+                return Err(nio_message(target, None, &e));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(nio_message(target, None, &e)),
+    }
+    if src_attrs.is_dir() {
+        return std::fs::create_dir(target).map_err(|e| nio_message(target, None, &e));
+    }
+    let mut from = std::fs::File::open(source).map_err(|e| nio_message(source, None, &e))?;
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|e| nio_message(target, None, &e))?;
+    std::io::copy(&mut from, &mut to).map_err(|e| nio_message(source, Some(target), &e))?;
+    let _ = to.set_permissions(src_attrs.permissions());
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// The message of the `java.nio.file.FileSystemException` that JDK's
+/// `UnixException.translateToIOException(file, other)` makes of `e`:
+/// `file[ -> other][: reason]`, where `AccessDeniedException` (EACCES),
+/// `NoSuchFileException` (ENOENT) and `FileAlreadyExistsException`
+/// (EEXIST) have no reason and everything else has strerror's text.
+fn nio_message(file: &str, other: Option<&str>, e: &std::io::Error) -> String {
     let t = e.to_string();
-    let desc = match t.rfind(" (os error ") {
+    let strerror = match t.rfind(" (os error ") {
         Some(i) => t[..i].to_string(),
         None => t,
     };
-    format!("{} ({})", path, desc)
+    let reason = match e.raw_os_error() {
+        Some(13) | Some(2) | Some(17) => None, // EACCES, ENOENT, EEXIST
+        Some(62) if cfg!(target_os = "macos") => Some(format!(
+            "{} or unable to access attributes of symbolic link",
+            strerror
+        )),
+        Some(40) if cfg!(target_os = "linux") => Some(format!(
+            "{} or unable to access attributes of symbolic link",
+            strerror
+        )),
+        _ => Some(strerror),
+    };
+    let mut m = file.to_string();
+    if let Some(o) = other {
+        m.push_str(" -> ");
+        m.push_str(o);
+    }
+    if let Some(r) = reason {
+        m.push_str(": ");
+        m.push_str(&r);
+    }
+    m
 }
 
 /// `TLA.CommandLineError`.

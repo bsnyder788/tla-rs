@@ -1,0 +1,6 @@
+tla2tex.TLA
+-metadir
+meta
+-latexCommand
+@FAKE@
+Euclid.tla

@@ -48,6 +48,8 @@ VARIANTS = {
         "-latexOutputExt", "pdf",
     ],
     "noProlog": ["-noProlog", "-noEpilog", "-tlaComment", "-ptSize", "11"],
+    # latex runs in meta/ and TLA copies meta/X.tex back to X.tex.
+    "metadir": ["-metadir", "meta", "-latexOutputExt", "tex"],
     "tex": None,
 }
 
@@ -120,6 +122,8 @@ def compare(task):
                 cls = "tla2tex.TeX"
             else:
                 shutil.copy(src, os.path.join(d, base))
+                if variant == "metadir":
+                    os.makedirs(os.path.join(d, "meta"))
                 opts = VARIANTS[variant] + ["-latexCommand", FAKE, base]
                 cls = "tla2tex.TLA"
             if side == "java":
@@ -155,7 +159,8 @@ def compare(task):
 
 
 # Checked-in fixtures for crates/tla2tex/tests/java_fixtures.rs:
-# (name, class, input files, args).  Inputs are relative to ROOT.
+# (name, class, input files, args[, directories created first]).  Inputs
+# are relative to ROOT.
 TM = "crates/tlc/tests/test-model/"
 INP = "crates/tla2tex/tests/inputs/"
 FIXTURES = [
@@ -178,6 +183,10 @@ FIXTURES = [
     ("error_lexeme", "tla2tex.TLA", [INP + "Bad.tla"], []),
     ("error_cli", "tla2tex.TLA", [INP + "Bad.tla"], ["-ptSize", "9"]),
     ("help", "tla2tex.TLA", [], ["-help"]),
+    # The fake latex writes no .dvi, so copying meta/Euclid.dvi fails.
+    ("metadir_copy_error", "tla2tex.TLA", [TM + "pcal/Euclid.tla"], ["-metadir", "meta"], ["meta"]),
+    ("metadir_tex", "tla2tex.TLA", [TM + "pcal/Euclid.tla"],
+     ["-metadir", "meta", "-latexOutputExt", "tex", "-shade", "-nops"], ["meta"]),
 ]
 
 
@@ -185,9 +194,13 @@ def write_fixtures(java, jar):
     """Regenerate crates/tla2tex/tests/fixtures from the jar."""
     fdir = os.path.join(ROOT, "crates/tla2tex/tests/fixtures")
     shutil.rmtree(fdir, ignore_errors=True)
-    for name, cls, inputs, args in FIXTURES:
+    for name, cls, inputs, args, *rest in FIXTURES:
+        dirs = rest[0] if rest else []
         d = os.path.join(fdir, name)
         os.makedirs(os.path.join(d, "input"))
+        if dirs:
+            with open(os.path.join(d, "dirs"), "w") as f:
+                f.write("\n".join(dirs) + "\n")
         main_input = None
         for i in inputs:
             shutil.copy(os.path.join(ROOT, i), os.path.join(d, "input"))
@@ -199,6 +212,8 @@ def write_fixtures(java, jar):
         with tempfile.TemporaryDirectory(prefix="tla2tex-fix-") as tmp:
             for i in inputs:
                 shutil.copy(os.path.join(ROOT, i), tmp)
+            for sub in dirs:
+                os.makedirs(os.path.join(tmp, sub))
             before = snapshot(tmp)
             cmd = [java, "-cp", jar, cls] + [FAKE if a == "@FAKE@" else a for a in full]
             code, out, err = run_one(cmd, tmp)
@@ -206,6 +221,7 @@ def write_fixtures(java, jar):
         os.makedirs(os.path.join(d, "expected"))
         for fname, data in after.items():
             if before.get(fname) != data:
+                os.makedirs(os.path.dirname(os.path.join(d, "expected", fname)), exist_ok=True)
                 with open(os.path.join(d, "expected", fname), "wb") as f:
                     f.write(data)
         with open(os.path.join(d, "stdout.txt"), "w") as f:

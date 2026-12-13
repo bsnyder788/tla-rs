@@ -1,0 +1,1 @@
+Exception in thread "main" tla2tex.TLA2TexException: TLATeX unrecoverable error: -- Trying to copy output from metadir produced the error:
