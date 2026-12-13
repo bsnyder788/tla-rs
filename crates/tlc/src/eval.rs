@@ -1570,6 +1570,26 @@ fn equiv_err(ctx: &Ctx, ir: &IrRef) -> EvalError {
     ))
 }
 
+/// OPCODE_sa / OPCODE_aa: `[A]_e` / `<A>_e` with A not a boolean.
+#[cold]
+#[inline(never)]
+fn sub_action_err(ctx: &Ctx, ir: &IrRef, box_: bool) -> EvalError {
+    gen_err(format!(
+        "Attempted to evaluate an expression of form {}, but A was not a boolean.\n{}",
+        if box_ { "[A]_e" } else { "<A>_e" },
+        crate::checker::location(ctx.spec, ir)
+    ))
+}
+
+/// The action of `[A]_e` / `<A>_e` (`ir`): a boolean or `sub_action_err`.
+#[inline]
+fn sub_action(ctx: &Ctx, ir: &IrRef, a: &IrRef, env: &Env, box_: bool) -> VResult<bool> {
+    match eval(ctx, a, env)? {
+        Value::Bool(b) => Ok(b),
+        _ => Err(sub_action_err(ctx, ir, box_)),
+    }
+}
+
 #[inline]
 fn quant_body(ctx: &Ctx, ir: &IrRef, v: Value) -> VResult<bool> {
     match v {
@@ -2952,7 +2972,7 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         // OPCODE_sa / OPCODE_aa: the subscript is evaluated in both states.
         BoxAction(a, v) | AngleAction(a, v) => {
             let box_ = matches!(ir.kind, BoxAction(..));
-            let r = eval_bool(ctx, a, env)?;
+            let r = sub_action(ctx, ir, a, env, box_)?;
             if r == box_ {
                 return Ok(Value::Bool(box_));
             }
@@ -4046,13 +4066,13 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
             Ok(Value::Bool(crate::enumerate::enabled(ctx.spec, a, env, &s0)?))
         }
         BoxAction(a, v) => {
-            if eval_bool(ctx, a, env)? {
+            if sub_action(ctx, ir, a, env, true)? {
                 return Ok(TRUE);
             }
             eval(ctx, &Ir::new(Unchanged(v.clone()), ir.span, ir.module), env)
         }
         AngleAction(a, v) => {
-            if !eval_bool(ctx, a, env)? {
+            if !sub_action(ctx, ir, a, env, false)? {
                 return Ok(FALSE);
             }
             let u = eval_bool(ctx, &Ir::new(Unchanged(v.clone()), ir.span, ir.module), env)?;

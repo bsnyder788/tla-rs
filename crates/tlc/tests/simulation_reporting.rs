@@ -308,3 +308,78 @@ fn print_trace_exception_continue() {
         &["-continue"],
     );
 }
+
+/// Port-only specs of `tests/expected/simulation/specs` (relative to the
+/// test-model directory, the cases' working directory).
+const SPECS: &str = "../expected/simulation/specs";
+
+/// A CONSTRAINT that is not a boolean on an initial state:
+/// `Tool.isInModel`'s EC.TLC_EXPECTED_VALUE with the definition's location.
+#[test]
+fn do_init_functor_eval_exception() {
+    run_case(
+        "do_init_functor_eval_exception",
+        "DoInitFunctor",
+        "DoInitFunctorEvalException",
+        "DoInitFunctorEvalException",
+        100,
+        false,
+        &[],
+    );
+}
+
+/// An ACTION_CONSTRAINT that is not a boolean (`Tool.isInActions`).
+#[test]
+fn nonbool_action_constraint() {
+    run_case(
+        "nonbool_action_constraint",
+        SPECS,
+        "NonBool",
+        "NonBoolActionConstraint",
+        1,
+        false,
+        &[],
+    );
+}
+
+/// An INVARIANT that is not a boolean on an initial state (`Tool.isValid`).
+#[test]
+fn nonbool_init_invariant() {
+    run_case(
+        "nonbool_init_invariant",
+        SPECS,
+        "NonBool",
+        "NonBoolInitInvariant",
+        100,
+        false,
+        &[],
+    );
+}
+
+/// An INVARIANT that is not a boolean on a later state of a behavior.
+#[test]
+fn nonbool_invariant() {
+    run_case(
+        "nonbool_invariant",
+        SPECS,
+        "NonBool",
+        "NonBoolInvariant",
+        1,
+        false,
+        &[],
+    );
+}
+
+/// An action property `[A]_e` whose A is not a boolean (Tool OPCODE_sa).
+#[test]
+fn nonbool_action_property() {
+    run_case(
+        "nonbool_action_property",
+        SPECS,
+        "NonBool",
+        "NonBoolActionProperty",
+        1,
+        false,
+        &[],
+    );
+}

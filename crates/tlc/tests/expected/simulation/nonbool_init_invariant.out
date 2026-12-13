@@ -1,0 +1,6 @@
+Computed 3 initial states...
+Error: TLC expected a boolean value, but did not find one. line 12, col 12 to line 12, col 15 of module NonBool
+While working on the initial state:
+x = 1
+The number of states generated: 3
+Simulation using seed 1 and aril 0

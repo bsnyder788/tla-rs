@@ -1,0 +1,6 @@
+Computed 10 initial states...
+Error: TLC expected a boolean value, but did not find one. line 15, col 15 to line 15, col 18 of module DoInitFunctorEvalException
+While working on the initial state:
+x = 1
+The number of states generated: 10
+Simulation using seed 1 and aril 0

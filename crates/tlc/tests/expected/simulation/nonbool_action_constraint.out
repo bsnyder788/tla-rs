@@ -1,0 +1,7 @@
+Computed 3 initial states...
+Finished computing initial states: 3 distinct state generated at <TIME>.
+Error: TLC expected a boolean value, but did not find one. line 11, col 12 to line 11, col 16 of module NonBool
+Error: The behavior up to this point is:
+State 1: <Init line 7, col 9 to line 7, col 18 of module NonBool>
+x = 1
+Progress: 4 states checked, 1 traces generated (trace length: mean=0, var(x)=0, sd=0)

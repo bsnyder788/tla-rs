@@ -233,7 +233,16 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   names them by the PROPERTY, `new Action(.., configName)`), and an initial
   predicate inside an INSTANCE with substitutions is located at that
   INSTANCE (the SubstInNode of `Specs.addSubsts`; the simulator's initial
-  state label). Tests: `tests/simulation_reporting.rs`.
+  state label). CONSTRAINT / ACTION_CONSTRAINT (`Tool.isInModel` /
+  `isInActions`, on the definition's body), INVARIANT and implied-action
+  predicates (`Tool.isValid`) that are not booleans fail with
+  EC.TLC_EXPECTED_VALUE ("TLC expected a boolean value, but did not find
+  one. <location>") as in model checking (`checker::eval_pred`), e.g.
+  `DoInitFunctorEvalException.cfg`. `[A]_e` / `<A>_e` with a non-boolean A
+  is Tool's OPCODE_sa/aa `Assert.fail` ("Attempted to evaluate an expression
+  of form [A]_e, but A was not a boolean.", in both modes). Tests:
+  `tests/simulation_reporting.rs` (port-only specs in
+  `tests/expected/simulation/specs`).
 * **Evaluation errors are `TLCRuntimeException`s.** Tool's own failures
   (`Assert.fail(msg, expr, c)`: CHOOSE without a witness, CASE without a
   true guard, non-boolean IF/CASE conditions, unbounded CHOOSE, ...) are
@@ -1860,6 +1869,13 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   output, counts included, equals the port's (tested in
   `tests/simulation_reporting.rs`, as is `DieHard`). With `-continue` the
   counts after each violation are those at the time it is printed.
+* Liveness: an action `<<A>>_e` inside a temporal property (e.g.
+  `[]<>(<<A>>_x)`) whose A is not a boolean: Java's `LNAction.eval` reports
+  "TLC threw an unexpected exception ... : Encountered an action predicate
+  that's not a boolean." (EC.TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE); the port
+  evaluates the whole `<A>_e` and reports OPCODE_aa's "Attempted to evaluate
+  an expression of form <A>_e, but A was not a boolean." with a
+  nested-expressions list.
 * Simulation: the `_TLCTrace` `.bin` file of the TE spec is not written (Java's
   `_TLCTraceSilent` postcondition fails on a behavior ending in an incompletely
   specified state).

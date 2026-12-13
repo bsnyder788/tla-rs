@@ -1,0 +1,19 @@
+Computed 3 initial states...
+Finished computing initial states: 3 distinct state generated at <TIME>.
+Error: Evaluating action property Prop failed.
+Attempted to evaluate an expression of form [A]_e, but A was not a boolean.
+line 15, col 11 to line 15, col 17 of module NonBool
+Error: The behavior up to this point is:
+State 1: <Init line 7, col 9 to line 7, col 18 of module NonBool>
+x = 1
+State 2: <Next line 8, col 9 to line 8, col 18 of module NonBool>
+x = 2
+State 3: <Next line 8, col 9 to line 8, col 18 of module NonBool>
+x = 3
+State 4: <Next line 8, col 9 to line 8, col 18 of module NonBool>
+x = 4
+State 5: <Next line 8, col 9 to line 8, col 18 of module NonBool>
+x = 5
+The number of states generated: 7
+Simulation using seed 1 and aril 0
+Progress: 7 states checked, 1 traces generated (trace length: mean=0, var(x)=0, sd=0)

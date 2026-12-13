@@ -559,14 +559,22 @@ impl<'m> Sim<'m> {
         crate::checker::state_fingerprint(&self.spec, &self.m.fp, s)
     }
 
+    /// `Tool.isValid` (invariants, implied actions): a non-boolean value is
+    /// EC.TLC_EXPECTED_VALUE with the predicate's location, as in the model
+    /// checker (`checker::eval_pred`).
     fn holds(&self, ir: &IrRef, env: &Env, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
-        let ctx = Ctx::new(
-            &self.spec,
-            StateView::Full(s0),
-            s1.map(StateView::Full).unwrap_or(StateView::None),
-        );
         crate::coverage::with_cur(crate::coverage::NONE, || {
-            crate::eval::eval_bool(&ctx, ir, env)
+            crate::checker::eval_pred(&self.spec, ir, env, s0, s1)
+        })
+    }
+
+    /// `Tool.isInModel` / `Tool.isInActions` (CONSTRAINT, ACTION_CONSTRAINT):
+    /// a non-boolean value is EC.TLC_EXPECTED_VALUE with the definition's
+    /// location, as in the model checker (`checker::eval_pred`).
+    fn in_model(&self, ir: &IrRef, s0: &[Value], s1: Option<&[Value]>) -> VResult<bool> {
+        crate::coverage::with_cur(crate::coverage::NONE, || {
+            let ir = crate::checker::constraint_body(&self.spec, ir);
+            crate::checker::eval_pred(&self.spec, ir, &Env::empty(), s0, s1)
         })
     }
 
@@ -994,7 +1002,7 @@ impl<'a, 'm> Worker<'a, 'm> {
             push();
             for c in &sim.m.constraints {
                 crate::debug::set_mode(crate::debug::Mode::State);
-                let r = sim.holds(c, &Env::empty(), &t, None);
+                let r = sim.in_model(c, &t, None);
                 if !matches!(r, Ok(true)) {
                     pop();
                     crate::eval::ThreadLevel.store(cur.level as i64, Relaxed);
@@ -1012,7 +1020,7 @@ impl<'a, 'm> Worker<'a, 'm> {
         if !sim.m.action_constraints.is_empty() || crate::checker::has_possible() {
             SUCC_ACTION.with(|a| a.set(Some(ai)));
             for c in &sim.m.action_constraints {
-                let r = sim.holds(c, &Env::empty(), &cur.state, Some(&t));
+                let r = sim.in_model(c, &cur.state, Some(&t));
                 if !matches!(r, Ok(true)) {
                     SUCC_ACTION.with(|a| a.set(None));
                     if !r.map_err(rt)? {
@@ -1092,7 +1100,7 @@ impl<'a, 'm> Worker<'a, 'm> {
                     let mut in_model = true;
                     for c in constraints {
                         crate::debug::set_mode(crate::debug::Mode::State);
-                        if !sim.holds(c, &Env::empty(), &s, None)? {
+                        if !sim.in_model(c, &s, None)? {
                             in_model = false;
                             break;
                         }
@@ -2019,7 +2027,7 @@ pub fn simulate(
         }
         let mut in_model = true;
         for c in &m.constraints {
-            match sim.holds(c, &Env::empty(), &s, None) {
+            match sim.in_model(c, &s, None) {
                 Ok(true) => {}
                 Ok(false) => {
                     in_model = false;
