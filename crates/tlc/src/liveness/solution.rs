@@ -180,21 +180,23 @@ fn parse_liveness(
     Ok(Some(mk(LE::Conj(lnc))))
 }
 
-/// `Liveness.processLiveness`.
+/// `Liveness.processLiveness` (without its final TLC_LIVE_IMPLIED message:
+/// `None` if Java returns before it, an empty order of solutions for a
+/// formula that simplifies to FALSE, e.g. `<>[]TRUE => TRUE`).
 pub fn process_liveness(
     spec: &Arc<Spec>,
     fairs: &[TemporalPred],
     checks: &[TemporalPred],
-) -> VResult<Vec<OrderOfSolution>> {
+) -> VResult<Option<Vec<OrderOfSolution>>> {
     let mut a2l = AstToLive::new(spec);
     let lexpr = match parse_liveness(&mut a2l, fairs, checks)? {
-        None => return Ok(vec![]),
+        None => return Ok(None),
         Some(l) => l,
     };
     lexpr.tag_expr(1);
     let lexpr = to_dnf(&simplify(&push_neg(&lexpr, false)))?;
     if let LE::Bool(false) = &*lexpr {
-        return Ok(vec![]);
+        return Ok(None);
     }
     let dnf: Vec<P> = match &*lexpr {
         LE::Disj(v) => v.clone(),
@@ -273,7 +275,7 @@ pub fn process_liveness(
             pems: ps,
         });
     }
-    Ok(oss)
+    Ok(Some(oss))
 }
 
 /// Rebuild the liveness expression of a property (for post-hoc attribution).
