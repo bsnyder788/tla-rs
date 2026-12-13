@@ -1,0 +1,12 @@
+\batchmode
+\documentclass{article}
+\usepackage{tlatex}
+\begin{document}
+\makeatletter
+\chardef\%=`\%
+\fl{ {\p@while}}\al{0}{1}{ x \.{<} 3 {\p@do}}
+\fl{ l1\@s{.5}\textrm{:}\@s{3}}\al{1}{1}{ x \.{:=} x \.{+} 1 {\p@semicolon}}
+ \fl{}\al{2}{0}{ {\p@either} y \.{:=} 1 {\p@or} y \.{:=} 2 {\p@end}
+ {\p@either} {\p@semicolon}}
+\fl{ {\p@end} {\p@while} {\p@semicolon}}
+\end{document}

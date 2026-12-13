@@ -1,0 +1,6 @@
+tla2tex.TeX Version 1.0 created 12 Apr 2013 
+looking for file: tlatex.log
+looking for file: tlatex.log
+More tla/pcal/ppcal environments than the last time file
+    run through LaTeX
+looking for file: tlatex.log

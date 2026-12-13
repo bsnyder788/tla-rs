@@ -1,0 +1,64 @@
+\documentclass{article}
+\usepackage{tlatex}
+\begin{document}
+Some text with a TLA+ formula:
+\begin{tla}
+Init == /\ x = 0   \* start
+        /\ y = <<1, 2>>
+Next == x' = x + 1
+\end{tla}
+\begin{tlatex}
+\@x{ Init \.{\defeq} \.{\land} x \.{=} 0\@s{8.2}}%
+\@y{%
+  start
+}%
+\@xx{}%
+\@x{\@s{39.58} \.{\land} y\@s{0.80} \.{=} {\langle} 1 ,\, 2 {\rangle}}%
+\@x{ Next\@s{1.62} \.{\defeq} x \.{'} \.{=} x \.{+} 1}%
+\end{tlatex}
+A C-syntax PlusCal algorithm:
+\begin{pcal}
+--algorithm Foo {
+  variables x = 0, y = {1, 2} ;
+  process (P \in 1..2) {
+    l1: while (x < 3) {
+          x := x + 1 ;
+          if (x = 2) { skip } else { y := y \cup {x} } ;
+        } ;
+    l2: print x ;
+  }
+}
+\end{pcal}
+\begin{tlatex}
+\@x{ {\p@mmalgorithm} Foo {\p@lbrace}}%
+ \@x{\@s{8.2} {\p@variables} x \.{=} 0 ,\, y \.{=} \{ 1 ,\, 2 \}
+ {\p@semicolon}}%
+ \@x{\@s{8.2} {\p@process} {\p@lparen} P \.{\in} 1 \.{\dotdot} 2 {\p@rparen}
+ {\p@lbrace}}%
+ \@x{\@s{16.4} l1\@s{.5}\textrm{:}\@s{3} {\p@while} {\p@lparen} x \.{<} 3
+ {\p@rparen} {\p@lbrace}}%
+\@x{\@s{46.96} x \.{:=} x \.{+} 1 {\p@semicolon}}%
+ \@x{\@s{46.96} {\p@if} {\p@lparen} x \.{=} 2 {\p@rparen} {\p@lbrace}
+ {\p@skip} {\p@rbrace} {\p@else} {\p@lbrace} y \.{:=} y \.{\cup} \{ x \}
+ {\p@rbrace} {\p@semicolon}}%
+\@x{\@s{33.62} {\p@rbrace} {\p@semicolon}}%
+\@x{\@s{16.4} l2\@s{.5}\textrm{:}\@s{3}\@s{3.24} {\p@print} x {\p@semicolon}}%
+\@x{\@s{8.2} {\p@rbrace}}%
+\@x{ {\p@rbrace}}%
+\end{tlatex}
+And a P-syntax fragment:
+\begin{ppcal}
+while x < 3 do
+  l1: x := x + 1 ;
+      either y := 1 or y := 2 end either ;
+end while ;
+\end{ppcal}
+\begin{tlatex}
+\@x{ {\p@while}\@s{7.38} x \.{<} 3 {\p@do}}%
+\@x{\@s{8.2} l1\@s{.5}\textrm{:}\@s{3} x \.{:=} x \.{+} 1 {\p@semicolon}}%
+ \@x{\@s{23.8} {\p@either} y \.{:=} 1 {\p@or} y \.{:=} 2 {\p@end} {\p@either}
+ {\p@semicolon}}%
+\@x{ {\p@end} {\p@while} {\p@semicolon}}%
+\end{tlatex}
+The end.
+\end{document}

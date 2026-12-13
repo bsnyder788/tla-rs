@@ -1,0 +1,5 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+looking for file: dekker
+looking for file: dekker.log
+looking for file: dekker
+TLATeX dvi output written on dekker.dvi.

@@ -1,0 +1,201 @@
+\batchmode %% Suppresses most terminal output.
+\documentclass{article}
+\usepackage{color}
+\definecolor{boxshade}{gray}{0.85}
+\setlength{\textwidth}{360pt}
+\setlength{\textheight}{541pt}
+\usepackage{tlatex}
+\begin{document}
+\tlatex
+\setboolean{shading}{true}
+ \@x{\makebox[0pt][r]{\scriptsize 1\hspace{1em}}}\moduleLeftDash\@xx{
+ {\MODULE} MacroRealQuicksort}\moduleRightDash\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 2\hspace{1em}} {\EXTENDS} Naturals ,\,
+ Sequences ,\, TLC}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 4\hspace{1em}} {\CONSTANT} N}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 6\hspace{1em}} {\ASSUME} N \.{\in} Nat}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 8\hspace{1em}} PermsOf ( Arr ) \.{\defeq}}%
+ \@x{\makebox[0pt][r]{\scriptsize 9\hspace{1em}}\@s{8.2} \.{\LET} Automorphism
+ ( S ) \.{\defeq} \{ f \.{\in} [ S \.{\rightarrow} S ] \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 10\hspace{1em}}\@s{154.14} \A\, y \.{\in} S
+ \.{:} \E\, x \.{\in} S \.{:} f [ x ] \.{=} y \}}%
+ \@x{\makebox[0pt][r]{\scriptsize 11\hspace{1em}}\@s{38.17} f \.{\stst} g
+ \.{\defeq} [ x \.{\in} {\DOMAIN} g \.{\mapsto} f [ g [ x ] ] ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 12\hspace{1em}}\@s{8.2} \.{\IN}\@s{4.09} \{
+ Arr \.{\stst} f \.{:} f \.{\in} Automorphism ( {\DOMAIN} Arr ) \}}%
+\@pvspace{8.0pt}%
+\pcalsymbolstrue
+\pcalshadingtrue
+\csyntaxfalse
+\@x{\makebox[0pt][r]{\scriptsize 15\hspace{1em}} {\p@mmalgorithm} Quicksort}%
+ \@x{\makebox[0pt][r]{\scriptsize 16\hspace{1em}}\@s{8.2} {\p@variables} Ainit
+ \.{\in} [ 1 \.{\dotdot} N \.{\rightarrow} 1 \.{\dotdot} N ] {\p@semicolon} A
+ \.{=} Ainit {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 17\hspace{1em}}\@s{30.84} S \.{=} \{
+ {\langle} 1 ,\, N {\rangle} \} {\p@semicolon} pivot \.{=} 1 {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 18\hspace{1em}}\@s{8.2} {\p@macro} Partition
+ ( pivot ,\, lo ,\, hi )}%
+ \@x{\makebox[0pt][r]{\scriptsize 19\hspace{1em}}\@s{16.4} {\p@begin}\@s{8.2}
+ {\p@with} piv \.{\in} lo \.{\dotdot} ( hi \.{-} 1 )}%
+ \@x{\makebox[0pt][r]{\scriptsize 20\hspace{1em}}\@s{53.01} {\p@do} pivot
+ \.{:=} piv {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 21\hspace{1em}}\@s{72.40} {\p@with} Ap
+ \.{\in}}%
+ \@x{\makebox[0pt][r]{\scriptsize 22\hspace{1em}}\@s{91.0} \{ AA \.{\in}
+ PermsOf ( A ) \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 23\hspace{1em}}\@s{159.73} ( \A\, i \.{\in}
+ 1 \.{\dotdot} ( lo \.{-} 1 ) \.{:} AA [ i ] \.{=} A [ i ] )}%
+ \@x{\makebox[0pt][r]{\scriptsize 24\hspace{1em}}\@s{133.57} \.{\land} ( \A\,
+ i\@s{12.18} \.{\in} ( hi \.{+} 1 ) \.{\dotdot} Len ( A ) \.{:} AA [ i ]
+ \.{=} A [ i ] )}%
+ \@x{\makebox[0pt][r]{\scriptsize 25\hspace{1em}}\@s{133.57}
+ \.{\land}\@s{0.80} ( \A\, i\@s{2.18} \.{\in} lo \.{\dotdot} piv ,\, j
+ \.{\in} ( piv \.{+} 1 ) \.{\dotdot} hi \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 26\hspace{1em}}\@s{193.41} AA [ i ] \.{\leq}
+ AA [ j ] ) \}}%
+ \@x{\makebox[0pt][r]{\scriptsize 27\hspace{1em}}\@s{80.60} {\p@do} A \.{:=}
+ Ap {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 28\hspace{1em}}\@s{80.60} {\p@end} {\p@with}
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 29\hspace{1em}}\@s{53.01} {\p@end} {\p@with}
+ {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 30\hspace{1em}}\@s{16.4} {\p@end}
+ {\p@macro}}%
+ \@x{\makebox[0pt][r]{\scriptsize 31\hspace{1em}}\@s{12.29} {\p@begin}
+ qs1\@s{2.5}\textrm{:}\@s{4} {\p@while} S \.{\neq} \{ \}}%
+ \@x{\makebox[0pt][r]{\scriptsize 32\hspace{1em}}\@s{51.67} {\p@do} {\p@with}
+ I \.{\in} S}%
+ \@x{\makebox[0pt][r]{\scriptsize 33\hspace{1em}}\@s{71.36} {\p@do} {\p@if} I
+ [ 1 ] \.{<} I [ 2 ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 34\hspace{1em}}\@s{98.43} {\p@then}
+ Partition ( pivot ,\, I [ 1 ] ,\, I [ 2 ] ) {\p@semicolon}}%
+ \@x{\makebox[0pt][r]{\scriptsize 35\hspace{1em}}\@s{124.06} S \.{:=} ( S
+ \.{\,\backslash\,} \{ I \} )}%
+ \@x{\makebox[0pt][r]{\scriptsize 36\hspace{1em}}\@s{184.99} \.{\cup} \{
+ {\langle} I [ 1 ] ,\, pivot {\rangle} ,\, {\langle} pivot \.{+} 1 ,\, I [ 2
+ ] {\rangle} \}}%
+ \@x{\makebox[0pt][r]{\scriptsize 37\hspace{1em}}\@s{98.43} {\p@else}
+ S\@s{12.45} \.{:=} ( S \.{\,\backslash\,} \{ I \} )}%
+\@x{\makebox[0pt][r]{\scriptsize 38\hspace{1em}}\@s{75.46} {\p@end} {\p@if}}%
+ \@x{\makebox[0pt][r]{\scriptsize 39\hspace{1em}}\@s{71.36} {\p@end}
+ {\p@with}}%
+ \@x{\makebox[0pt][r]{\scriptsize 40\hspace{1em}}\@s{51.67} {\p@end}
+ {\p@while}}%
+ \@x{\makebox[0pt][r]{\scriptsize 41\hspace{1em}}\@s{8.2} {\p@end}
+ {\p@algorithm}}%
+\@y{}%
+\@xx{}%
+\pcalshadingfalse \pcalsymbolsfalse
+\@x{\makebox[0pt][r]{\scriptsize 44\hspace{1em}}}%
+\@y{\@s{0}%
+ BEGIN TRANSLATION
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 45\hspace{1em}} {\VARIABLES} Ainit ,\, A ,\,
+ S ,\, pivot ,\, pc}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 47\hspace{1em}} vars\@s{8.37} \.{\defeq}
+ {\langle} Ainit ,\, A ,\, S ,\, pivot ,\, pc {\rangle}}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 49\hspace{1em}} Init \.{\defeq}}%
+\@y{\@s{0}%
+ Global variables
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 50\hspace{1em}}\@s{40.7} \.{\land} Ainit
+ \.{\in} [ 1 \.{\dotdot} N \.{\rightarrow} 1 \.{\dotdot} N ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 51\hspace{1em}}\@s{40.7} \.{\land}\@s{0.80}
+ A \.{=} Ainit}%
+ \@x{\makebox[0pt][r]{\scriptsize 52\hspace{1em}}\@s{40.7} \.{\land}\@s{1.62}
+ S \.{=} \{ {\langle} 1 ,\, N {\rangle} \}}%
+ \@x{\makebox[0pt][r]{\scriptsize 53\hspace{1em}}\@s{40.7} \.{\land}\@s{2.43}
+ pivot \.{=} 1}%
+ \@x{\makebox[0pt][r]{\scriptsize 54\hspace{1em}}\@s{40.7} \.{\land}\@s{3.24}
+ pc \.{=}\@w{qs1}}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 56\hspace{1em}} qs1 \.{\defeq} \.{\land} pc
+ \.{=}\@w{qs1}}%
+ \@x{\makebox[0pt][r]{\scriptsize 57\hspace{1em}}\@s{35.03} \.{\land}\@s{5.36}
+ {\IF} S \.{\neq} \{ \}}%
+ \@x{\makebox[0pt][r]{\scriptsize 58\hspace{1em}}\@s{84.61} \.{\THEN}
+ \.{\land} \E\, I \.{\in} S \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 59\hspace{1em}}\@s{136.22} {\IF} I [ 1 ]
+ \.{<} I [ 2 ]}%
+ \@x{\makebox[0pt][r]{\scriptsize 60\hspace{1em}}\@s{154.03} \.{\THEN}
+ \.{\land} \E\, piv \.{\in} ( I [ 1 ] ) \.{\dotdot} ( ( I [ 2 ] ) \.{-} 1 )
+ \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 61\hspace{1em}}\@s{204.02} \.{\land} pivot
+ \.{'} \.{=} piv}%
+ \@x{\makebox[0pt][r]{\scriptsize 62\hspace{1em}}\@s{204.02}
+ \.{\land}\@s{0.80} \E\, Ap \.{\in} \{ AA \.{\in} PermsOf ( A ) \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 63\hspace{1em}}\@s{337.92} ( \A\, i\@s{0.22}
+ \.{\in} 1 \.{\dotdot} ( ( I [ 1 ] ) \.{-} 1 ) \.{:} AA [ i ] \.{=} A [ i ]
+ )}%
+ \@x{\makebox[0pt][r]{\scriptsize 64\hspace{1em}}\@s{314.16} \.{\land} ( \A\,
+ i \.{\in}\@s{10.0} ( ( I [ 2 ] ) \.{+} 1 ) \.{\dotdot} Len ( A ) \.{:} AA [
+ i ] \.{=} A [ i ] )}%
+ \@x{\makebox[0pt][r]{\scriptsize 65\hspace{1em}}\@s{314.16}
+ \.{\land}\@s{0.80} ( \A\, i \.{\in} ( I [ 1 ] ) \.{\dotdot} piv ,\, j
+ \.{\in} ( piv \.{+} 1 ) \.{\dotdot} ( I [ 2 ] ) \.{:}}%
+ \@x{\makebox[0pt][r]{\scriptsize 66\hspace{1em}}\@s{371.6} AA [ i ] \.{\leq}
+ AA [ j ] ) \} \.{:}}%
+\@x{\makebox[0pt][r]{\scriptsize 67\hspace{1em}}\@s{238.41} A \.{'} \.{=} Ap}%
+ \@x{\makebox[0pt][r]{\scriptsize 68\hspace{1em}}\@s{181.03} \.{\land} S \.{'}
+ \.{=} ( S \.{\,\backslash\,} \{ I \} )}%
+ \@x{\makebox[0pt][r]{\scriptsize 69\hspace{1em}}\@s{274.81} \.{\cup} \{
+ {\langle} I [ 1 ] ,\, pivot \.{'} {\rangle} ,\, {\langle} pivot \.{'} \.{+}
+ 1 ,\, I [ 2 ] {\rangle} \}}%
+ \@x{\makebox[0pt][r]{\scriptsize 70\hspace{1em}}\@s{154.03}
+ \.{\ELSE}\@s{8.10} \.{\land} S \.{'}\@s{5.73} \.{=} ( S \.{\,\backslash\,}
+ \{ I \} )}%
+ \@x{\makebox[0pt][r]{\scriptsize 71\hspace{1em}}\@s{181.03}
+ \.{\land}\@s{6.70} {\UNCHANGED} {\langle} A ,\, pivot {\rangle}}%
+ \@x{\makebox[0pt][r]{\scriptsize 72\hspace{1em}}\@s{111.08} \.{\land} pc
+ \.{'} \.{=}\@w{qs1}}%
+ \@x{\makebox[0pt][r]{\scriptsize 73\hspace{1em}}\@s{84.61} \.{\ELSE}
+ \.{\land} pc \.{'}\@s{12.49} \.{=}\@w{Done}}%
+ \@x{\makebox[0pt][r]{\scriptsize 74\hspace{1em}}\@s{111.08} \.{\land}
+ {\UNCHANGED} {\langle} A ,\, S ,\, pivot {\rangle}}%
+ \@x{\makebox[0pt][r]{\scriptsize 75\hspace{1em}}\@s{35.03} \.{\land} Ainit
+ \.{'} \.{=} Ainit}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 77\hspace{1em}} Next \.{\defeq} qs1}%
+\@x{\makebox[0pt][r]{\scriptsize 78\hspace{1em}}\@s{50.32} \.{\lor}}%
+\@y{\@s{0}%
+ Disjunct to prevent deadlock on termination
+}%
+\@xx{}%
+ \@x{\makebox[0pt][r]{\scriptsize 79\hspace{1em}}\@s{72.74} ( pc
+ \.{=}\@w{Done} \.{\land} {\UNCHANGED} vars )}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 81\hspace{1em}} Spec\@s{3.23} \.{\defeq}
+ \.{\land} Init \.{\land} {\Box} [ Next ]_{ vars}}%
+ \@x{\makebox[0pt][r]{\scriptsize 82\hspace{1em}}\@s{48.01} \.{\land} {\WF}_{
+ vars} ( Next )}%
+\@pvspace{8.0pt}%
+ \@x{\makebox[0pt][r]{\scriptsize 84\hspace{1em}} Termination \.{\defeq}
+ {\Diamond} ( pc \.{=}\@w{Done} )}%
+\@pvspace{8.0pt}%
+\@x{\makebox[0pt][r]{\scriptsize 86\hspace{1em}}}%
+\@y{\@s{0}%
+ END TRANSLATION
+}%
+\@xx{}%
+\@x{\makebox[0pt][r]{\scriptsize 87\hspace{1em}}}\bottombar\@xx{}%
+\setboolean{shading}{false}
+\begin{lcom}{0}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+Checked without termination on svc-lamport\ensuremath{\.{-}2} with 2 workers:
+\end{cpar}%
+\begin{cpar}{0}{T}{F}{5.0}{0}{}%
+\ensuremath{arrayLen \.{=} 4} in 15 sec, 32280 states, depth 22
+\end{cpar}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+ \ensuremath{arrayLen \.{=} 5} in \ensuremath{138min} 17 sec 1529005 states,
+ depth 28
+\end{cpar}%
+\end{lcom}%
+\end{document}

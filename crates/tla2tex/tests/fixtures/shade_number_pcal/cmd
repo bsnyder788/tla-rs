@@ -1,0 +1,9 @@
+tla2tex.TLA
+-shade
+-nops
+-number
+-style
+tlatex
+-latexCommand
+@FAKE@
+MacroRealQuicksort.tla

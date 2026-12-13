@@ -170,8 +170,17 @@ pub fn split_actions(
     name: Option<(String, Vec<Value>)>,
     out: &mut Vec<Action>,
 ) {
-    split_actions_op(spec, ir, env, name, None, &Arc::new(vec![]), out)
+    split_actions_op(spec, ir, env, name, None, &Arc::new(vec![]), 0, out)
 }
+
+/// Nesting depth of operator calls `split_actions_op` expands before it gives
+/// up, emulating the `StackOverflowError` that Java's `getActionsAppl`
+/// swallows (`catch (Throwable e) { /*SKIP*/ }`) for a runaway recursive
+/// action: the call becomes a plain action, and evaluating it later reports
+/// the overflow. Java's depth depends on the JVM stack; only the outcome
+/// matters (the bound also keeps the per-level work, which grows with the
+/// depth, small).
+const MAX_ACTION_EXPANSION_DEPTH: usize = 1000;
 
 fn split_actions_op(
     spec: &Arc<Spec>,
@@ -180,6 +189,7 @@ fn split_actions_op(
     name: Option<(String, Vec<Value>)>,
     opdef: Option<OpId>,
     dctx: &Arc<Vec<(String, Value)>>,
+    depth: usize,
     out: &mut Vec<Action>,
 ) {
     let ctx = Ctx::new(spec, StateView::None, StateView::None);
@@ -202,7 +212,7 @@ fn split_actions_op(
     match &ir.kind {
         IrKind::Or(items) => {
             for it in items {
-                split_actions_op(spec, it, env, name.clone(), opdef, dctx, out);
+                split_actions_op(spec, it, env, name.clone(), opdef, dctx, depth, out);
             }
             return;
         }
@@ -210,7 +220,9 @@ fn split_actions_op(
             let op = &spec.ops[*id];
             // Only expanded if every argument is constant-level and evaluates.
             let all_const = args.iter().all(|a| !a.uses_state() && !a.is_primed());
-            if let (true, Some(body)) = (all_const, &op.body) {
+            // A runaway recursion: Java's StackOverflowError, skipped.
+            let deep = depth >= MAX_ACTION_EXPANSION_DEPTH || crate::stack::check().is_err();
+            if let (true, false, Some(body)) = (all_const, deep, &op.body) {
                 if let Ok(e2) = crate::eval::bind_args_nocache(&ctx, args, env) {
                     let mut params = vec![];
                     let mut ok = true;
@@ -255,6 +267,7 @@ fn split_actions_op(
                             Some((op.name.clone(), own)),
                             Some(*id),
                             &Arc::new(c2),
+                            depth + 1,
                             out,
                         );
                         return;
@@ -301,7 +314,8 @@ fn split_actions_op(
                         }
                     }
                     c2.extend(dctx.iter().cloned());
-                    split_actions_op(spec, body, &e, name.clone(), opdef, &Arc::new(c2), out);
+                    let c2 = Arc::new(c2);
+                    split_actions_op(spec, body, &e, name.clone(), opdef, &c2, depth, out);
                 }
                 return;
             }
@@ -324,7 +338,7 @@ fn split_actions_op(
         IrKind::Let(defs, body) => {
             // The action's env outlives a single state: LET slots must not cache.
             let e2 = crate::eval::push_let_nocache(env, defs);
-            split_actions_op(spec, body, &e2, name, opdef, dctx, out);
+            split_actions_op(spec, body, &e2, name, opdef, dctx, depth, out);
             return;
         }
         _ => {}
@@ -2552,7 +2566,7 @@ const IMMORTAL_INIT_STATES: u64 = 10_000;
 const DEQUEUE_BATCH: usize = 64;
 
 /// Stack size of the worker threads (deeply recursive specs).
-const WORKER_STACK: usize = 512 << 20;
+const WORKER_STACK: usize = crate::stack::EVAL_STACK;
 
 /// Placeholder outcome of a worker that found an error after another worker
 /// had reported one (Java's `setErrState` returns false; nothing is printed).
@@ -3763,6 +3777,15 @@ impl Checker {
             // Initial state computation fails with an exception.
             let mut code = e.code.unwrap_or(ec::GENERAL);
             match (&err_state, e.eval_exception) {
+                (Some(s), _) if e.is_stack_overflow() => {
+                    // msg: "This was a Java StackOverflowError. ..."; no
+                    // TLCRuntimeException, so the result is EC.GENERAL.
+                    mp::print_error(
+                        ec::TLC_INITIAL_STATE,
+                        &[error_text(&e), state_to_string(&spec, s)],
+                    );
+                    code = ec::GENERAL;
+                }
                 (Some(s), false) => {
                     // errState.toString() normalizes sets; if that throws, the
                     // exception escapes ModelChecker to TLC's top-level handler.
@@ -4440,6 +4463,16 @@ impl Checker {
                 self.stats.record_outdegree(unseen_succ);
             }
             if let Some(e) = perr {
+                if e.is_stack_overflow() {
+                    // A StackOverflowError is no Exception: Worker.addElement
+                    // does not wrap it (with succState), so Worker.run passes
+                    // it to doNextFailed(curState, null, e).
+                    self.fp_failed = false;
+                    self.err_succ = None;
+                    return self
+                        .next_failed_live(&cur, cur_idx, e, false, live_set)
+                        .map(Some);
+                }
                 if std::mem::take(&mut self.fp_failed) {
                     // Worker: a successor could not be fingerprinted.
                     return self
@@ -4894,6 +4927,11 @@ impl Checker {
                 let ok = match self.holds_cov(root, inv, ienv, &s, None) {
                     Ok(b) => b,
                     Err(e) => {
+                        if e.is_stack_overflow() {
+                            // Not caught by doNextCheckInvariants' `catch
+                            // (Exception e)`.
+                            return Err(e);
+                        }
                         // ModelChecker.doNextEvalFailed
                         if !self.claim_error() {
                             return Ok(Some(LOST));
@@ -4952,6 +4990,9 @@ impl Checker {
             let ok = match self.at_level(level, |me| me.holds_cov(root, act, aenv, cur, Some(&s))) {
                 Ok(b) => b,
                 Err(e) => {
+                    if e.is_stack_overflow() {
+                        return Err(e);
+                    }
                     if !self.claim_error() {
                         return Ok(Some(LOST));
                     }
@@ -5038,7 +5079,8 @@ impl Checker {
         report_failure(&e);
         self.print_trace(cur_idx, cur, None)?;
         if e.is_stack_overflow() {
-            // No CallStackTool replay (see next_failed_inner).
+            // doNextFailed: a StackOverflowError is kept (setErrState with
+            // keepCallStack = false), so there is no CallStackTool replay.
             return Ok(Outcome::Error(code));
         }
         if deadlocked {

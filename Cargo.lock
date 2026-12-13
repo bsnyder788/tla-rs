@@ -544,6 +544,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tla2tex"
+version = "0.1.0"
+
+[[package]]
 name = "tlc"
 version = "0.1.0"
 dependencies = [
@@ -552,6 +556,7 @@ dependencies = [
  "pcal",
  "tla-formatter",
  "tla-front",
+ "tla2tex",
 ]
 
 [[package]]

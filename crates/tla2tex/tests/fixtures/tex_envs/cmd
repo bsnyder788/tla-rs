@@ -1,0 +1,4 @@
+tla2tex.TeX
+-latexCommand
+@FAKE@
+Envs.tex

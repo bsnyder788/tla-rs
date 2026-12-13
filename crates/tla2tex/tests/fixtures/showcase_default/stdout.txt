@@ -1,0 +1,5 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+looking for file: Showcase
+looking for file: Showcase.log
+looking for file: Showcase
+TLATeX dvi output written on Showcase.dvi.

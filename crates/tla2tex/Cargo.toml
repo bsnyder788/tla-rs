@@ -1,0 +1,13 @@
+[package]
+name = "tla2tex"
+description = "TLATeX (Rust port of tla2tex.TLA / tla2tex.TeX)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tla2tex"
+
+[[bin]]
+name = "tla2tex"
+path = "src/main.rs"

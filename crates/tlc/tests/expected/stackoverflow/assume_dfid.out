@@ -1,0 +1,6 @@
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+The error occurred when TLC was computing initial states.
+The exception was a java.lang.StackOverflowError
+java.lang.StackOverflowError
+1 states generated, 1 distinct states found.

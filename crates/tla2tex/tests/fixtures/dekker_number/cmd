@@ -1,0 +1,7 @@
+tla2tex.TLA
+-number
+-style
+tlatex
+-latexCommand
+@FAKE@
+dekker.tla

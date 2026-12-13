@@ -1,0 +1,4 @@
+tla2tex.TLA
+-latexCommand
+@FAKE@
+Showcase.tla

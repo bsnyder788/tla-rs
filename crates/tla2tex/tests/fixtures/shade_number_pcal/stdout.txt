@@ -1,0 +1,5 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+looking for file: MacroRealQuicksort
+looking for file: MacroRealQuicksort.log
+looking for file: MacroRealQuicksort
+TLATeX dvi output written on MacroRealQuicksort.dvi.

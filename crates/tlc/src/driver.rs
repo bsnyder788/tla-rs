@@ -793,6 +793,12 @@ pub fn main_with_args(args: &[String]) -> i32 {
     ) {
         return formatter::cli::main_with_args(&args[1..]);
     }
+    // TLATeX: `tlc tla2tex.TLA ...` / `tlc tla2tex.TeX ...`.
+    if let Some(class) = args.first() {
+        if let Some(code) = tla2tex::dispatch(class, &args[1..]) {
+            return code;
+        }
+    }
     // The TLA+ REPL: `tlc tlc2.REPL [expr]` (`java tlc2.REPL`).
     if matches!(args.first().map(String::as_str), Some("REPL" | "tlc2.REPL")) {
         return crate::repl::main_with_args(&args[1..]);
@@ -2819,6 +2825,19 @@ fn setup_liveness(built: &Built, opts: &Options) -> Result<Option<LiveCheck>, i3
 
 /// Check ASSUME statements (Tool.checkAssumptions).
 pub(crate) fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
+    match check_assumptions_so(spec) {
+        Ok(r) => r,
+        // checkAssumptions catches Exception only: TLC.process reports it.
+        Err(_) => Some(mp::print_error(ec::SYSTEM_STACK_OVERFLOW, &[])),
+    }
+}
+
+/// `checkAssumptions`, failing with the error of an assumption whose
+/// evaluation overflowed the stack (a `StackOverflowError` is no
+/// `Exception`, so the caller's handler reports it).
+pub(crate) fn check_assumptions_so(
+    spec: &Arc<Spec>,
+) -> Result<Option<i32>, crate::value::EvalError> {
     for (a, _) in &spec.assumes {
         let ctx = Ctx::new(spec, StateView::None, StateView::None);
         // DebugTool.isValidAssumption: EvalControl.Const; a false assumption
@@ -2835,20 +2854,21 @@ pub(crate) fn check_assumptions(spec: &Arc<Spec>) -> Option<i32> {
         match r {
             Ok(true) => {}
             Ok(false) => {
-                return Some(mp::print_error(
+                return Ok(Some(mp::print_error(
                     ec::TLC_ASSUMPTION_FALSE,
                     &[location(spec, a)],
-                ));
+                )));
             }
+            Err(e) if e.is_stack_overflow() => return Err(e),
             Err(e) => {
-                return Some(mp::print_error(
+                return Ok(Some(mp::print_error(
                     ec::TLC_ASSUMPTION_EVALUATION_ERROR,
                     &[location(spec, a), crate::checker::error_text(&e)],
-                ));
+                )));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Run TLC on the given options. Returns the process exit status.

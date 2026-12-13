@@ -188,6 +188,9 @@ pub struct LetDef {
     pub body: IrRef,
     /// Recursive function definition `f[x \in S] == e` (bounds, body).
     pub fcn: Option<(Vec<BoundIr>, IrRef)>,
+    /// The definition can reach itself (RECURSIVE): evaluating it checks
+    /// the remaining stack (`crate::stack`).
+    pub recursive: bool,
 }
 
 #[derive(Debug)]

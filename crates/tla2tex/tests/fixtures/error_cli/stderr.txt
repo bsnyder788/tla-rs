@@ -1,0 +1,1 @@
+Exception in thread "main" tla2tex.TLA2TexException: TLATeX command-line error: -ptSize option must be 10, 11, or 12.Use -help option for more information.

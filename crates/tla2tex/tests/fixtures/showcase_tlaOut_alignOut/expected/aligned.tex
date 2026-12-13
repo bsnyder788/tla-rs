@@ -1,0 +1,109 @@
+\batchmode %% Suppresses most terminal output.
+\documentclass{article}
+\setlength{\textwidth}{360pt}
+\setlength{\textheight}{541pt}
+\usepackage{tlatex}
+\begin{document}
+\tlatex
+\fl{}\moduleLeftDash\cl{ {\MODULE} Showcase}\moduleRightDash\cl{}
+\fl{}
+\fl{}\al{5}{0}{}
+\fl{}\al{6}{0}{}
+\fl{}\al{7}{0}{}
+\fl{}\al{8}{0}{}
+\fl{}\al{9}{0}{}
+\fl{}\al{10}{0}{}
+\fl{}\al{11}{0}{}
+\fl{}\al{12}{0}{}
+\fl{}\al{13}{0}{}
+\fl{}\al{14}{0}{}
+\fl{ {\EXTENDS} Naturals ,\, Sequences ,\, TLC}
+\fl{}
+\fl{ {\CONSTANTS}}\al{17}{1}{ N ,\,}\al{17}{3}{%
+\@y{\@s{0}%
+ the number of processes
+}%
+}
+\fl{ Procs}\al{18}{1}{%
+\@y{\@s{0}%
+ the set of processes
+}%
+}
+\fl{}
+\fl{ {\VARIABLES}}\al{20}{1}{ x ,\, y ,\,}\al{20}{5}{%
+\@y{\@s{0}%
+ two variables
+}%
+}
+\fl{ z}
+\fl{}
+\fl{ vars \.{\defeq} {\langle} x ,\, y ,\, z {\rangle}}
+\fl{}
+\fl{}
+\fl{ Init \.{\defeq}}\al{26}{2}{ \.{\land}}\al{26}{3}{ x}\al{26}{4}{ \.{=} 0}
+\fl{ \.{\land}}\al{27}{1}{ y}\al{27}{2}{ \.{\in} \{ 1 ,\, 2 ,\, 3 \}%
+\@y{\@s{0}%
+ right comment
+}%
+}
+ \fl{ \.{\land}}\al{28}{1}{ z}\al{28}{2}{ \.{=} [ p \.{\in} Procs
+ \.{\mapsto}\@w{idle} ]%
+\@y{\@s{0}%
+ another
+}%
+}
+\fl{}
+\fl{ Inc ( v ) \.{\defeq} v \.{+} 1}\al{30}{8}{%
+\@y{\@s{0}%
+ a right comment that
+}%
+}
+\fl{}\al{31}{0}{}
+\fl{}
+ \fl{ Next}\al{33}{1}{ \.{\defeq}}\al{33}{2}{ \.{\lor}}\al{33}{3}{
+ \.{\land}}\al{33}{4}{ x \.{<} N}
+\fl{ \.{\land}}\al{34}{1}{ x \.{'} \.{=} Inc ( x )}
+\fl{ \.{\land}}\al{35}{1}{ {\UNCHANGED} {\langle} y ,\, z {\rangle}}
+\fl{ \.{\lor}}\al{36}{1}{ \.{\land}}\al{36}{2}{ x \.{\geq} N}
+\fl{ \.{\land}}\al{37}{1}{ y \.{'}}\al{37}{3}{ \.{=}}\al{37}{4}{ y \.{*} 2}
+ \fl{ \.{\land}}\al{38}{1}{ z \.{'}}\al{38}{3}{ \.{=}}\al{38}{4}{ [ z
+ {\EXCEPT} {\bang} [ {\CHOOSE} p \.{\in} Procs \.{:} {\TRUE} ] \.{=}\@w{done}
+ ]}
+\fl{ \.{\land}}\al{39}{1}{ x \.{'}}\al{39}{3}{ \.{=} x}
+\fl{ \.{\lor}}\al{40}{1}{ \.{\LET}}\al{40}{2}{ a \.{\defeq} x}
+\fl{ bb \.{\defeq} y}
+\fl{ \.{\IN}}\al{42}{1}{ a \.{=} bb}
+\fl{}
+ \fl{ Spec}\al{44}{1}{ \.{\defeq} Init \.{\land} {\Box} [ Next ]_{ vars}
+ \.{\land} {\WF}_{ vars} ( Next ) \.{\land} {\SF}_{ {\langle} x ,\, y
+ {\rangle}} ( Next )}
+\fl{}
+ \fl{ Sub \.{\defeq} x ^{ 2} \.{+} y ^{ ( z )} \.{+} Len ( {\langle} 1 ,\, 2
+ {\rangle} )}
+ \fl{ F [ i \.{\in} 1 \.{\dotdot} N ] \.{\defeq} {\IF} i \.{=} 1 \.{\THEN} 1
+ \.{\ELSE} i \.{*} F [ i \.{-} 1 ]}
+ \fl{ G \.{\defeq}}\al{48}{2}{ {\CASE}}\al{48}{3}{ x}\al{48}{4}{
+ \.{=}}\al{48}{5}{ 1}\al{48}{6}{ \.{\rightarrow}}\al{48}{7}{\@w{a}}
+ \fl{ {\Box}}\al{49}{1}{ x}\al{49}{2}{ \.{=}}\al{49}{3}{ 2}\al{49}{4}{
+ \.{\rightarrow}}\al{49}{5}{\@w{b}}
+\fl{ {\Box}}\al{50}{1}{ {\OTHER}}\al{50}{2}{ \.{\rightarrow}\@w{c}}
+ \fl{ Nums \.{\defeq} \ensuremath{\backslash}b101 \.{+}
+ \ensuremath{\backslash}o17 \.{+} \ensuremath{\backslash}h17 \.{+} 12
+ \.{+}\@w{a\ string\ with\ spaces\ {-}\ and\ \ensuremath{\backslash}"\ quote}}
+\fl{}
+\fl{ {\THEOREM} Thm \.{\defeq} Spec \.{\implies} {\Box} {\TRUE}}
+\fl{\@pfstepnum{1}{1.}\  Init \.{\implies} {\TRUE}}
+\fl{ {\BY} {\DEF} Init}
+\fl{\@pfstepnum{1}{2.}\  {\QED}}
+\fl{\@pfstepnum{2}{1.}\  {\TRUE}}
+\fl{ {\OBVIOUS}}
+\fl{\@pfstepnum{2}{} . {\QED} {\BY}\@pfstepnum{2}{1}\ }
+\fl{}\midbar\cl{}
+\fl{ Inv \.{\defeq} x \.{\in} Nat}\al{61}{5}{}
+\fl{}\al{62}{0}{}
+\fl{}\al{63}{0}{}
+\fl{}\al{64}{0}{}
+\fl{}\bottombar\cl{}
+\fl{}
+\fl{}
+\end{document}

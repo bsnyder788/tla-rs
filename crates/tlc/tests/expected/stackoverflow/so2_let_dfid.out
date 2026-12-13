@@ -1,0 +1,9 @@
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+The error occurred when TLC was computing initial states.
+The exception was a java.lang.StackOverflowError
+java.lang.StackOverflowError
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+tlc2.tool.impl.FastTool@<ID>
+0 states generated, 0 distinct states found.

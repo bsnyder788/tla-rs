@@ -51,9 +51,20 @@ fn out(s: &str) {
 
 /// An exception that escapes `REPL.processInput` (neither an
 /// `EvalException` nor a `TLCRuntimeException`); Java's `main` prints its
-/// stack trace and the REPL ends.
+/// stack trace and the REPL ends. `error` marks a `java.lang.Error`
+/// (`StackOverflowError`), which `main`'s `catch (Exception e)` does not
+/// catch either: the JVM prints `Exception in thread "main" ...` and exits
+/// with 1.
 #[derive(Debug, Clone)]
-pub struct Fatal(pub String);
+pub struct Fatal(pub String, pub bool);
+
+impl Fatal {
+    /// The JVM's report of the exception escaping `main` (the first line;
+    /// the stack trace is JVM-dependent and not reproduced).
+    fn uncaught(&self) -> String {
+        format!("Exception in thread \"main\" {}", self.0)
+    }
+}
 
 /// The exception `processInput` catches.
 enum Failure {
@@ -66,12 +77,15 @@ enum Failure {
 
 impl Failure {
     fn from_eval(e: &EvalError) -> Result<Failure, Fatal> {
+        if e.is_stack_overflow() {
+            // `new StackOverflowError().toString()`: no message.
+            return Err(Fatal("java.lang.StackOverflowError".to_string(), true));
+        }
         if !e.is_stateful() {
-            return Err(Fatal(format!(
-                "{}: {}",
-                e.exception_class(),
-                crate::checker::error_text(e)
-            )));
+            return Err(Fatal(
+                format!("{}: {}", e.exception_class(), crate::checker::error_text(e)),
+                false,
+            ));
         }
         if e.eval_exception {
             return Ok(Failure::Eval(crate::checker::error_text(e)));
@@ -192,7 +206,7 @@ impl Repl {
     pub fn process_input(&self, expr: &str) -> String {
         match self.process(expr) {
             Ok(s) => s,
-            Err(Fatal(m)) => {
+            Err(Fatal(m, _)) => {
                 // Not caught by processInput in Java either; callers that
                 // need to stop use `process`.
                 eprintln!("{}", m);
@@ -1046,7 +1060,13 @@ pub fn main_with_args(args: &[String]) -> i32 {
                 // parsing/evaluation fails.
                 return 0;
             }
-            Err(Fatal(m)) => {
+            // Escapes main.
+            Err(f) if f.1 => {
+                eprintln!("{}", f.uncaught());
+                return 1;
+            }
+            // main: `catch (Exception e) { e.printStackTrace(); }`.
+            Err(Fatal(m, _)) => {
                 eprintln!("{}", m);
                 return 0;
             }
@@ -1068,8 +1088,17 @@ pub fn main_with_args(args: &[String]) -> i32 {
     let mut reader = LineReader::new(stdin.lock(), History::new(history_path()));
     let r = run_repl(&repl, &mut reader);
     cleanup();
-    if let Err(Fatal(m)) = r {
-        eprintln!("{}", m);
+    match r {
+        // Escapes main.
+        Err(f) if f.1 => {
+            eprintln!("{}", f.uncaught());
+            1
+        }
+        // main: `catch (Exception e) { e.printStackTrace(); }`.
+        Err(Fatal(m, _)) => {
+            eprintln!("{}", m);
+            0
+        }
+        Ok(()) => 0,
     }
-    0
 }

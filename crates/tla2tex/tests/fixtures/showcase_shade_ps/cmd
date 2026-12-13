@@ -1,0 +1,9 @@
+tla2tex.TLA
+-shade
+-psCommand
+@FAKE@
+-style
+tlatex
+-latexCommand
+@FAKE@
+Showcase.tla

@@ -1,0 +1,12 @@
+tla2tex.TLA Version 1.0 created  12 Apr 2013
+looking for file: meta/Euclid
+looking for file: meta/Euclid.log
+looking for file: meta/Euclid
+TLATeX dvi output written on Euclid.dvi, from meta.
+looking for file: meta/Euclid.dvi
+
+TLATeX unrecoverable error:
+
+ -- Trying to copy output from metadir produced the error:
+meta/Euclid.dvi.
+

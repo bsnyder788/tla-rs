@@ -5,5 +5,13 @@ static GLOBAL: tlc::MiMalloc = tlc::MiMalloc;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    std::process::exit(tlc::run(&args));
+    // The main evaluation thread gets the same known stack as the workers
+    // (the guard against runaway recursion, `tlc::stack`, relies on it).
+    let main = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(tlc::stack::EVAL_STACK)
+        .spawn(move || tlc::run(&args))
+        .expect("failed to start the main TLC thread");
+    let code = main.join().unwrap_or(101);
+    std::process::exit(code);
 }

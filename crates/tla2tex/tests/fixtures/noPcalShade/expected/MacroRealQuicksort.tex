@@ -1,0 +1,152 @@
+\batchmode %% Suppresses most terminal output.
+\documentclass{article}
+\usepackage{color}
+\definecolor{boxshade}{gray}{0.85}
+\setlength{\textwidth}{360pt}
+\setlength{\textheight}{541pt}
+\usepackage{tlatex}
+\begin{document}
+\tlatex
+\setboolean{shading}{true}
+\@x{}\moduleLeftDash\@xx{ {\MODULE} MacroRealQuicksort}\moduleRightDash\@xx{}%
+\@x{ {\EXTENDS} Naturals ,\, Sequences ,\, TLC}%
+\@pvspace{8.0pt}%
+\@x{ {\CONSTANT} N}%
+\@pvspace{8.0pt}%
+\@x{ {\ASSUME} N \.{\in} Nat}%
+\@pvspace{8.0pt}%
+\@x{ PermsOf ( Arr ) \.{\defeq}}%
+ \@x{\@s{8.2} \.{\LET} Automorphism ( S ) \.{\defeq} \{ f \.{\in} [ S
+ \.{\rightarrow} S ] \.{:}}%
+ \@x{\@s{154.14} \A\, y \.{\in} S \.{:} \E\, x \.{\in} S \.{:} f [ x ] \.{=} y
+ \}}%
+ \@x{\@s{38.17} f \.{\stst} g \.{\defeq} [ x \.{\in} {\DOMAIN} g \.{\mapsto} f
+ [ g [ x ] ] ]}%
+ \@x{\@s{8.2} \.{\IN}\@s{4.09} \{ Arr \.{\stst} f \.{:} f \.{\in} Automorphism
+ ( {\DOMAIN} Arr ) \}}%
+\@pvspace{8.0pt}%
+\pcalsymbolstrue
+\csyntaxfalse
+\@x{ {\p@mmalgorithm} Quicksort}%
+ \@x{\@s{8.2} {\p@variables} Ainit \.{\in} [ 1 \.{\dotdot} N \.{\rightarrow} 1
+ \.{\dotdot} N ] {\p@semicolon} A \.{=} Ainit {\p@semicolon}}%
+ \@x{\@s{30.84} S \.{=} \{ {\langle} 1 ,\, N {\rangle} \} {\p@semicolon} pivot
+ \.{=} 1 {\p@semicolon}}%
+\@x{\@s{8.2} {\p@macro} Partition ( pivot ,\, lo ,\, hi )}%
+ \@x{\@s{16.4} {\p@begin}\@s{8.2} {\p@with} piv \.{\in} lo \.{\dotdot} ( hi
+ \.{-} 1 )}%
+\@x{\@s{53.01} {\p@do} pivot \.{:=} piv {\p@semicolon}}%
+\@x{\@s{72.40} {\p@with} Ap \.{\in}}%
+\@x{\@s{91.0} \{ AA \.{\in} PermsOf ( A ) \.{:}}%
+ \@x{\@s{159.73} ( \A\, i \.{\in} 1 \.{\dotdot} ( lo \.{-} 1 ) \.{:} AA [ i ]
+ \.{=} A [ i ] )}%
+ \@x{\@s{133.57} \.{\land} ( \A\, i\@s{12.18} \.{\in} ( hi \.{+} 1 )
+ \.{\dotdot} Len ( A ) \.{:} AA [ i ] \.{=} A [ i ] )}%
+ \@x{\@s{133.57} \.{\land}\@s{0.80} ( \A\, i\@s{2.18} \.{\in} lo \.{\dotdot}
+ piv ,\, j \.{\in} ( piv \.{+} 1 ) \.{\dotdot} hi \.{:}}%
+\@x{\@s{193.41} AA [ i ] \.{\leq} AA [ j ] ) \}}%
+\@x{\@s{80.60} {\p@do} A \.{:=} Ap {\p@semicolon}}%
+\@x{\@s{80.60} {\p@end} {\p@with} {\p@semicolon}}%
+\@x{\@s{53.01} {\p@end} {\p@with} {\p@semicolon}}%
+\@x{\@s{16.4} {\p@end} {\p@macro}}%
+ \@x{\@s{12.29} {\p@begin} qs1\@s{2.5}\textrm{:}\@s{4} {\p@while} S \.{\neq}
+ \{ \}}%
+\@x{\@s{51.67} {\p@do} {\p@with} I \.{\in} S}%
+\@x{\@s{71.36} {\p@do} {\p@if} I [ 1 ] \.{<} I [ 2 ]}%
+ \@x{\@s{98.43} {\p@then} Partition ( pivot ,\, I [ 1 ] ,\, I [ 2 ] )
+ {\p@semicolon}}%
+\@x{\@s{124.06} S \.{:=} ( S \.{\,\backslash\,} \{ I \} )}%
+ \@x{\@s{184.99} \.{\cup} \{ {\langle} I [ 1 ] ,\, pivot {\rangle} ,\,
+ {\langle} pivot \.{+} 1 ,\, I [ 2 ] {\rangle} \}}%
+\@x{\@s{98.43} {\p@else} S\@s{12.45} \.{:=} ( S \.{\,\backslash\,} \{ I \} )}%
+\@x{\@s{75.46} {\p@end} {\p@if}}%
+\@x{\@s{71.36} {\p@end} {\p@with}}%
+\@x{\@s{51.67} {\p@end} {\p@while}}%
+\@x{\@s{8.2} {\p@end} {\p@algorithm}}%
+\pcalshadingfalse \pcalsymbolsfalse
+\@pvspace{16.0pt}%
+\@x{}%
+\@y{\@s{0}%
+ BEGIN TRANSLATION
+}%
+\@xx{}%
+\@x{ {\VARIABLES} Ainit ,\, A ,\, S ,\, pivot ,\, pc}%
+\@pvspace{8.0pt}%
+ \@x{ vars\@s{8.37} \.{\defeq} {\langle} Ainit ,\, A ,\, S ,\, pivot ,\, pc
+ {\rangle}}%
+\@pvspace{8.0pt}%
+\@x{ Init \.{\defeq}}%
+\@y{\@s{0}%
+ Global variables
+}%
+\@xx{}%
+ \@x{\@s{40.7} \.{\land} Ainit \.{\in} [ 1 \.{\dotdot} N \.{\rightarrow} 1
+ \.{\dotdot} N ]}%
+\@x{\@s{40.7} \.{\land}\@s{0.80} A \.{=} Ainit}%
+\@x{\@s{40.7} \.{\land}\@s{1.62} S \.{=} \{ {\langle} 1 ,\, N {\rangle} \}}%
+\@x{\@s{40.7} \.{\land}\@s{2.43} pivot \.{=} 1}%
+\@x{\@s{40.7} \.{\land}\@s{3.24} pc \.{=}\@w{qs1}}%
+\@pvspace{8.0pt}%
+\@x{ qs1 \.{\defeq} \.{\land} pc \.{=}\@w{qs1}}%
+\@x{\@s{35.03} \.{\land}\@s{5.36} {\IF} S \.{\neq} \{ \}}%
+\@x{\@s{84.61} \.{\THEN} \.{\land} \E\, I \.{\in} S \.{:}}%
+\@x{\@s{136.22} {\IF} I [ 1 ] \.{<} I [ 2 ]}%
+ \@x{\@s{154.03} \.{\THEN} \.{\land} \E\, piv \.{\in} ( I [ 1 ] ) \.{\dotdot}
+ ( ( I [ 2 ] ) \.{-} 1 ) \.{:}}%
+\@x{\@s{204.02} \.{\land} pivot \.{'} \.{=} piv}%
+ \@x{\@s{204.02} \.{\land}\@s{0.80} \E\, Ap \.{\in} \{ AA \.{\in} PermsOf ( A
+ ) \.{:}}%
+ \@x{\@s{337.92} ( \A\, i\@s{0.22} \.{\in} 1 \.{\dotdot} ( ( I [ 1 ] ) \.{-} 1
+ ) \.{:} AA [ i ] \.{=} A [ i ] )}%
+ \@x{\@s{314.16} \.{\land} ( \A\, i \.{\in}\@s{10.0} ( ( I [ 2 ] ) \.{+} 1 )
+ \.{\dotdot} Len ( A ) \.{:} AA [ i ] \.{=} A [ i ] )}%
+ \@x{\@s{314.16} \.{\land}\@s{0.80} ( \A\, i \.{\in} ( I [ 1 ] ) \.{\dotdot}
+ piv ,\, j \.{\in} ( piv \.{+} 1 ) \.{\dotdot} ( I [ 2 ] ) \.{:}}%
+\@x{\@s{371.6} AA [ i ] \.{\leq} AA [ j ] ) \} \.{:}}%
+\@x{\@s{238.41} A \.{'} \.{=} Ap}%
+\@x{\@s{181.03} \.{\land} S \.{'} \.{=} ( S \.{\,\backslash\,} \{ I \} )}%
+ \@x{\@s{274.81} \.{\cup} \{ {\langle} I [ 1 ] ,\, pivot \.{'} {\rangle} ,\,
+ {\langle} pivot \.{'} \.{+} 1 ,\, I [ 2 ] {\rangle} \}}%
+ \@x{\@s{154.03} \.{\ELSE}\@s{8.10} \.{\land} S \.{'}\@s{5.73} \.{=} ( S
+ \.{\,\backslash\,} \{ I \} )}%
+ \@x{\@s{181.03} \.{\land}\@s{6.70} {\UNCHANGED} {\langle} A ,\, pivot
+ {\rangle}}%
+\@x{\@s{111.08} \.{\land} pc \.{'} \.{=}\@w{qs1}}%
+\@x{\@s{84.61} \.{\ELSE} \.{\land} pc \.{'}\@s{12.49} \.{=}\@w{Done}}%
+\@x{\@s{111.08} \.{\land} {\UNCHANGED} {\langle} A ,\, S ,\, pivot {\rangle}}%
+\@x{\@s{35.03} \.{\land} Ainit \.{'} \.{=} Ainit}%
+\@pvspace{8.0pt}%
+\@x{ Next \.{\defeq} qs1}%
+\@x{\@s{50.32} \.{\lor}}%
+\@y{\@s{0}%
+ Disjunct to prevent deadlock on termination
+}%
+\@xx{}%
+\@x{\@s{72.74} ( pc \.{=}\@w{Done} \.{\land} {\UNCHANGED} vars )}%
+\@pvspace{8.0pt}%
+ \@x{ Spec\@s{3.23} \.{\defeq} \.{\land} Init \.{\land} {\Box} [ Next ]_{
+ vars}}%
+\@x{\@s{48.01} \.{\land} {\WF}_{ vars} ( Next )}%
+\@pvspace{8.0pt}%
+\@x{ Termination \.{\defeq} {\Diamond} ( pc \.{=}\@w{Done} )}%
+\@pvspace{8.0pt}%
+\@x{}%
+\@y{\@s{0}%
+ END TRANSLATION
+}%
+\@xx{}%
+\@x{}\bottombar\@xx{}%
+\setboolean{shading}{false}
+\begin{lcom}{0}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+Checked without termination on svc-lamport\ensuremath{\.{-}2} with 2 workers:
+\end{cpar}%
+\begin{cpar}{0}{T}{F}{5.0}{0}{}%
+\ensuremath{arrayLen \.{=} 4} in 15 sec, 32280 states, depth 22
+\end{cpar}%
+\begin{cpar}{0}{F}{F}{0}{0}{}%
+ \ensuremath{arrayLen \.{=} 5} in \ensuremath{138min} 17 sec 1529005 states,
+ depth 28
+\end{cpar}%
+\end{lcom}%
+\end{document}

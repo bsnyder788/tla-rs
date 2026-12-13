@@ -1,0 +1,10 @@
+tla2tex.TLA
+-metadir
+meta
+-latexOutputExt
+tex
+-shade
+-nops
+-latexCommand
+@FAKE@
+Euclid.tla
