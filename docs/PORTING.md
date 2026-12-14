@@ -331,6 +331,10 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `Spec.getPostConditionSpecs`: an unexpected exception at the end of model
   checking, the error itself in simulation, swallowed after a violation).
   `TLCGet("level")` is 0 in a POSTCONDITION (`EvalControl.Const`).
+  The configuration is processed afterwards (`processConfig`), so its
+  warnings (e.g. a constant-level invariant) and errors follow the output
+  (`PrintT`) of the startup evaluation (test: `tests/strict_output.rs`,
+  case `const_inv_printt`).
   Startup cost: what Java pays as well (measured: no measurable change on
   the test-model specs and benchmarks). Tests: `tests/java_order.rs`.
 * **Functions keep TLC's domain representation.** A `FcnRcdValue` has an

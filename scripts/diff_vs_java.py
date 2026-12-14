@@ -83,10 +83,11 @@ STRICT_SUBS = [
     (r'\(jar:file:\S*!/', '(jar:file:<JAR>!/'),
     (r'^TLC2 Version .*?(?= \(rev: |$)', 'TLC2 Version <VERSION>'),
     (r'\(rev: [^)]*\)', '(rev: <REV>)'),
-    (r'(^Running .* and seed )-?\d+', r'\1<SEED>'),
     (r'(^Running .*) on \d+ cores with \d+MB heap and \d+MB offheap memory \[pid: \d+\] \(([^,]*?) \S* (\S+), [^,)]* 64bit(?=[,)])',
      r'\1 on <N> cores with <N>MB heap and <N>MB offheap memory [pid: <PID>] (\2 <OSVER> \3, <JVM> 64bit'),
 ]
+# The seed of the "Running ..." line is random unless fixed by -seed.
+SEED_SUB = (r'(^Running .* and seed )-?\d+', r'\1<SEED>')
 STRICT = False
 
 
@@ -205,6 +206,8 @@ def main():
     args = ap.parse_args()
     global STRICT
     STRICT = args.strict
+    if '-seed' not in args.args.split():
+        STRICT_SUBS.append(SEED_SUB)
     todo = [p for p in pairs(args.dir) if args.filter in os.path.join(*p)]
     results = {}
     with cf.ThreadPoolExecutor(args.jobs) as ex:

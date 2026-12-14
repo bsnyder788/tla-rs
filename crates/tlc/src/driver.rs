@@ -1719,7 +1719,6 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         u.print()?;
     }
     let spec = c.spec;
-    let p = specproc::process(&spec, &c.names)?;
     // SpecProcessor.processConstantDefns (see `tla_front::ConstPlanEntry`):
     // per module, `CONSTANT C <- D` evaluates D (a genuinely non-constant D
     // is reported, GitHub #1109), then every constant-level zero-arity
@@ -1814,6 +1813,10 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             ));
         }
     }
+    // SpecProcessor.processConfig (after processConstantDefns, so e.g. the
+    // constant-level-invariant warning follows any PrintT output of the
+    // startup evaluation).
+    let p = specproc::process(&spec, &c.names)?;
     // SpecProcessor.processConfig creates the first `Action` (Action.<clinit>)
     // for an invariant, the initial predicate or next-state relation, the
     // specification, or a property.

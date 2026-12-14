@@ -230,6 +230,7 @@ cases!(
     init_error,
     alias_undefined,
     suppressed_sany,
+    const_inv_printt,
 );
 
 #[test]

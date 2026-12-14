@@ -11,9 +11,11 @@ tla2tools.jar (<JAR>), the version banner and the "Running ..." line,
 timestamps, durations ("Finished in", "Finished checking temporal
 properties in"), rates and the fingerprint-collision probability.
 
+usage: record_strict_output.py [case ...]   (default: every case)
+
 env: JAVA (default: java), TLA2TOOLS_JAR (default: ../tla-rs-ref/jar/tla2tools.jar)
 """
-import os, re, shutil, subprocess, tempfile
+import os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -56,7 +58,10 @@ def normalize(text, run_dir):
 
 def main():
     os.makedirs(EXPECTED, exist_ok=True)
+    only = sys.argv[1:]  # optional case names (default: all)
     for case in sorted(os.listdir(CASES)):
+        if only and case not in only:
+            continue
         with open(os.path.join(CASES, case, 'ARGS')) as fh:
             args = fh.read().split()
         for suffix, extra in (('', []), ('_tool', ['-tool'])):
