@@ -3197,3 +3197,35 @@ fn revision_value() -> Value {
         ),
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::intern;
+
+    /// `\cap` of a set read by `readExternal` (whose writer listed the strings
+    /// in an order that is not sorted under this process's intern tokens)
+    /// with a locally built set keeps every common element.
+    #[test]
+    fn cap_of_external_set_with_stale_order() {
+        let lo = Value::Str(intern("mod_cap_stale_lo"));
+        let mid = Value::Str(intern("mod_cap_stale_mid"));
+        let hi = Value::Str(intern("mod_cap_stale_hi"));
+        let bytes =
+            crate::vos::tests::norm_string_set_bytes("mod_cap_stale_hi", "mod_cap_stale_lo");
+        let read = crate::vos::ValueInputStream::from_bytes(bytes, false)
+            .unwrap()
+            .read_external()
+            .unwrap();
+        let local = Value::set_from(vec![lo.clone(), mid, hi.clone()]).unwrap();
+        let want = Value::set_from(vec![lo, hi]).unwrap();
+        for (a, b) in [(&read, &local), (&local, &read)] {
+            let got = if is_reducible(a) {
+                reducible_filter(a, b, true).unwrap()
+            } else {
+                reducible_filter(b, a, true).unwrap()
+            };
+            assert!(got.equals(&want).unwrap(), "\\cap gave {:?}", got);
+        }
+    }
+}
