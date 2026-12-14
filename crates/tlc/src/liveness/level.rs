@@ -174,6 +174,11 @@ impl<'a> Leveler<'a> {
             LocalOpRef(k) => self.local(env, st, *k),
             Call(id, args) => {
                 let ls: Vec<u8> = args.iter().map(|a| self.lvl(a, env, st)).collect();
+                // getLevelBoundAppl: `if (opName.getVarLoc() >= 0) return 1;`
+                // (by name: see `compile::call_named_like_var`).
+                if self.bound && crate::compile::call_named_like_var(self.spec, ir, *id) {
+                    return VARIABLE;
+                }
                 let amax = if self.bound {
                     ls.iter().copied().max().unwrap_or(0)
                 } else {

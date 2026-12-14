@@ -6,14 +6,18 @@
 //! * liveness counterexamples under SYMMETRY: `SetOfStates` keeps every
 //!   successor state that is not equal (`TLCStateMut.equals`) to one already
 //!   in it, so symmetric successors sharing a (canonical) fingerprint all
-//!   enter the behavior graph;
+//!   enter the behavior graph (also `tests/lazy_state_values.rs`
+//!   `symmetry_and_liveness`);
 //! * `-terse`: `FcnLambdaValue.toString` prints symbolically without trying
 //!   `toFcnRcd` (errors of function applications), and the lazy sets whose
 //!   `equals`/`compareTo` convert themselves (`SetCupValue`, `SubsetValue`,
 //!   ...) do so (and fail) regardless of `-terse`;
 //! * a trace that cannot be regenerated (`Github866` without `-deadlock`:
 //!   per-worker nondeterminism): `TLC_FAILED_TO_RECOVER_INIT`,
-//!   `TLC_BUG "2 <fp>"`, exit status 1.
+//!   `TLC_BUG "2 <fp>"`, exit status 1;
+//! * specs with an embedded CONFIG that `scripts/diff_vs_java.py` now runs:
+//!   `getLevelBound`'s by-name variable check (`Github362`) and the call
+//!   stack of a failed initial predicate (`EWD840/Error02`).
 //!
 //! (Not generated: these are not ports of Java tests.)
 
@@ -262,5 +266,37 @@ fn github866_deadlock() {
         "Github866",
         "Github866.tla",
         &["-fp", "0", "-workers", "2", "-seed", "1"],
+    );
+}
+
+/// A definition of an instantiated module named like a variable of the root
+/// module is state-level for `getLevelBound` (`getVarLoc` by name): the
+/// instance's `Init` is neither evaluated at startup nor cached.
+#[test]
+fn github362() {
+    check("github362", "test-model", "Github362", "Github362.tla", SYM);
+}
+
+/// The call stack of a failed initial predicate starts at the body of the
+/// definition a specification conjunct names (Java's init `Action`s).
+#[test]
+fn ewd840_error02() {
+    check(
+        "ewd840_error02",
+        "test-model/EWD840",
+        "Error02",
+        "Error02.tla",
+        SYM,
+    );
+}
+
+#[test]
+fn init_ref_stack() {
+    check(
+        "init_ref_stack",
+        "expected/parity_d",
+        "InitRefStack",
+        "InitRefStack",
+        SYM,
     );
 }

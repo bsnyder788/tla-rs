@@ -2438,6 +2438,7 @@ fn mark_primed_all(spec: &mut Spec) {
     }
     // Constant-level fixpoint: an op is non-constant if it (transitively)
     // references state.
+    set_var_name_clash(spec);
     let mut st = vec![false; n];
     loop {
         let mut changed = false;
@@ -2484,6 +2485,57 @@ fn mark_primed_all(spec: &mut Spec) {
     for (a, _) in &spec.assumes {
         mark_state(a, &st);
     }
+    VAR_NAME_CLASH.with(|c| c.borrow_mut().0.clear());
+}
+
+thread_local! {
+    /// Per operator: its name is that of a variable of the root module, and
+    /// the module index of the root module (see [`set_var_name_clash`]).
+    static VAR_NAME_CLASH: std::cell::RefCell<(Vec<bool>, u32)> =
+        const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+/// `SymbolNodeValueLookupProvider.getLevelBoundAppl` returns 1 for any
+/// user-defined operator whose *name* is a variable's (`getVarLoc() >= 0`
+/// is looked up by name): a definition of an instantiated module named like
+/// a variable of the root module is state-level where the instantiated
+/// module's definitions refer to it (e.g. Github362), so they are not
+/// evaluated at startup (`processConstantDefns`) nor cached. (References
+/// from the root module name the instance's `I!d` and are not affected.)
+#[cold]
+fn set_var_name_clash(spec: &Spec) {
+    let root = root_module_index(spec);
+    let clash: Vec<bool> = (0..spec.ops.len())
+        .map(|id| op_named_like_var(spec, root, id))
+        .collect();
+    VAR_NAME_CLASH.with(|c| *c.borrow_mut() = (clash, root));
+}
+
+fn root_module_index(spec: &Spec) -> u32 {
+    spec.module_names
+        .iter()
+        .position(|m| *m == spec.root_module)
+        .unwrap_or(0) as u32
+}
+
+fn op_named_like_var(spec: &Spec, root: u32, id: OpId) -> bool {
+    let op = &spec.ops[id];
+    op.module != root && spec.vars.iter().any(|v| v.as_str() == op.name)
+}
+
+/// [`set_var_name_clash`] for one application `ir` of operator `id` (for
+/// `liveness::level`'s `getLevelBound`).
+#[cold]
+pub(crate) fn call_named_like_var(spec: &Spec, ir: &IrRef, id: OpId) -> bool {
+    let root = root_module_index(spec);
+    ir.module != root && op_named_like_var(spec, root, id)
+}
+
+fn var_name_clash(ir: &IrRef, id: OpId) -> bool {
+    VAR_NAME_CLASH.with(|c| {
+        let c = c.borrow();
+        ir.module != c.1 && c.0.get(id).copied().unwrap_or(false)
+    })
 }
 
 fn mark_state(ir: &IrRef, ops: &[bool]) -> bool {
@@ -2501,7 +2553,9 @@ fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
         | BoxAction(..) | AngleAction(..) | Always(_) | Eventually(_) | LeadsTo(..) | WF(..)
         | SF(..) | TemporalExists(..) | TemporalForall(..) | Cdot(..) => true,
         Call(id, args) => {
-            ops.get(*id).copied().unwrap_or(true) || args.iter().any(|a| uses_state(a, ops))
+            ops.get(*id).copied().unwrap_or(true)
+                || args.iter().any(|a| uses_state(a, ops))
+                || var_name_clash(ir, *id)
         }
         // A user override: the arguments' levels and its minLevel
         // (SymbolNodeValueLookupProvider.getLevelBound).

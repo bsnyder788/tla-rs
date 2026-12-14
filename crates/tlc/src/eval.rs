@@ -2587,6 +2587,10 @@ pub mod callstack {
         super::HOOKS.fetch_and(!super::HOOK_CALLSTACK, Ordering::Relaxed);
         let mut stack = STACK.with(|s| std::mem::take(&mut *s.borrow_mut()));
         stack.extend(extra.iter().cloned());
+        // Nodes the port synthesized (no location) are no frames, e.g. the
+        // conjunction of Java's separate init Actions
+        // (`checker::java_init_preds`).
+        stack.retain(|e| e.span.line != 0);
         if stack.is_empty() {
             return "    The error call stack is empty.\n".into();
         }
@@ -2599,6 +2603,7 @@ pub mod callstack {
                     continue;
                 }
             }
+
             prev = Some(e);
             let sp = e.span;
             out.push_str(&format!(

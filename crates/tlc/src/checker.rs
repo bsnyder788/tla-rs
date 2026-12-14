@@ -3737,13 +3737,7 @@ impl Checker {
                 mp::print_error(ec::GENERAL, &[error_text(&e)]);
                 crate::eval::callstack::start();
                 let mut sink2 = |_: &[Option<Value>]| -> VResult<bool> { Ok(true) };
-                // Java evaluates the definition body of a named initial predicate.
-                let init_body = match &init.kind {
-                    IrKind::Call(id, args) if args.is_empty() => {
-                        spec.ops[*id].body.clone().unwrap_or_else(|| init.clone())
-                    }
-                    _ => init.clone(),
-                };
+                let init_body = java_init_preds(&spec, &init);
                 let replay = init_states(&spec, &init_body, &mut sink2);
                 if let Err(re) = &replay {
                     // catch (FingerprintException fe): TLC_FINGERPRINT_EXCEPTION.
@@ -3853,13 +3847,7 @@ impl Checker {
                         }
                     }
                 };
-                // Java evaluates the definition body of a named initial predicate.
-                let init_body = match &init.kind {
-                    IrKind::Call(id, args) if args.is_empty() => {
-                        spec.ops[*id].body.clone().unwrap_or_else(|| init.clone())
-                    }
-                    _ => init.clone(),
-                };
+                let init_body = java_init_preds(&spec, &init);
                 if init_states(&spec, &init_body, &mut sink).is_err() {
                     replay_failed = true;
                 }
@@ -5977,6 +5965,35 @@ pub(crate) fn print_trace_java(
         None => fresh(fps[n - 1]),
     };
     s2_step(&mut p, &s1r, s1_cur)
+}
+
+/// The initial predicate as Java's init `Action`s evaluate it (for the
+/// CallStackTool replay of a failed initial predicate): each conjunct of the
+/// specification's initial predicate (the port's synthesized conjunction)
+/// that names a zero-arity definition is that definition's body, so neither
+/// the reference nor the conjunction is a frame of the nested expressions.
+#[cold]
+fn java_init_preds(spec: &Spec, init: &IrRef) -> IrRef {
+    let unfold = |e: &IrRef| match &e.kind {
+        IrKind::Call(id, args) if args.is_empty() => {
+            spec.ops[*id].body.clone().unwrap_or_else(|| e.clone())
+        }
+        _ => e.clone(),
+    };
+    match &init.kind {
+        IrKind::And(items) if items.len() > 1 && items[0].span == init.span => {
+            // Java's init Actions are separate predicates: the conjunction
+            // has no location and is no frame (`callstack::take`).
+            let ir = crate::ir::Ir::new(
+                IrKind::And(items.iter().map(unfold).collect()),
+                Default::default(),
+                init.module,
+            );
+            ir.primed.store(false, std::sync::atomic::Ordering::Relaxed);
+            ir
+        }
+        _ => unfold(init),
+    }
 }
 
 /// `TLCTrace.printTrace` cannot regenerate a state of the trace:

@@ -453,7 +453,10 @@ impl LiveCheck {
     ) {
         let g = &mut self.graphs[i];
         let alen = g.alen;
-        if !g.is_written(fp0, -1) {
+        // A new node gets every transition, unless (SYMMETRY/VIEW) `succs`
+        // holds several states with one fingerprint: Java then skips the
+        // repeated transitions to a successor that is already written.
+        if !g.is_written(fp0, -1) && crate::checker::plain_fp() {
             let mut node0 = GNode::with_capacity(alen, succs.len());
             node0.set_check_state(cs);
             for (sidx, (fp1, _)) in succs.iter().enumerate() {
@@ -489,6 +492,9 @@ impl LiveCheck {
     ) -> VResult<bool> {
         let n = succs.len();
         let alen = self.graphs[i].alen;
+        // `s == 0` (no transitions before) stands for `!transExists` unless
+        // (SYMMETRY/VIEW) `succs` holds several states with one fingerprint.
+        let plain = crate::checker::plain_fp();
         let tidxs = self.graphs[i].set_done(fp0);
         let mut error_node: Option<(u64, i32)> = None;
         for tidx0 in tidxs {
@@ -505,7 +511,7 @@ impl LiveCheck {
                     let t1 = t1 as i32;
                     let recorded = self.graphs[i].is_recorded(*fp1, t1);
                     if consistency[t1 as usize * n + sidx]
-                        && (!recorded || s == 0 || !node0.trans_exists(*fp1, t1))
+                        && (!recorded || (s == 0 && plain) || !node0.trans_exists(*fp1, t1))
                     {
                         node0.add_transition(*fp1, t1, Some(act_slice));
                         if !recorded {

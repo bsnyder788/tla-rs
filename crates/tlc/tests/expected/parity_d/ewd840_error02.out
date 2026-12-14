@@ -1,0 +1,14 @@
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Error: Attempted to check equality of integer 42 with non-integer:
+"abc"
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 20, column 3 to line 23, column 21 in EWD840
+1. Line 20, column 6 to line 20, column 34 in EWD840
+2. Line 21, column 6 to line 21, column 31 in EWD840
+3. Line 22, column 6 to line 22, column 13 in EWD840
+4. Line 23, column 6 to line 23, column 21 in EWD840
+5. Line 14, column 13 to line 14, column 22 in Error02
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.

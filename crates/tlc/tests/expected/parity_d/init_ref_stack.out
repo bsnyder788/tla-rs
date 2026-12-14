@@ -1,0 +1,12 @@
+Computing initial states...
+Error: Attempted to check equality of integer 42 with non-integer:
+"abc"
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 9, column 7 to line 9, column 10 in InitRefStack
+1. Line 7, column 9 to line 8, column 16 in InitRefStack
+2. Line 7, column 12 to line 7, column 16 in InitRefStack
+3. Line 8, column 12 to line 8, column 16 in InitRefStack
+4. Line 10, column 48 to line 10, column 57 in InitRefStack
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.

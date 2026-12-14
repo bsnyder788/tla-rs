@@ -185,6 +185,38 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `FcnLambdaValue` with excepts, whose string ignores them). Without
   `-terse`, a lazy function whose `toFcnRcd` fails (infinite domain) prints
   symbolically too, also with `Print`/`ToString`.
+* **`-terse` in error messages.** `FcnLambdaValue.toString` tries
+  `toFcnRcd` only `if (TLCGlobals.expand || params == null)`: with `-terse`
+  the function of a failed application ("In applying the function ...")
+  prints symbolically, its domain as evaluated (`-3..0 \cup 0..3` prints
+  `{-3, ..., 3}`). The lazy sets whose `equals`/`compareTo` delegate to
+  `convertAndCache()` (`SetCupValue`, `SetCapValue`, `SetDiffValue`,
+  `UnionValue`, `SubsetValue`, `KSubsetValue`, `SetPredValue`, the
+  `SetOf{Fcns,Rcds,Tuples}Value` against other kinds) enumerate themselves
+  whatever `-terse` says, so `({0} \cup Nat) = Nat` fails with "Attempted to
+  enumerate S \cup T ..." and an incomparable value is reported by the
+  resulting `SetEnumValue`, which prints itself enumerated (`SUBSET {1, 2}`
+  prints `{{}, {1}, {2}, {1, 2}}`, also without `-terse` for sets whose own
+  `toString` would print symbolically) (`value::converted_lazy`). Tests:
+  `tests/parity_batch_d.rs` (`Github696`, `ValueSemanticsAssume` with
+  `-terse`).
+* **Liveness successors are deduplicated by state, not fingerprint.**
+  `Worker.doNextCheckLiveness` collects the successors in a `SetOfStates`,
+  which compares the states (`TLCStateMut.equals`; a comparison that fails on
+  incompatible values counts as different): with SYMMETRY (or a VIEW),
+  distinct successors sharing a canonical fingerprint are all kept and each
+  adds its transition and action checks to the behavior graph
+  (`liveness::SetOfStates`; the state comparison only runs when two
+  fingerprints are equal and fingerprints are not plain). A transition to
+  a successor already in the graph is then added once per node, as
+  `transExists` decides (the port's shortcuts for new nodes apply only to
+  plain fingerprints). This decides which
+  SCCs, lassos and counterexamples TLC finds under SYMMETRY (`symmetry/NQ`,
+  `TableauSymmetryMC`, `ChooseTableauSymmetryMC`,
+  `SymmetryLivenessTableauMC`, and the violations of `April22MC` and
+  `April29dMC`, whose Java tests are `@Ignore`d as "symmetry is incorrectly
+  handled by TLC with liveness checking": the port reproduces that output).
+  Tests: `tests/parity_batch_d.rs`.
 * **Configuration substitutions `c <- d` re-evaluate `d`.** TLC sets the
   tool object of `c` (a constant, or a definition for `Foo <- Bar` and
   `[M] Foo <- Bar`) to `d`'s `OpDefNode`, and `Tool.evalAppl` evaluates
@@ -301,8 +333,11 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   the main thread with its own) and used by ModelChecker's and DFID's
   call-stack replay and the simulator's printing (`with_main_rand`). A
   state that cannot be regenerated while printing ends TLC like Java
-  (`TLC_FAILED_TO_RECOVER_INIT`, `TLC_BUG`, exit 1). Error paths only: no
-  cost while exploring. Tests: `tests/java_order.rs`.
+  (`TLC_FAILED_TO_RECOVER_INIT`, `TLC_BUG`, exit 1), also a successor that
+  `getTrace` cannot regenerate (`TLC_BUG` "2 <fp>": e.g. `Github866` without
+  `-deadlock`, whose `Next` differs per worker). Error paths only: no
+  cost while exploring. Tests: `tests/java_order.rs`,
+  `tests/parity_batch_d.rs`.
 * **Constant definitions are evaluated at startup**
   (`SpecProcessor.processConstantDefns`). SANY's semantic graph
   (`tla_front::ConstPlanEntry`, from the generator) lists, for each module
@@ -314,7 +349,13 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   instancee's `Hashtable` order) whose module of origin qualifies, then its
   inner modules. Each definition without a value yet that is constant-level
   for TLC (`getLevelBound`: `TLCGet`, `CounterExample`, `Trace` count as
-  state-level) is evaluated in that order (`evalConstantDefn`: no state, no
+  state-level, and so does any application of a user-defined operator whose
+  *name* is a variable of the root module, `getVarLoc() >= 0` being looked
+  up by name: in an instantiated module, a definition named like a root
+  variable makes the instance's definitions that use it state-level, which
+  are then neither evaluated here nor cached, nor evaluated early as
+  constant-level properties; `compile::call_named_like_var`, Github362) is
+  evaluated in that order (`evalConstantDefn`: no state, no
   cost model, not in the debugger) and its deep-normalized value cached;
   function definitions and constructors over `Reducible` domains are made
   explicit then (their range evaluated, so `Print`s happen and random
@@ -572,6 +613,10 @@ states against Java's output, see "Parity rules";
 `tests/max_set_size.rs`, 40 tests: `-maxSetSize` at every growth site and
 `-terse` printing of `FcnLambdaValue`s against Java's output in
 `tests/expected/setsize`;
+`tests/parity_batch_d.rs`, 17 tests: SYMMETRY liveness counterexamples,
+`-terse` error messages, an unrecoverable trace, the by-name level of
+definitions named like variables and init call stacks against Java's output
+in `tests/expected/parity_d`;
 `crates/tlc/tests/xml_exporter_cli.rs`, 4 tests of the `tlc XMLExporter` command;
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
 `crates/tlc/tests/repl.rs`, 6 tests: `tlc2.REPLTest`, REPL sessions and
@@ -603,7 +648,12 @@ has a source (`member`, `equals`) is a `FingerprintException`, which the
 liveness step (`Worker.doNextCheckLiveness`) does not catch, so no liveness
 call stack is printed and ModelChecker replays the step instead
 (`eval_exception_test`). Constraints named in the configuration are evaluated
-as their definition's body (`SpecProcessor` stores `def.getBody()`).
+as their definition's body (`SpecProcessor` stores `def.getBody()`). The
+re-run of a failed initial predicate evaluates Java's init `Action`s: each
+conjunct of the specification's initial predicate that names a zero-arity
+definition is that definition's body (so the reference is no frame), and the
+conjuncts are separate predicates (the port's synthesized conjunction has no
+location and is no frame; `checker::java_init_preds`, `EWD840/Error02`).
 
 No test is ignored because of coverage gaps any more (`COVERAGE_GAPS` in the
 generator is empty): `github648_test`, `github648w_n_test` and suite `e_test6`,
@@ -1754,11 +1804,9 @@ differs in general):
   stops before SANY), a configuration or temporal-formula error that the port
   reports before Java creates its first `Action` (or after Java stopped: cyclic
   redefinitions), an undefined `M!d` (SANY interns the name while resolving
-  it), parse errors (SANY goes on with other modules), Java's error messages
-  that become strings (`TLCExtTraceAlias`), and specs whose behavior differs
-  (a liveness violation the port does not find: `symmetry/April22MC`,
-  `April29dMC`). (Some corpus pairs have no `.tla` of the cfg's name; Java
-  then still processes the config.)
+  it), parse errors (SANY goes on with other modules), and Java's error messages
+  that become strings (`TLCExtTraceAlias`). (Some corpus pairs have no
+  `.tla` of the cfg's name; Java then still processes the config.)
 * There is no per-process reset: a second TLC run in the same process (the
   in-process tests) continues the table of the first, like a second run in
   the same JVM would.
