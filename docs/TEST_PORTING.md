@@ -16,10 +16,10 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
 | ModelCheckerTestCase (generated) | 706 | 708 | 708 | 72 |
-| Unit tests ported by hand | 53 | 497 | 497 | 19 |
+| Unit tests ported by hand | 53 | 497 | 497 | 18 |
 | Ported elsewhere (`crates/tla-front/tests`, `crates/pcal/tests`, `crates/formatter/tests`, ...) | 76 | 311 | see below | see below |
 | Not yet ported | 55 | 376 | 0 | - |
-| **All** | 890 | 1892 | 1205 | 91 |
+| **All** | 890 | 1892 | 1205 | 90 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -930,7 +930,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.value.UnicodeStringValueSerializationTest` | 2 | `unit_value_io.rs` | ported by hand (2 tests, 2 ignored) |
 | `tlc2.value.ValueInputOutputStreamTest` | 6 | `unit_value_io.rs` | ported by hand (6 tests, 0 ignored) |
 | `tlc2.value.impl.EnumerableValueTest` | 2 | `unit_value.rs` | ported by hand (2 tests, 0 ignored) |
-| `tlc2.value.impl.FcnLambdaValueTest` | 18 | `unit_value.rs` | ported by hand (18 tests, 1 ignored) |
+| `tlc2.value.impl.FcnLambdaValueTest` | 18 | `unit_value.rs` | ported by hand (18 tests, 0 ignored) |
 | `tlc2.value.impl.FcnRcdValueTest` | 13 | `unit_value.rs` | ported by hand (13 tests, 0 ignored) |
 | `tlc2.value.impl.InitializeValueTest` | 10 | `unit_value.rs` | ported by hand (10 tests, 0 ignored) |
 | `tlc2.value.impl.IntervalValueTest` | 14 | `unit_value.rs` | ported by hand (14 tests, 0 ignored) |

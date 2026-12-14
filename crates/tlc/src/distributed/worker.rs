@@ -458,8 +458,17 @@ impl Worker {
                     c.reply(Ok(o))
                 }
                 wire::W_EXIT => {
+                    // Reply before counting the process latch down: Java's
+                    // `exit()` counts down inside the RMI call, but
+                    // `awaitTermination()` then sleeps 10s before main()
+                    // returns, so the reply always reaches the server. We
+                    // don't sleep, so with several worker threads the last
+                    // countdown could end the process before the reply is
+                    // written and the server would report "Ignoring attempt
+                    // to exit dead worker".
+                    let r = c.reply(Ok(Out::default()));
                     self.exit();
-                    c.reply(Ok(Out::default()))?;
+                    r?;
                     Err(io::Error::other("exit"))
                 }
                 t => c.reply(Err(format!("unknown request {}", t))),

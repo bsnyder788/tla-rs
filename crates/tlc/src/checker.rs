@@ -3055,8 +3055,15 @@ impl Checker {
     /// `doPostCondition` with `isConsole` false, inside `synchronized
     /// (tlc)`; `post` does that. The check and the claim happen under one
     /// acquisition of the error lock, so a losing worker always runs it.
-    fn claim_set_err(&self, post: impl FnOnce(&Self)) -> bool {
-        self.claim_error_or(post)
+    #[cold]
+    #[inline(never)]
+    fn claim_set_err(
+        &self,
+        cur_idx: u64,
+        cur: &[Value],
+        succ: Option<(&[Value], Option<u64>)>,
+    ) -> bool {
+        self.claim_error_or(|me| me.do_post_condition(cur_idx, cur, succ, false))
     }
 
     /// `synchronized (tlc)` around the report of a `-continue` violation
@@ -4539,7 +4546,7 @@ impl Checker {
         // popNextStatesFrame (DebugTool.getNextStates' finally block).
         drop(_next_frame);
         if self.m.check_deadlock && pre == self.stats.generated {
-            if !self.claim_set_err(|me| me.do_post_condition(cur_idx, &cur[..], None, false)) {
+            if !self.claim_set_err(cur_idx, &cur[..], None) {
                 return Ok(Some(LOST));
             }
             mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
@@ -4984,10 +4991,11 @@ impl Checker {
                     let cont = features().cont;
                     if cont {
                         self.lock_errors();
-                    } else if !self.claim_set_err(|me| {
-                        let idx = if in_model { Some(succ_idx) } else { None };
-                        me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
-                    }) {
+                    } else if !self.claim_set_err(
+                        cur_idx,
+                        &cur[..],
+                        Some((&s, in_model.then_some(succ_idx))),
+                    ) {
                         return Ok(Some(LOST));
                     }
                     mp::print_error(
@@ -5045,14 +5053,11 @@ impl Checker {
                 let cont = features().cont;
                 if cont {
                     self.lock_errors();
-                } else if !self.claim_set_err(|me| {
-                    let idx = if unseen && in_model {
-                        Some(succ_idx)
-                    } else {
-                        None
-                    };
-                    me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
-                }) {
+                } else if !self.claim_set_err(
+                    cur_idx,
+                    &cur[..],
+                    Some((&s, (unseen && in_model).then_some(succ_idx))),
+                ) {
                     return Ok(Some(LOST));
                 }
                 mp::print_error(
