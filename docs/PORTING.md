@@ -635,7 +635,7 @@ states against Java's output, see "Parity rules";
 `tests/max_set_size.rs`, 40 tests: `-maxSetSize` at every growth site and
 `-terse` printing of `FcnLambdaValue`s against Java's output in
 `tests/expected/setsize`;
-`tests/parity_batch_d.rs`, 17 tests: SYMMETRY liveness counterexamples,
+`tests/parity_batch_d.rs`, 20 tests: SYMMETRY liveness counterexamples,
 `-terse` error messages, an unrecoverable trace, the by-name level of
 definitions named like variables and init call stacks against Java's output
 in `tests/expected/parity_d`;
