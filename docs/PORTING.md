@@ -81,7 +81,15 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   exception in `TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE`; `MethodValue` overrides pass
   `EvalException`s through.
 * **Lazy operator arguments** (TLC `LazyValue`): arguments are thunks; caching is
-  disabled while a partial state is being built.
+  disabled while a partial state is being built. This includes applying an
+  operator *parameter* bound to a user-defined operator, a LET definition or
+  a LAMBDA (`Tool.evalAppl` on an `OpDefNode`: `getOpContext`): its
+  arguments stay lazy and its body is evaluated in the caller's states, so
+  `v'` of a parameter `v` re-evaluates the argument expression in the next
+  state (`H(Op(_), val) == Op(val)`, `F(v) == v'`: `H(F, x)` is `x'`;
+  Github858). An operator applied to *values* (by a builtin or override,
+  `OpLambdaValue.eval(Value[])`) still evaluates in the states captured with
+  it. Tests: `tests/op_args_io.rs`, `github858_test`, `github1161*_test`.
 * **Operators whose body is a numeral or a string are that value.** Java's
   `lookup` of a user-defined operator returns its body's tool object, which
   `SpecProcessor.processConstants` sets for `NumeralNode`s and `StringNode`s,
@@ -560,7 +568,7 @@ Last updated 2026-11-18.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1406 pass, 0 fail, 109 ignored**, every single-worker test running under
+**1621 pass, 0 fail, 91 ignored**, every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 13 hand-ported `TLCDebuggerTestCase` tests;
 `tests/distributed.rs`, 47 tests: distributed TLC, see "Distributed TLC";
@@ -674,6 +682,40 @@ thresholds and zero-padded days (Java: `1d 23h`, exactly 60s is `00s`); with
 Tests that Java's own build never runs (class name not matching `**/*Test*.java`,
 or excluded in `customBuild.xml`) and that fail against Java TLC as well are
 ignored via `JAVA_BUILD_EXCLUDED` in `scripts/port_java_tests.py`.
+
+Generated tests that needed more than the converter knew are now translated
+(no `port:` ignore is left except for the classes hand-ported elsewhere):
+* `IStateQueue.Factory.sq` latches (Github971d/e force an interleaving of
+  two workers): `tlc::parallel::set_queue_hook` installs a `QueueHook`
+  whose `s_dequeue`/`s_enqueue` the workers call around each dequeue and
+  enqueue (one state per dequeue while a hook is installed; without one the
+  checker only tests an `Option` per enqueue). The harness's
+  `latch_queue_hook` emulates the tests' `CountDownLatch`.
+* `-Dtlc2.tool.Simulator.experimentalLiveness=true`
+  (`EXPERIMENTAL_LIVENESS_SIMULATION`, LiveCheckExample1/2,
+  LiveCheckSimulationTest2/2a): each simulation worker checks every
+  generated trace with its own `LiveCheck` (`LiveCheck::new_like`,
+  `check_trace`, Java's `checkTrace`); the reports are Java's byte-for-byte.
+* `System.setProperty` / `extraArguments` / `TLC.OUTPUT = writer` in a
+  constructor or `beforeSetUp()`, `Files.deleteIfExists` before the run,
+  `assertState`, `actualExitStatus` and `assertExitStatus` overrides,
+  `Files.exists`. Single assertions that check a documented divergence are
+  emitted as comments via `KNOWN_ASSERT_DIFFERENCES` (Github1476: the CBOR
+  override).
+* Hand-ported: `InliningTest`, `MonolithSpecTest` (`tests/hand_ported_mc.rs`;
+  the JFR inlining check and SANY's `Parsing file` regexes are JVM/console
+  details), the liveness internals `TBParTest`, `LiveExprNodeTest`,
+  `DiskGraphTest` and `TableauDiskGraphTest` (`tests/liveness_internals.rs`,
+  against `liveness::{tableau, expr, graph}`; `GraphNodeTest` and
+  `TableauNodePtrTableTest` test Java's packed storage, see
+  `docs/TEST_PORTING.md`).
+
+Differences they revealed (fixed): an operator parameter's application
+evaluated its arguments eagerly (see "Lazy operator arguments");
+`IOUtils!IODeserialize` was not overridden (an unbounded CHOOSE);
+`TableauDiskGraph.isDone` is also true once the state's first recorded
+tableau node is written (`BGraph::add_node`; the checker writes only nodes of
+states already set done, so model checking was not affected).
 
 ## User overrides
 
@@ -1044,7 +1086,9 @@ CounterExample`). `-dumpTrace` formats: `json` and `tlc` are self-contained;
 (`IOUtils!Serialize` with format "TXT", `SequencesExt!ReplaceFirstSubSeq` on
 strings and `FiniteSetsExt!FoldSet` are native, the first two falling back to
 the TLA+ definition like the Java overrides); without the CommunityModules on
-`TLA_LIBRARY` TLC stops with Java's error. Output files of `json`, `tla`,
+`TLA_LIBRARY` TLC stops with Java's error. `IOUtils!IODeserialize` is native
+too (`IOUtils.ioDeserialize`: a `.vos` file read like `ValueInputStream`,
+Java's error texts; `tests/op_args_io.rs`, `string_deserialize_tlc_test`). Output files of `json`, `tla`,
 `tlcplain`, `tlcTESpec`, `tlcaction` are byte-identical to Java's
 (`tests/counterexample.rs`); `tlc` files are equivalent (see below).
 
@@ -1776,6 +1820,21 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 
 ## Known divergences (not yet ported)
 
+* Java allows at most 32768 model values (`ModelValue`'s constructor fails
+  with `TLC_FEATURE_UNSUPPORTED`; `ModelValueSerializationTest`); the port
+  creates more, and their 16-bit `.vos` index wraps.
+* `-Dtlc2.tool.liveness.statistics=true` (`AbstractChecker.LIVENESS_STATS`:
+  the in/out-degree and SCC-size histograms of the liveness graphs) is
+  ignored.
+
+* SANY's progress output: outside `-tool` mode Java prints SANY's
+  `Parsing file ...` (standard modules from a temporary directory extracted
+  from the jar), `Semantic processing of module ...` and `Linting of module
+  ...` lines and no `Starting SANY...`/`SANY finished.` (`SpecProcessor`
+  prints `TLC_SANY_START`/`END` only if `TLCGlobals.tool`); the port prints
+  `Starting SANY...`/`SANY finished.` in both modes and not SANY's progress
+  lines. `scripts/diff_vs_java.py` normalizes these lines away.
+
 * Runaway recursion (see above): the recursion depth at which the port
   reports the StackOverflowError differs from Java's (which depends on the
   JVM's thread stack size and frame sizes and varies between runs), so side
@@ -1954,3 +2013,14 @@ terminates as TLC does for other fatal errors.
 
 `crates/tlc/benches/` (criterion, in-process) and `scripts/bench_vs_java.sh`
 (end-to-end wall clock against `tla2tools.jar`). See `docs/BENCHMARKS.md`.
+
+Lazy arguments of operator parameters (see "Lazy operator arguments"):
+applying an operator parameter now binds thunks like any user-defined
+operator call instead of evaluating the arguments first. On
+`benchmarks/specs` (Counter2D, Philosophers, TwoPhase, LazySubset; 1 and 4
+workers, median of 5 interleaved runs, CPU time) the change is within noise
+(−6%…+1.5%); a micro-benchmark that does almost nothing but apply operator
+parameters (`Fold(Op(_, _), acc, s)` over a sequence with `Add`/LAMBDA,
+982802 states) takes 12.6% more CPU time with 1 worker. Eager evaluation
+would differ from Java whenever a parameter is primed, unused (errors) or
+has side effects, so the cost is kept.

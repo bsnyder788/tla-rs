@@ -320,7 +320,7 @@ fn path_arg(v: &Value) -> VResult<String> {
 
 /// Message of the `java.io.FileNotFoundException` (or other `IOException`)
 /// Java raises when opening `path`.
-fn file_err(path: &str, e: &std::io::Error) -> EvalError {
+pub(crate) fn file_err(path: &str, e: &std::io::Error) -> EvalError {
     use std::io::ErrorKind::*;
     let why = match e.kind() {
         NotFound => "No such file or directory".to_string(),

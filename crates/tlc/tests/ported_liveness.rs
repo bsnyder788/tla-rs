@@ -2970,9 +2970,9 @@ fn incompatible_types_live_test() {
 /// Java: `tlc2.tool.liveness.InitialLivenessEvaluationErrorInvariantOnlyTest#testSpec`
 /// (test method inherited from `tlc2.tool.liveness.InitialLivenessEvaluationErrorTest`)
 #[test]
-#[ignore = "port: overrides assertExitStatus() in InitialLivenessEvaluationErrorInvariantOnlyTest; overrides assertExitStatus() in InitialLivenessEvaluationErrorTest; unknown identifier `actualExitStatus`"]
 fn initial_liveness_evaluation_error_invariant_only_test() {
     let t = Setup::new("InitialLivenessEvaluationError")
+        .args(&["-config", "InitialLivenessEvaluationErrorInvariantOnly.cfg"])
         .no_generate_spec()
         .dump_dot(false)
         .dump_trace(false)
@@ -2986,13 +2986,42 @@ fn initial_liveness_evaluation_error_invariant_only_test() {
         !t.recorder.recorded(ec::TLC_SUCCESS),
         "assertFalse(recorder.recorded(EC.TLC_SUCCESS));",
     );
-    // TODO port (unknown identifier `actualExitStatus`): if (actualExitStatus == ExitStatus.VIOLATION_SAFETY) ...
-    t.assert_exit(ec::exit_status::ERROR_CONFIG_PARSE); // ModelCheckerTestCase.tearDown
+    if t.exit_status == ec::exit_status::VIOLATION_SAFETY {
+        t.check(t.recorder.recorded_with_string_value(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, "Inv"), "assertTrue(recorder.recordedWithStringValue(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR, \"Inv\"));");
+        t.check(
+            t.recorder.recorded(ec::TLC_STATE_PRINT2),
+            "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
+        );
+        t.assert_trace_with(
+            &t.recorder.get_records(ec::TLC_STATE_PRINT2),
+            &(vec!["x = 0", "x = 1"]
+                .into_iter()
+                .map(|s: &str| s.to_string())
+                .collect::<Vec<String>>()),
+            None,
+        );
+    } else {
+        t.check(t.recorder.recorded(ec::TLC_INITIAL_STATE) || t.recorder.recorded(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_LIVE), "assertTrue(recorder.recorded(EC.TLC_INITIAL_STATE) || recorder.recorded(EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_LIVE));");
+        t.check(
+            !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
+            "assertFalse(recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));",
+        );
+        t.check(
+            t.recorder
+                .recorded_with_string_values(ec::TLC_STATS, &["1", "1", "1"]),
+            "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"1\", \"1\", \"1\"));",
+        );
+    }
+    // ModelCheckerTestCase.tearDown: InitialLivenessEvaluationErrorInvariantOnlyTest.assertExitStatus()
+    t.check_eq(
+        ec::exit_status::VIOLATION_SAFETY,
+        t.exit_status,
+        "assertEquals(ExitStatus.VIOLATION_SAFETY, actualExitStatus);",
+    );
 }
 
 /// Java: `tlc2.tool.liveness.InitialLivenessEvaluationErrorTest#testSpec`
 #[test]
-#[ignore = "port: overrides assertExitStatus() in InitialLivenessEvaluationErrorTest; unknown identifier `actualExitStatus`"]
 fn initial_liveness_evaluation_error_test() {
     let t = Setup::new("InitialLivenessEvaluationError")
         .no_generate_spec()
@@ -3008,8 +3037,34 @@ fn initial_liveness_evaluation_error_test() {
         !t.recorder.recorded(ec::TLC_SUCCESS),
         "assertFalse(recorder.recorded(EC.TLC_SUCCESS));",
     );
-    // TODO port (unknown identifier `actualExitStatus`): if (actualExitStatus == ExitStatus.VIOLATION_SAFETY) ...
-    t.assert_exit(ec::exit_status::ERROR_CONFIG_PARSE); // ModelCheckerTestCase.tearDown
+    if t.exit_status == ec::exit_status::VIOLATION_SAFETY {
+        t.check(t.recorder.recorded_with_string_value(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR, "Inv"), "assertTrue(recorder.recordedWithStringValue(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR, \"Inv\"));");
+        t.check(
+            t.recorder.recorded(ec::TLC_STATE_PRINT2),
+            "assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));",
+        );
+        t.assert_trace_with(
+            &t.recorder.get_records(ec::TLC_STATE_PRINT2),
+            &(vec!["x = 0", "x = 1"]
+                .into_iter()
+                .map(|s: &str| s.to_string())
+                .collect::<Vec<String>>()),
+            None,
+        );
+    } else {
+        t.check(t.recorder.recorded(ec::TLC_INITIAL_STATE) || t.recorder.recorded(ec::TLC_STATE_NOT_COMPLETELY_SPECIFIED_LIVE), "assertTrue(recorder.recorded(EC.TLC_INITIAL_STATE) || recorder.recorded(EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_LIVE));");
+        t.check(
+            !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
+            "assertFalse(recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));",
+        );
+        t.check(
+            t.recorder
+                .recorded_with_string_values(ec::TLC_STATS, &["1", "1", "1"]),
+            "assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, \"1\", \"1\", \"1\"));",
+        );
+    }
+    // ModelCheckerTestCase.tearDown: InitialLivenessEvaluationErrorTest.assertExitStatus()
+    t.check((t.exit_status == ec::exit_status::ERROR_CONFIG_PARSE) || (t.exit_status == ec::exit_status::VIOLATION_SAFETY), "assertTrue(\"Expected a configuration error or invariant violation, but TLC returned \" + actualExitStatus, actualExitStatus == ExitStatus.ERROR_CONFIG_PARSE || actualExitStatus == ExitStatus.VIOLATION_SAFETY);");
 }
 
 /// Java: `tlc2.tool.liveness.LivenessSymmetryWarning#testSpec`
@@ -4273,11 +4328,11 @@ fn example2_test() {
 /// Java: `tlc2.tool.liveness.simulation.LiveCheckExample1Test#testSpec`
 /// (test method inherited from `tlc2.tool.liveness.simulation.AbstractExampleTestCase`)
 #[test]
-#[ignore = "port: static initializer in LiveCheckExample1Test"]
 fn live_check_example1_test() {
     let t = Setup::new("Example1")
         .path("simulation")
         .args(&["-simulate", "-depth", "11"])
+        .system_property("tlc2.tool.Simulator.experimentalLiveness", "true")
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4348,11 +4403,11 @@ fn live_check_example1_test() {
 /// Java: `tlc2.tool.liveness.simulation.LiveCheckExample2Test#testSpec`
 /// (test method inherited from `tlc2.tool.liveness.simulation.AbstractExampleTestCase`)
 #[test]
-#[ignore = "port: static initializer in LiveCheckExample2Test"]
 fn live_check_example2_test() {
     let t = Setup::new("Example2")
         .path("simulation")
         .args(&["-simulate", "-depth", "11"])
+        .system_property("tlc2.tool.Simulator.experimentalLiveness", "true")
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
@@ -4423,11 +4478,11 @@ fn live_check_example2_test() {
 /// Java: `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2#testSpec`
 /// (test method inherited from `tlc2.tool.liveness.simulation.SuccessfulSimulationTestCase`)
 #[test]
-#[ignore = "port: static initializer in LiveCheckSimulationTest2"]
 fn live_check_simulation_test2() {
     let t = Setup::new("Test2")
         .path("/")
         .args(&["-simulate", "num=50", "-depth", "10"])
+        .system_property("tlc2.tool.Simulator.experimentalLiveness", "true")
         .run();
     t.assert_no_te_spec();
     t.check(
@@ -4463,11 +4518,11 @@ fn live_check_simulation_test2() {
 
 /// Java: `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a#testSpec`
 #[test]
-#[ignore = "port: static initializer in LiveCheckSimulationTest2a"]
 fn live_check_simulation_test2a() {
     let t = Setup::new("Test2a")
         .path("/")
         .args(&["-simulate", "num=100", "-depth", "10"])
+        .system_property("tlc2.tool.Simulator.experimentalLiveness", "true")
         .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),

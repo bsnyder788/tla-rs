@@ -838,14 +838,28 @@ impl OpFn for Closure {
             Err(err) => return Some(Err(err)),
         };
         // Java's context of the body is the caller's plus the parameters.
-        crate::debug::dynamic_call(Some(args.len()));
-        let r = self.with_ctx(|ctx| match &self.kind {
+        let dbg = HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0;
+        if dbg {
+            crate::debug::dynamic_call(Some(args.len()));
+        }
+        // Tool.evalAppl on an OpDefNode: the body is evaluated in the
+        // caller's states (`eval(opDef.getBody(), c1, s0, s1, control)`),
+        // not the ones captured with the closure (those are an
+        // OpLambdaValue's, used when the operator is applied to values).
+        let body = |ctx: &Ctx| match &self.kind {
             ClosureKind::Op(id) => eval(ctx, self.spec.ops[*id].body.as_ref().unwrap(), &e),
             ClosureKind::Lambda(_, body, _, _) => eval(ctx, body, &e),
             ClosureKind::Let(defs, j, _) => eval(ctx, &defs[*j].body, &e),
             ClosureKind::Builtin(_) => unreachable!(),
-        });
-        crate::debug::dynamic_call(None);
+        };
+        let r = if Arc::ptr_eq(outer.spec, &self.spec) {
+            body(outer)
+        } else {
+            self.with_ctx(body)
+        };
+        if dbg {
+            crate::debug::dynamic_call(None);
+        }
         Some(r)
     }
     fn source(&self) -> Option<(bool, u32, tla_front::ast::Span)> {
@@ -3667,13 +3681,14 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 // Tool.evalAppl: a non-OpValue (see call_local) is the result.
                 return Ok(fv);
             }
-            // DebugTool: like Java, a user-defined operator argument gets
-            // its arguments as LazyValues (frames in the order Java pushes).
-            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
-                if let Value::Op(o) = &fv {
-                    if let Some(r) = o.call_lazy(ctx, args, env) {
-                        return r;
-                    }
+            // Like Java, a user-defined operator (or LAMBDA) argument is an
+            // OpDefNode whose application binds its arguments as LazyValues
+            // (Tool.evalAppl: getOpContext), so `v'` of a parameter `v`
+            // re-evaluates the argument primed (with the debugger: frames in
+            // the order Java pushes).
+            if let Value::Op(o) = &fv {
+                if let Some(r) = o.call_lazy(ctx, args, env) {
+                    return r;
                 }
             }
             let vals = args.iter().map(|a| eval(ctx, a, env)).collect::<VResult<Vec<_>>>()?;
@@ -4318,11 +4333,10 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
                 // not evaluated.
                 return Ok(f);
             }
-            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
-                if let Value::Op(o) = &f {
-                    if let Some(r) = o.call_lazy(ctx, args, env) {
-                        return r;
-                    }
+            // An operator argument: lazy arguments (see ApplyOp).
+            if let Value::Op(o) = &f {
+                if let Some(r) = o.call_lazy(ctx, args, env) {
+                    return r;
                 }
             }
             let vals = args

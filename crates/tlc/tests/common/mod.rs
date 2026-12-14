@@ -55,6 +55,9 @@ pub struct ModelCheckerTestCase {
     /// `writeState(state, successor, stateFlags, action, pred)` calls: their
     /// union (see `Setup::record_state_writer_flags`).
     pub state_writer_flags: u16,
+    /// What `Print`/`PrintT` wrote to `TLC.OUTPUT` (`Setup::tlc_output`),
+    /// one string per `write(String)` (Java: the test writer's `log`).
+    pub tlc_output_log: Vec<String>,
 }
 
 pub struct Setup {
@@ -118,6 +121,12 @@ pub struct Setup {
     /// Jars on the classpath whose TLA+ modules TLC resolves (extracted
     /// into a temporary directory added to the module search path).
     pub lib_jars: Vec<PathBuf>,
+    /// `beforeSetUp()` replaces the state queue (`IStateQueue.Factory.sq`):
+    /// see `tlc::parallel::QueueHook`.
+    pub queue_hook: Option<Arc<dyn tlc::parallel::QueueHook>>,
+    /// `tlc2.module.TLC.OUTPUT = <writer>` (a writer that logs what `Print`
+    /// and `PrintT` write; see `ModelCheckerTestCase::tlc_output_log`).
+    pub tlc_output: bool,
     /// `beforeSetUp()` rewrites a file of the model directory (and
     /// `beforeTearDown()` restores it): the file and its (token,
     /// replacement) pairs. The port rewrites a copy of the directory.
@@ -340,7 +349,25 @@ impl Setup {
             record_state_writer_flags: false,
             default_liveness_threshold: false,
             system_properties: vec![],
+            queue_hook: None,
+            tlc_output: false,
         }
+    }
+    /// `beforeSetUp()`: `Files.deleteIfExists(path)` (`states/...` is under
+    /// [`meta_root`], like TLC's arguments).
+    pub fn delete_before(self, path: &str) -> Self {
+        let _ = std::fs::remove_file(harness_path(path));
+        self
+    }
+    /// `tlc2.module.TLC.OUTPUT = writer` in the test's constructor.
+    pub fn tlc_output(mut self) -> Self {
+        self.tlc_output = true;
+        self
+    }
+    /// `IStateQueue.Factory.sq = ...` in `beforeSetUp()`.
+    pub fn queue_hook(mut self, h: Arc<dyn tlc::parallel::QueueHook>) -> Self {
+        self.queue_hook = Some(h);
+        self
     }
     /// `System.setProperty(name, value)` for the run.
     pub fn system_property(mut self, name: &str, value: &str) -> Self {
@@ -524,7 +551,21 @@ impl Setup {
         } else {
             f64::INFINITY
         });
-        let r = self.run_locked();
+        let hooked = self.queue_hook.is_some();
+        if hooked {
+            tlc::parallel::set_queue_hook(self.queue_hook.clone());
+        }
+        let tlc_output = self.tlc_output;
+        if tlc_output {
+            tlc::modules::set_tlc_output_writes(true);
+        }
+        let mut r = self.run_locked();
+        if tlc_output {
+            r.tlc_output_log = tlc::modules::set_tlc_output_writes(false);
+        }
+        if hooked {
+            tlc::parallel::set_queue_hook(None);
+        }
         tlc::liveness::TESTING.store(false, std::sync::atomic::Ordering::Relaxed);
         tlc::liveness::set_liveness_threshold(tlc::liveness::DEFAULT_LIVENESS_THRESHOLD);
         r
@@ -811,6 +852,7 @@ impl Setup {
                     extended: extended || explicit_debugger,
                     registers,
                     state_writer_flags,
+                    tlc_output_log: vec![],
                 }
             }
             Ok((Err(p), output)) => {
@@ -1175,6 +1217,33 @@ impl ModelCheckerTestCase {
         }
     }
 
+    /// `CommonTestCase.assertState(actual, ordinal, expectedState, expectedAction)`:
+    /// the `ordinal`-th record (1-based) is state `ordinal` with that state
+    /// (trimmed) and action info.
+    #[track_caller]
+    pub fn assert_state(&self, actual: &[Vec<String>], ordinal: i64, state: &str, action: &str) {
+        self.check(
+            actual.len() as i64 >= ordinal,
+            "assertTrue(actual.size() >= ordinal)",
+        );
+        let rec = &actual[(ordinal - 1) as usize];
+        self.check_eq(
+            ordinal.to_string(),
+            rec.first().cloned().unwrap_or_default(),
+            "assertEquals(ordinal, objs[1])",
+        );
+        self.check_eq(
+            state,
+            rec.get(2).map(|s| s.trim()).unwrap_or(""),
+            "assertEquals(expectedState, stateInfo.toString().trim())",
+        );
+        self.check_eq(
+            action,
+            rec.get(1).map(|s| s.as_str()).unwrap_or(""),
+            "assertEquals(expectedAction, info)",
+        );
+    }
+
     /// `CommonTestCase.assertBackToState(..)`
     #[track_caller]
     pub fn assert_back_to_state(&self, state_num: Option<i64>, action: Option<&str>) {
@@ -1375,4 +1444,73 @@ impl Coverage {
     pub fn is_zero(&self) -> bool {
         self.count == 0
     }
+}
+
+/// `IStateQueue.Factory.sq = new IStateQueue() { CountDownLatch signal = new
+/// CountDownLatch(count); ... }` (Github971*Test.beforeSetUp): every
+/// `sDequeue()` counts the latch down; an `sEnqueue(state)` of a state for
+/// which `block` holds waits until the latch is zero (one worker gets
+/// blocked so that another one gets ahead).
+pub fn latch_queue_hook(
+    count: usize,
+    block: impl Fn(&dyn Fn(&str) -> Option<tlc::value::Value>) -> bool + Send + Sync + 'static,
+) -> Arc<dyn tlc::parallel::QueueHook> {
+    struct Latch<F> {
+        count: Mutex<usize>,
+        cv: std::sync::Condvar,
+        block: F,
+    }
+    impl<F> tlc::parallel::QueueHook for Latch<F>
+    where
+        F: Fn(&dyn Fn(&str) -> Option<tlc::value::Value>) -> bool + Send + Sync,
+    {
+        fn s_dequeue(&self) {
+            let mut c = self.count.lock().unwrap_or_else(|e| e.into_inner());
+            if *c > 0 {
+                *c -= 1;
+                if *c == 0 {
+                    self.cv.notify_all();
+                }
+            }
+        }
+        fn s_enqueue(&self, lookup: &dyn Fn(&str) -> Option<tlc::value::Value>) {
+            if !(self.block)(lookup) {
+                return;
+            }
+            let mut c = self.count.lock().unwrap_or_else(|e| e.into_inner());
+            while *c > 0 {
+                c = self.cv.wait(c).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+    Arc::new(Latch {
+        count: Mutex::new(count),
+        cv: std::sync::Condvar::new(),
+        block,
+    })
+}
+
+/// `<value>.equals(state.lookup(var))` with the value given as TLC prints it
+/// (`IntValue.ValOne`: `"1"`, `new StringValue("b")`: `"\"b\""`).
+pub fn lookup_is(
+    lookup: &dyn Fn(&str) -> Option<tlc::value::Value>,
+    var: &str,
+    value: &str,
+) -> bool {
+    lookup(var).is_some_and(|v| v.to_string() == value)
+}
+
+/// A path as the harness passes it to TLC: `states/...` (Java's
+/// `TLCGlobals.metaRoot`, relative to its working directory) is under
+/// [`meta_root`].
+pub fn harness_path(p: &str) -> PathBuf {
+    match p.strip_prefix("states/") {
+        Some(rest) => meta_root().join(rest),
+        None => PathBuf::from(resolve_base_dir(p)),
+    }
+}
+
+/// `Files.exists(path)` of a file named as in TLC's arguments.
+pub fn file_exists(p: &str) -> bool {
+    harness_path(p).exists()
 }

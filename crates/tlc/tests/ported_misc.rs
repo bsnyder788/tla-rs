@@ -5960,9 +5960,9 @@ fn init_eval_order_basic_test() {
 
 /// Java: `tlc2.tool.queue.LazySetPredDiskStateQueueTest#testSpec`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in LazySetPredDiskStateQueueTest"]
 fn lazy_set_pred_disk_state_queue_test() {
     let t = Setup::new("LazySetPredDiskStateQueue")
+        .system_property("tlc2.tool.queue.DiskStateQueue.BufSize", "1")
         .workers(4)
         .dump_dot(false)
         .dump_trace(false)
@@ -5993,10 +5993,10 @@ fn lazy_set_pred_disk_state_queue_test() {
 
 /// Java: `tlc2.tool.queue.LazySetPredDiskStateQueuebTest#testSpec`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in LazySetPredDiskStateQueuebTest"]
 fn lazy_set_pred_disk_state_queueb_test() {
     let t = Setup::new("LazySetPredDiskStateQueue")
         .args(&["-config", "LazySetPredDiskStateQueueb.cfg"])
+        .system_property("tlc2.tool.queue.DiskStateQueue.BufSize", "1")
         .workers(4)
         .dump_dot(false)
         .dump_trace(false)
@@ -6015,9 +6015,9 @@ fn lazy_set_pred_disk_state_queueb_test() {
 
 /// Java: `tlc2.tool.queue.LazyValueDiskStateQueueTest#testSpec`
 #[test]
-#[ignore = "port: overrides beforeSetUp() in LazyValueDiskStateQueueTest"]
 fn lazy_value_disk_state_queue_test() {
     let t = Setup::new("LazyValueDiskStateQueue")
+        .system_property("tlc2.tool.queue.DiskStateQueue.BufSize", "1")
         .workers(4)
         .dump_dot(false)
         .dump_trace(false)
@@ -6048,9 +6048,11 @@ fn lazy_value_disk_state_queue_test() {
 
 /// Java: `tlc2.tool.queue.UnicodeStringDiskStateQueueTest#testSpec`
 #[test]
-#[ignore = "ignored in Java: https://github.com/tlaplus/tlaplus/issues/1076; port: overrides beforeSetUp() in UnicodeStringDiskStateQueueTest"]
+#[ignore = "ignored in Java: https://github.com/tlaplus/tlaplus/issues/1076"]
 fn unicode_string_disk_state_queue_test() {
-    let t = Setup::new("UnicodeStringDiskStateQueue").run();
+    let t = Setup::new("UnicodeStringDiskStateQueue")
+        .system_property("tlc2.tool.queue.DiskStateQueue.BufSize", "1")
+        .run();
     t.check(
         !t.recorder.recorded(ec::TLC_INVARIANT_VIOLATED_BEHAVIOR),
         "assertFalse(recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));",
@@ -6144,9 +6146,13 @@ fn nq_spec_test() {
 
 /// Java: `tlc2.value.StringDeserializeTLCTest#test`
 #[test]
-#[ignore = "port: overrides setUp() in StringDeserializeTLCTest"]
 fn string_deserialize_tlc_test() {
-    let t = Setup::new("StringDeserialize").run();
+    let t = Setup::new("StringDeserialize")
+        .system_property(
+            "StringDeserializeTLCTest.vosFileName",
+            &base_path().join("StringDeserialize.vos").to_string_lossy(),
+        )
+        .run();
     t.check(
         t.recorder.recorded(ec::TLC_FINISHED),
         "assertTrue(recorder.recorded(EC.TLC_FINISHED));",

@@ -31,6 +31,36 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Test seam of the state queue: the port of Java's
+/// `IStateQueue.Factory.sq`, through which unit tests (Github971*Test)
+/// replace TLC's state queue with one that blocks a worker to force a thread
+/// interleaving. While a hook is installed, the workers of a run with
+/// several workers dequeue one state at a time (calling [`QueueHook::s_dequeue`]
+/// first, like Java's `sDequeue()`) and enqueue every new successor as soon
+/// as it is found (then call [`QueueHook::s_enqueue`], like Java's
+/// `sEnqueue(state)`). Without a hook (always outside of tests) nothing
+/// changes.
+pub trait QueueHook: Send + Sync {
+    /// A worker is about to take a state from the queue (`sDequeue()`).
+    fn s_dequeue(&self);
+    /// A worker enqueued a new state (`sEnqueue(state)`, after the state is
+    /// in the queue); `lookup` gives the value of a variable of the state
+    /// (`state.lookup(name)`). May block the worker.
+    fn s_enqueue(&self, lookup: &dyn Fn(&str) -> Option<crate::value::Value>);
+}
+
+static QUEUE_HOOK: Mutex<Option<std::sync::Arc<dyn QueueHook>>> = Mutex::new(None);
+
+/// Install (or with `None` remove) the [`QueueHook`] of the next runs.
+pub fn set_queue_hook(h: Option<std::sync::Arc<dyn QueueHook>>) {
+    *lock(&QUEUE_HOOK) = h;
+}
+
+/// The installed [`QueueHook`], read once when a run's workers start.
+pub(crate) fn queue_hook() -> Option<std::sync::Arc<dyn QueueHook>> {
+    lock(&QUEUE_HOOK).clone()
+}
+
 /// Spin iterations of [`lock`]'s last attempt (about 2 * LOCK_SPIN_MAX in all).
 const LOCK_SPIN_MAX: u32 = 256;
 
