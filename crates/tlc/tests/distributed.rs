@@ -1368,6 +1368,9 @@ fn checkpoint_and_recover() {
     let port = free_port();
     let out = d.join("server.out");
     let f = std::fs::File::create(&out).unwrap();
+    // The in-process servers of other tests set TLC properties in the
+    // environment, which a server spawned meanwhile would inherit.
+    let g = lock();
     let mut server = Proc(
         Command::new(TLC)
             .args([
@@ -1403,6 +1406,7 @@ fn checkpoint_and_recover() {
     let _ = worker.kill();
     let _ = server.wait();
     let _ = worker.wait();
+    drop(g);
     let text = read();
     assert!(ok, "no checkpoint:\n{}", text);
     assert!(
@@ -1493,6 +1497,9 @@ fn failing_test_kills_its_processes() {
     let slow = d.join("Slow").to_string_lossy().to_string();
     let port = free_port();
     let pid = std::sync::Mutex::new(None);
+    // The in-process servers of other tests set TLC properties in the
+    // environment, which a server spawned meanwhile would inherit.
+    let _g = lock();
     let r = std::panic::catch_unwind(|| {
         // A server waits for workers forever.
         let p = spawn(&["TLCServer", "-deadlock", &slow], port, 1, &out);
