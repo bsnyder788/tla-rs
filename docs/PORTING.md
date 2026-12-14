@@ -498,6 +498,22 @@ Tests: `tests/strict_output.rs` (the cases in `tests/strict_output`, with and
 without `-tool`, against Java's output recorded by
 `scripts/record_strict_output.py` in `tests/expected/strict`).
 
+Strict totals on `tests/test-model` (2026-12-14, same/diff/java-timeout;
+before these fixes every spec differed in strict mode): default 517/32/3,
+`-tool` 516/32/4, `-simulate num=100 -depth 50 -seed 1` 517/26/9, `-terse`
+510/39/3; the strict differences are exactly the lenient ones plus
+timing-dependent periodic progress lines. Remaining classes (all also in
+lenient mode): periodic progress/liveness-check lines and timeouts of long
+runs under load; unseeded `RandomElement`/`RandomSubset` (`RandomElement*`,
+`RandomSubset*`, `Github648`); SYMMETRY liveness counterexamples
+(`symmetry/*`); `EmptySubsetEq` ("unable to fingerprint"); Java `.class`
+overrides (`UserModuleOverride`); the recursion depth of a
+StackOverflowError (`CyclicRedefineSubAction`); `suite/test61` (Java bug);
+in `-simulate`, the number of generated states of some runs and the
+AliasLasso/AliasStuttering NPE (intentional); in `-terse`, `Github696`,
+`LazySetPredDiskStateQueueb`, `ValueSemanticsAssume`,
+`ModulesW_ValueSemanticsAssume`.
+
 ## Status / roadmap
 
 Last updated 2026-11-18.
