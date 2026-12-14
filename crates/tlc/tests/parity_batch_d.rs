@@ -16,7 +16,8 @@
 //!   per-worker nondeterminism): `TLC_FAILED_TO_RECOVER_INIT`,
 //!   `TLC_BUG "2 <fp>"`, exit status 1;
 //! * specs with an embedded CONFIG that `scripts/diff_vs_java.py` now runs:
-//!   `getLevelBound`'s by-name variable check (`Github362`) and the call
+//!   `getLevelBound`'s by-name variable check (`Github362`; also for bound
+//!   identifiers, parameters and instance constants: `LevelBound*.tla`) and the call
 //!   stack of a failed initial predicate (`EWD840/Error02`).
 //!
 //! (Not generated: these are not ports of Java tests.)
@@ -297,6 +298,42 @@ fn init_ref_stack() {
         "expected/parity_d",
         "InitRefStack",
         "InitRefStack",
+        SYM,
+    );
+}
+
+/// `getLevelBound`'s by-name variable check also covers bound identifiers,
+/// operator parameters, LET definitions and instance constants named like a
+/// root variable: the definitions using them are not evaluated at startup.
+#[test]
+fn level_bound_ext() {
+    check(
+        "level_bound_ext",
+        "expected/parity_d",
+        "LevelBoundExt",
+        "LevelBoundExt",
+        SYM,
+    );
+}
+
+#[test]
+fn level_bound_root() {
+    check(
+        "level_bound_root",
+        "expected/parity_d",
+        "LevelBoundRoot",
+        "LevelBoundRoot",
+        SYM,
+    );
+}
+
+#[test]
+fn level_bound_inst() {
+    check(
+        "level_bound_inst",
+        "expected/parity_d",
+        "LevelBoundInst",
+        "LevelBoundInst",
         SYM,
     );
 }

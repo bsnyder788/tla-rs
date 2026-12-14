@@ -349,12 +349,19 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   instancee's `Hashtable` order) whose module of origin qualifies, then its
   inner modules. Each definition without a value yet that is constant-level
   for TLC (`getLevelBound`: `TLCGet`, `CounterExample`, `Trace` count as
-  state-level, and so does any application of a user-defined operator whose
+  state-level, and so does any opcode-0 application whose operator's
   *name* is a variable of the root module, `getVarLoc() >= 0` being looked
   up by name: in an instantiated module, a definition named like a root
-  variable makes the instance's definitions that use it state-level, which
-  are then neither evaluated here nor cached, nor evaluated early as
-  constant-level properties; `compile::call_named_like_var`, Github362) is
+  variable makes the instance's definitions that use it state-level
+  (`compile::call_named_like_var`, Github362); so does a reference to a
+  bound identifier (`\A`/`\E`/`CHOOSE`/set-builder/function variable),
+  an operator parameter, a LET definition or an instantiated module's
+  CONSTANT named like a root variable, in any module, also the root one
+  before `VARIABLE x` (`ir::mark_named_like_var`; `\A x \in S : x = 1`
+  is state-level, `CHOOSE x \in S : TRUE` is not; tests
+  `parity_batch_d` `level_bound_*`). Such definitions are neither
+  evaluated here nor cached, nor evaluated early as constant-level
+  properties) is
   evaluated in that order (`evalConstantDefn`: no state, no
   cost model, not in the debugger) and its deep-normalized value cached;
   function definitions and constructors over `Reducible` domains are made

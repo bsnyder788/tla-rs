@@ -144,6 +144,11 @@ impl<'a> Leveler<'a> {
 
     fn lvl(&mut self, ir: &IrRef, env: &Env, st: &mut Vec<u8>) -> u8 {
         use IrKind::*;
+        // getLevelBoundAppl's by-name check for bound identifiers & co.
+        // (see `ir::mark_named_like_var`).
+        if self.bound && crate::ir::named_like_var(ir) {
+            return VARIABLE;
+        }
         match &ir.kind {
             Lit(_) | BuiltinRef(_) => 0,
             Var(_) => VARIABLE,

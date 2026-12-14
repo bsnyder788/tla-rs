@@ -313,3 +313,36 @@ pub fn param_names(body: &IrRef) -> Option<ParamNames> {
         .get(&(Arc::as_ptr(body) as usize))
         .map(|(_, n)| n.clone())
 }
+
+/// References to a bound identifier, operator parameter, LET definition or
+/// instance parameter whose *name* is a variable of the root module (see
+/// [`mark_named_like_var`]), by node address (the node is kept alive here).
+static NAMED_LIKE_VAR: std::sync::Mutex<Option<std::collections::HashMap<usize, IrRef>>> =
+    std::sync::Mutex::new(None);
+static ANY_NAMED_LIKE_VAR: AtomicBool = AtomicBool::new(false);
+
+/// `SymbolNodeValueLookupProvider.getLevelBoundAppl` returns 1 for every
+/// user-defined (opcode 0) application whose operator's *name* has a
+/// variable location (`opName.getVarLoc() >= 0`, a `UniqueString`
+/// property): a reference to `\A x \in S : ...`'s `x`, an operator
+/// parameter, a LET definition or an instantiated module's constant named
+/// like a root `VARIABLE x` makes the enclosing definition state-level.
+/// Recorded at compile time for `compile::uses_state` and
+/// `liveness::level` (cold: compile time only).
+#[cold]
+pub fn mark_named_like_var(ir: &IrRef) {
+    let mut m = NAMED_LIKE_VAR.lock().unwrap();
+    m.get_or_insert_with(Default::default)
+        .insert(Arc::as_ptr(ir) as usize, ir.clone());
+    ANY_NAMED_LIKE_VAR.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`mark_named_like_var`] recorded `ir`.
+pub fn named_like_var(ir: &Ir) -> bool {
+    if !ANY_NAMED_LIKE_VAR.load(Ordering::Relaxed) {
+        return false;
+    }
+    let m = NAMED_LIKE_VAR.lock().unwrap();
+    m.as_ref()
+        .is_some_and(|m| m.contains_key(&(ir as *const Ir as usize)))
+}

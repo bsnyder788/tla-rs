@@ -1718,7 +1718,11 @@ impl<'a> Compiler<'a> {
                         }
                     }
                 };
-                return Ok(self.mk(ctx, kd, sp));
+                let r = self.mk(ctx, kd, sp);
+                if self.vars.iter().any(|v| v.as_str() == name) {
+                    crate::ir::mark_named_like_var(&r);
+                }
+                return Ok(r);
             }
         }
         // Configuration substitution in the root namespace (not in the
@@ -1952,7 +1956,11 @@ impl<'a> Compiler<'a> {
             Entry::Subst => {
                 let r = self.subst_ref(cur, scope, name, args, sp)?;
                 if args.is_empty() {
-                    return Ok(self.mk(ctx, IrKind::SubstRef(name.to_string(), r), sp));
+                    let r = self.mk(ctx, IrKind::SubstRef(name.to_string(), r), sp);
+                    if self.vars.iter().any(|v| v.as_str() == name) {
+                        crate::ir::mark_named_like_var(&r);
+                    }
+                    return Ok(r);
                 }
                 return Ok(r);
             }
@@ -2502,6 +2510,8 @@ thread_local! {
 /// module's definitions refer to it (e.g. Github362), so they are not
 /// evaluated at startup (`processConstantDefns`) nor cached. (References
 /// from the root module name the instance's `I!d` and are not affected.)
+/// Bound identifiers, parameters, LET definitions and instance constants
+/// named like a root variable: `ir::mark_named_like_var`.
 #[cold]
 fn set_var_name_clash(spec: &Spec) {
     let root = root_module_index(spec);
@@ -2548,6 +2558,9 @@ fn mark_state(ir: &IrRef, ops: &[bool]) -> bool {
 
 fn uses_state(ir: &IrRef, ops: &[bool]) -> bool {
     use IrKind::*;
+    if crate::ir::named_like_var(ir) {
+        return true;
+    }
     match &ir.kind {
         Var(_) | PrimedVar(_) | Prime(_) | SubstPrime(..) | Unchanged(_) | Enabled(_)
         | BoxAction(..) | AngleAction(..) | Always(_) | Eventually(_) | LeadsTo(..) | WF(..)
