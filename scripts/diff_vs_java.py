@@ -2,6 +2,9 @@
 """Differential test: run Java TLC and the Rust port on every (spec, cfg) pair
 under a directory and compare their normalized output line by line.
 
+Specs without a .cfg that contain an embedded CONFIG section run with
+`-config Spec.tla` (see SPEC_ONLY_VARIANTS for per-spec options).
+
 Usage: scripts/diff_vs_java.py <dir> [--jobs N] [--timeout S] [--show N] [--filter SUBSTR] [--te]
                                [--args='-terse ...']
 
@@ -51,9 +54,35 @@ def norm(text):
     return out
 
 
+# Specs without a .cfg whose Java tests run them with their embedded CONFIG
+# section (`-config Spec.tla`) are run that way too. Some need other TLC
+# options than the defaults: (label, workers, extra options, check deadlock)
+# per variant.
+SPEC_ONLY_VARIANTS = {
+    # Requires two workers; the Java test checks for deadlock (-deadlock is
+    # passed by the harness); without -deadlock both tools report a deadlock
+    # whose trace cannot be recovered (per-worker nondeterminism).
+    # RandomElement is seeded by -seed.
+    'Github866.tla': [('', 2, ('-seed', '1'), False), ('[deadlock]', 2, (), True)],
+}
+DEFAULT_VARIANT = [('', 1, (), False)]
+EMBEDDED_CONFIG = re.compile(r'^-{4,}\s*CONFIG\s+\w+', re.M)
+
+
+def has_embedded_config(path):
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        return EMBEDDED_CONFIG.search(fh.read()) is not None
+
+
 def pairs(root):
+    """(dir, spec, cfg, variant) of every run; variant: see SPEC_ONLY_VARIANTS."""
     for d, _, files in os.walk(root):
         for f in sorted(files):
+            if f.endswith('.tla') and f[:-4] + '.cfg' not in files \
+                    and has_embedded_config(os.path.join(d, f)):
+                for v in SPEC_ONLY_VARIANTS.get(f, DEFAULT_VARIANT):
+                    yield d, f, f, v
+                continue
             if not f.endswith('.cfg'):
                 continue
             spec = f[:-4] + '.tla'
@@ -62,7 +91,7 @@ def pairs(root):
                 if not cands:
                     continue
                 spec = max(cands, key=len)
-            yield d, spec, f
+            yield d, spec, f, DEFAULT_VARIANT[0]
 
 
 def run(cmd, cwd, timeout):
@@ -81,8 +110,10 @@ def read_te(path):
         return [l for l in fh.read().split('\n') if not l.startswith('\\* Generated on ')]
 
 
-def check(args, d, spec, cfg):
-    common = ['-fp', '0', '-workers', '1', '-deadlock'] + args.args.split() + ['-config', cfg]
+def check(args, d, spec, cfg, variant):
+    _, workers, extra, deadlock = variant
+    common = ['-fp', '0', '-workers', str(workers)] + ([] if deadlock else ['-deadlock']) \
+        + list(extra) + args.args.split() + ['-config', cfg]
     with tempfile.TemporaryDirectory() as tmp:
         te = {}
         for who in ('java', 'rust'):
@@ -124,7 +155,7 @@ def main():
     ap.add_argument('--te', action='store_true', help='generate and compare trace exploration specs')
     ap.add_argument('--args', default='', help='extra (space-separated) TLC options for both, e.g. --args=-terse')
     args = ap.parse_args()
-    todo = [p for p in pairs(args.dir) if args.filter in os.path.join(*p)]
+    todo = [p for p in pairs(args.dir) if args.filter in os.path.join(*p[:3])]
     results = {}
     with cf.ThreadPoolExecutor(args.jobs) as ex:
         futs = {ex.submit(check, args, *p): p for p in todo}
@@ -132,9 +163,9 @@ def main():
             results[futs[f]] = f.result()
     counts = {}
     shown = 0
-    for (d, spec, cfg), (status, diff) in sorted(results.items()):
+    for (d, spec, cfg, variant), (status, diff) in sorted(results.items()):
         counts[status] = counts.get(status, 0) + 1
-        name = os.path.relpath(os.path.join(d, cfg), args.dir)
+        name = os.path.relpath(os.path.join(d, cfg), args.dir) + variant[0]
         if status != 'same':
             print(f'{status:13s} {name}')
             if diff and shown < args.show:

@@ -1144,6 +1144,13 @@ impl LambdaFcn {
                 .terse_string()
                 .unwrap_or_else(|| fcn_desc(&self.domain));
         }
+        // `if (TLCGlobals.expand || this.params == null)`: with -terse the
+        // symbolic form, without trying toFcnRcd.
+        if !crate::value::expand() {
+            if let Some(t) = self.terse_string() {
+                return t;
+            }
+        }
         IN_TO_FCN_RCD.with(|c| c.set(true));
         let explicit = (|| -> VResult<Value> {
             let dom = self.domain.elements()?;

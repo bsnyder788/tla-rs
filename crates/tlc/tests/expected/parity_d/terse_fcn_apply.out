@@ -1,0 +1,6 @@
+Error: Evaluating assumption line 5, col 8 to line 5, col 62 of module TerseFcnApply failed.
+In applying the function
+[n \in {-3, -2, -1, 0, 1, 2, 3} |-> <expression line 5, col 47 to line 5, col 47 of module TerseFcnApply>],
+the first argument is:
+99
+which is not in its domain.

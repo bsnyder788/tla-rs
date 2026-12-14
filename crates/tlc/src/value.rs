@@ -3492,6 +3492,18 @@ fn user_name(l: &LazySet) -> Option<&'static str> {
     }
 }
 
+/// `convertAndCache()` of the lazy sets whose `equals`/`compareTo` delegate
+/// to their `SetEnumValue` (SetCupValue, SubsetValue, SetPredValue, ...):
+/// the conversion happens (and can fail) regardless of `-terse`, and the
+/// `SetEnumValue` then reports the error and prints itself.
+#[cold]
+fn converted_lazy(a: &Value) -> VResult<Option<Value>> {
+    match a {
+        Value::Lazy(l) if !is_user_set(l) => Ok(Some(Value::Set(a.to_set_vec()?))),
+        _ => Ok(None),
+    }
+}
+
 /// Error raised by `a.equals(b)` when `b` has an incompatible kind.
 fn non_eq_err(a: &Value, b: &Value) -> EvalError {
     use Value::*;
@@ -3511,6 +3523,15 @@ fn non_eq_err_plain(a: &Value, b: &Value) -> EvalError {
     use Value::*;
     // `a.equals(b)` converts (enumerates) a lazy `a` first; `b` is only
     // printed (toString(), which swallows failed enumerations).
+    let conv;
+    let a = match converted_lazy(a) {
+        Ok(Some(v)) => {
+            conv = v;
+            &conv
+        }
+        Ok(None) => a,
+        Err(e) => return e,
+    };
     if let Err(e) = a
         .check_to_string()
         .and_then(|_| b.check_to_string_swallow())
@@ -3570,6 +3591,15 @@ fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
     use Value::*;
     // `a.equals(b)` converts (enumerates) a lazy `a` first; `b` is only
     // printed (toString(), which swallows failed enumerations).
+    let conv;
+    let a = match converted_lazy(a) {
+        Ok(Some(v)) => {
+            conv = v;
+            &conv
+        }
+        Ok(None) => a,
+        Err(e) => return e,
+    };
     if let Err(e) = a
         .check_to_string()
         .and_then(|_| b.check_to_string_swallow())

@@ -169,6 +169,19 @@ impl LiveTool {
     }
 }
 
+/// `TLCStateMut.equals` (SetOfStates compares the states, not their
+/// fingerprints): with SYMMETRY or a VIEW, distinct states share a
+/// fingerprint and are all kept. A failing comparison (incompatible values)
+/// counts as different.
+#[cold]
+#[inline(never)]
+fn same_state(a: &State, b: &State) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| matches!(x.equals(y), Ok(true)))
+}
+
 /// Port of `tlc2.util.SetOfStates` (open addressing, Java iteration order).
 pub struct SetOfStates {
     slots: Vec<Option<(u64, State)>>,
@@ -213,7 +226,9 @@ impl SetOfStates {
                     self.count += 1;
                     return false;
                 }
-                Some((f, _)) if *f == fp => return true,
+                Some((f, e)) if *f == fp && (crate::checker::plain_fp() || same_state(e, &s)) => {
+                    return true
+                }
                 _ => loc = (loc + 1) % len,
             }
         }

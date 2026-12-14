@@ -1,0 +1,49 @@
+Warning: The set DeQers has been defined to be a symmetry set but contains less than two elements.
+Warning: Declaring symmetry during liveness checking is dangerous. It might cause TLC to miss violations of the stated liveness properties. Please check liveness without symmetry defined.
+Implied-temporal checking--satisfiability problem has 5 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Progress(12) at <TIME>: 1,049 states generated, 363 distinct states found, 0 states left on queue.
+Checking 5 branches of temporal properties for the complete state space with 1815 total distinct states at (<TIME>)
+Error: Temporal properties prop_14467710210701039000 and EnqueueCompletes were violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+/\ adding = (e1 :> NotAnElement @@ e2 :> NotAnElement)
+/\ deq = (d1 :> v1)
+/\ enq = (e1 :> Done @@ e2 :> Done)
+/\ after = <<>>
+/\ elts = {}
+State 2: <BeginEnq(e1) line 49, col 16 to line 55, col 31 of module NQSpec>
+/\ adding = (e1 :> [data |-> v2, id |-> i2] @@ e2 :> NotAnElement)
+/\ deq = (d1 :> v1)
+/\ enq = (e1 :> v2 @@ e2 :> Done)
+/\ after = ([data |-> v2, id |-> i2] :> {})
+/\ elts = {[data |-> v2, id |-> i2]}
+State 3: <BeginEnq(e2) line 49, col 16 to line 55, col 31 of module NQSpec>
+/\ adding = (e1 :> [data |-> v2, id |-> i2] @@ e2 :> [data |-> v1, id |-> i1])
+/\ deq = (d1 :> v1)
+/\ enq = (e1 :> v2 @@ e2 :> v1)
+/\ after = ([data |-> v1, id |-> i1] :> {} @@ [data |-> v2, id |-> i2] :> {})
+/\ elts = {[data |-> v1, id |-> i1], [data |-> v2, id |-> i2]}
+State 4: <BeginDeq(d1) line 63, col 16 to line 65, col 56 of module NQSpec>
+/\ adding = (e1 :> [data |-> v2, id |-> i2] @@ e2 :> [data |-> v1, id |-> i1])
+/\ deq = (d1 :> Busy)
+/\ enq = (e1 :> v2 @@ e2 :> v1)
+/\ after = ([data |-> v1, id |-> i1] :> {} @@ [data |-> v2, id |-> i2] :> {})
+/\ elts = {[data |-> v1, id |-> i1], [data |-> v2, id |-> i2]}
+State 5: <EndEnq(e2) line 57, col 14 to line 60, col 46 of module NQSpec>
+/\ adding = (e1 :> [data |-> v2, id |-> i2] @@ e2 :> NotAnElement)
+/\ deq = (d1 :> Busy)
+/\ enq = (e1 :> v2 @@ e2 :> Done)
+/\ after = ([data |-> v1, id |-> i1] :> {} @@ [data |-> v2, id |-> i2] :> {})
+/\ elts = {[data |-> v1, id |-> i1], [data |-> v2, id |-> i2]}
+State 6: <EndDeq(d1) line 67, col 14 to line 71, col 41 of module NQSpec>
+/\ adding = (e1 :> [data |-> v2, id |-> i2] @@ e2 :> NotAnElement)
+/\ deq = (d1 :> v1)
+/\ enq = (e1 :> v2 @@ e2 :> Done)
+/\ after = ([data |-> v2, id |-> i2] :> {})
+/\ elts = {[data |-> v2, id |-> i2]}
+Back to state 3: <BeginEnq(e2) line 49, col 16 to line 55, col 31 of module NQSpec>
+Finished checking temporal properties in 00s at <TIME>
+1049 states generated, 363 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 12.

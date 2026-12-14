@@ -1,0 +1,49 @@
+Warning: Declaring symmetry during liveness checking is dangerous. It might cause TLC to miss violations of the stated liveness properties. Please check liveness without symmetry defined.
+Implied-temporal checking--satisfiability problem has 6 branches.
+Computing initial states...
+Computed 2 initial states...
+Computed 4 initial states...
+Finished computing initial states: 8 states generated, with 2 of them distinct at <TIME>.
+Progress(10) at <TIME>: 779 states generated, 168 distinct states found, 0 states left on queue.
+Checking 6 branches of temporal properties for the complete state space with 1008 total distinct states at (<TIME>)
+Error: Temporal property prop_144172195414092000 was violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+/\ mem = (e :> a @@ f :> b)
+/\ ctl = (c :> "rdy" @@ d :> "rdy")
+/\ buf = (c :> NoVal @@ d :> NoVal)
+/\ memInt = <<c, NoVal>>
+State 2: <Req(c) line 35, col 11 to line 40, col 26 of module SymmetryLivenessTableau>
+/\ mem = (e :> a @@ f :> b)
+/\ ctl = (c :> "busy" @@ d :> "rdy")
+/\ buf = (c :> [op |-> "Rd", adr |-> e] @@ d :> NoVal)
+/\ memInt = <<c, [op |-> "Rd", adr |-> e]>>
+State 3: <Do(c) line 43, col 3 to line 51, col 21 of module SymmetryLivenessTableau>
+/\ mem = (e :> a @@ f :> b)
+/\ ctl = (c :> "done" @@ d :> "rdy")
+/\ buf = (c :> a @@ d :> NoVal)
+/\ memInt = <<c, [op |-> "Rd", adr |-> e]>>
+State 4: <Req(d) line 35, col 11 to line 40, col 26 of module SymmetryLivenessTableau>
+/\ mem = (e :> a @@ f :> b)
+/\ ctl = (c :> "done" @@ d :> "busy")
+/\ buf = (c :> a @@ d :> [op |-> "Rd", adr |-> f])
+/\ memInt = <<d, [op |-> "Rd", adr |-> f]>>
+State 5: <Do(d) line 43, col 3 to line 51, col 21 of module SymmetryLivenessTableau>
+/\ mem = (e :> a @@ f :> b)
+/\ ctl = (c :> "done" @@ d :> "done")
+/\ buf = (c :> a @@ d :> b)
+/\ memInt = <<d, [op |-> "Rd", adr |-> f]>>
+State 6: <Rsp(c) line 53, col 11 to line 56, col 35 of module SymmetryLivenessTableau>
+/\ mem = (e :> a @@ f :> b)
+/\ ctl = (c :> "rdy" @@ d :> "done")
+/\ buf = (c :> a @@ d :> b)
+/\ memInt = <<c, a>>
+State 7: <Req(c) line 35, col 11 to line 40, col 26 of module SymmetryLivenessTableau>
+/\ mem = (e :> a @@ f :> b)
+/\ ctl = (c :> "busy" @@ d :> "done")
+/\ buf = (c :> [op |-> "Rd", adr |-> e] @@ d :> b)
+/\ memInt = <<c, [op |-> "Rd", adr |-> e]>>
+Back to state 5: <Do(c) line 43, col 3 to line 51, col 21 of module SymmetryLivenessTableau>
+Finished checking temporal properties in 00s at <TIME>
+779 states generated, 168 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 10.

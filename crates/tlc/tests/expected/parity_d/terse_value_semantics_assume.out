@@ -1,0 +1,18 @@
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 167, col 25 to line 167, col 25 of module ValueSemanticsCases
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 169, col 25 to line 169, col 25 of module ValueSemanticsCases
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 168, col 25 to line 168, col 25 of module ValueSemanticsCases
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 177, col 25 to line 177, col 33 of module ValueSemanticsCases
+Warning: The EXCEPT was applied to non-existing fields of the value at
+line 230, col 35 to line 230, col 52 of module ValueSemanticsCases
+Computing initial states...
+Finished computing initial states: 0 distinct states generated at <TIME>.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+0 states generated, 0 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 0.

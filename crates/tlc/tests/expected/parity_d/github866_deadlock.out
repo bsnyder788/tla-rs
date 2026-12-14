@@ -1,0 +1,5 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Deadlock reached.
+Error: Failed to recover the initial state from its fingerprint.
+Error: This is probably a TLC bug(2 -686636423115914061).

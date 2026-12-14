@@ -1,0 +1,6 @@
+Error: Evaluating assumption line 5, col 8 to line 5, col 27 of module TerseCupEq failed.
+Attempted to enumerate S \cup T when S:
+{0}
+and T:
+Nat
+are not both enumerable

@@ -496,6 +496,13 @@ static FEATURES_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 static PLAIN_FP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static HAS_POSSIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// State fingerprints are plain (no symmetry reduction, no VIEW): equal
+/// fingerprints mean equal states.
+#[inline]
+pub(crate) fn plain_fp() -> bool {
+    PLAIN_FP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[inline]
 pub(crate) fn has_possible() -> bool {
     HAS_POSSIBLE.load(std::sync::atomic::Ordering::Relaxed)
@@ -849,8 +856,13 @@ fn get_trace0(
             k,
             fps[k],
         )?;
-        let (vals, ai) = found
-            .ok_or_else(|| EvalError::new("Failed to recover the state from its fingerprint."))?;
+        // ConcurrentTLCTrace/TLCTrace.getTrace: no successor of the previous
+        // state has the fingerprint (e.g. per-worker nondeterminism, as in
+        // Github866): TLC_FAILED_TO_RECOVER_INIT, TLC_BUG "2 <fp>" and
+        // System.exit(1).
+        let Some((vals, ai)) = found else {
+            fail_recover(spec, &format!("2 {}", fps[k] as i64), None)
+        };
         out.push(ReState {
             vals,
             label: actions[ai].location(spec),

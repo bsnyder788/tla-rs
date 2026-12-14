@@ -1,0 +1,3 @@
+Error: Evaluating assumption line 5, col 8 to line 5, col 26 of module TerseSubsetEq failed.
+Attempted to check equality of the set {{}, {1}, {2}, {1, 2}} with the value:
+Nat
