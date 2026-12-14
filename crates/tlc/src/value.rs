@@ -492,6 +492,101 @@ pub trait FcnFn: Send + Sync + std::fmt::Debug {
     fn keeps_lambda(&self) -> bool {
         false
     }
+    /// The domain and values (`FcnLambdaValue.toFcnRcd`), evaluated (no
+    /// caching, see [`FcnFn::cache`]).
+    fn fcn_parts(&self) -> VResult<(Vec<Value>, Vec<Value>)> {
+        lambda_parts(self)
+    }
+    /// The conversion cache of this function (`FcnLambdaValue.fcnRcd`), if
+    /// it has one and caching is enabled.
+    fn cache(&self) -> Option<&FcnCache> {
+        None
+    }
+}
+
+/// The memoized conversion of a lazily represented function: TLC converts a
+/// `FcnLambdaValue` once (`toFcnRcd` stores the `FcnRcdValue` in `fcnRcd`)
+/// and uses the result from then on. A failed conversion is not cached.
+#[derive(Debug, Default)]
+pub struct FcnCache {
+    /// [`Value::to_explicit_fcn`].
+    explicit: std::sync::OnceLock<Value>,
+}
+
+/// [`Value::to_explicit_fcn`] of a lazily represented function
+/// (`FcnLambdaValue.toFcnRcd`).
+#[inline(never)]
+fn lambda_to_explicit(fl: &dyn FcnFn) -> VResult<Value> {
+    let cache = fl.cache();
+    if let Some(v) = cache.and_then(|c| c.explicit.get()) {
+        return Ok(v.clone());
+    }
+    let interval = match fl.domain() {
+        Value::Interval(lo, hi) if lo <= hi => Some(*lo),
+        _ => None,
+    };
+    let (d, v) = fl.fcn_parts()?;
+    // FcnLambdaValue.toFcnRcd: over an IntervalValue, the FcnRcdValue keeps
+    // the interval.
+    let r = match interval {
+        Some(lo) if d.len() == v.len() && !v.is_empty() => make_interval_fcn(lo, v),
+        _ => make_fcn(d, v)?,
+    };
+    Ok(match cache {
+        Some(c) => c.explicit.get_or_init(|| r).clone(),
+        None => r,
+    })
+}
+
+/// [`Value::to_fcn_parts`] of a lazily represented function: the parts of
+/// its (cached) conversion if it has a cache, else evaluated in the order
+/// of the domain's enumeration.
+#[inline(never)]
+fn lambda_to_parts(f: &dyn FcnFn) -> VResult<(Vec<Value>, Vec<Value>)> {
+    if f.cache().is_some() {
+        return Ok(lambda_to_explicit(f)?.to_fcn_parts()?.unwrap_or_default());
+    }
+    f.fcn_parts()
+}
+
+/// A function's parts sorted by domain element: computed, or borrowed from
+/// the (normalized) cached conversion of a lazily represented function.
+enum SortedParts {
+    Owned(Vec<Value>, Vec<Value>),
+    Fcn(VArc<Fcn>),
+}
+
+impl SortedParts {
+    fn parts(&self) -> (&[Value], &[Value]) {
+        match self {
+            SortedParts::Owned(d, v) => (d, v),
+            SortedParts::Fcn(f) => match &f.domain {
+                FcnDomain::Values(d) => (d, &f.values),
+                FcnDomain::Interval(..) => unreachable!("SortedParts::Fcn has a Values domain"),
+            },
+        }
+    }
+}
+
+/// `a`'s function parts sorted by domain element (`sort_fcn`); a lazily
+/// represented function with a conversion cache is converted (once) first,
+/// and the normalized domain of its `FcnRcdValue` is used as it is.
+#[inline(never)]
+fn sorted_fcn_parts(a: &Value) -> VResult<SortedParts> {
+    if let Value::FcnLambda(f) = a {
+        if f.cache().is_some() {
+            let e = lambda_to_explicit(&***f)?;
+            if let Value::Fcn(fr) = &e {
+                if matches!(fr.domain, FcnDomain::Values(_)) {
+                    return Ok(SortedParts::Fcn(fr.clone()));
+                }
+            }
+            let (d, v) = sort_fcn_parts(&e)?;
+            return Ok(SortedParts::Owned(d, v));
+        }
+    }
+    let (d, v) = sort_fcn_parts(a)?;
+    Ok(SortedParts::Owned(d, v))
 }
 
 /// Operator values (LAMBDA, operators passed as arguments).
@@ -1493,9 +1588,8 @@ impl Value {
                 ),
                 FcnDomain::Values(d) => ((**d).clone(), f.values.clone()),
             }),
-            Value::FcnLambda(f) => {
-                Some(lambda_parts(&***f)?)
-            }
+            // A cached conversion (`fcnRcd`, normalized) is used as Java does.
+            Value::FcnLambda(f) => Some(lambda_to_parts(&***f)?),
             _ => None,
         })
     }
@@ -1503,19 +1597,7 @@ impl Value {
     /// Normalize a function-like value to an explicit `Fcn`/`Tuple`/`Record`.
     pub fn to_explicit_fcn(&self) -> VResult<Value> {
         match self {
-            Value::FcnLambda(fl) => {
-                let interval = match fl.domain() {
-                    Value::Interval(lo, hi) if lo <= hi => Some(*lo),
-                    _ => None,
-                };
-                let (d, v) = lambda_parts(&***fl)?;
-                // FcnLambdaValue.toFcnRcd: over an IntervalValue, the
-                // FcnRcdValue keeps the interval.
-                match interval {
-                    Some(lo) if d.len() == v.len() && !v.is_empty() => Ok(make_interval_fcn(lo, v)),
-                    _ => make_fcn(d, v),
-                }
-            }
+            Value::FcnLambda(fl) => lambda_to_explicit(&***fl),
             _ => Ok(self.clone()),
         }
     }
@@ -1674,10 +1756,8 @@ impl Value {
                 if let Some(r) = fcn_dom_mismatch(a, b)? {
                     return Ok(r);
                 }
-                let (d1, v1) = a.to_fcn_parts()?.unwrap();
-                let (d2, v2) = b.to_fcn_parts()?.unwrap();
-                let (d1, v1) = sort_fcn(d1, v1)?;
-                let (d2, v2) = sort_fcn(d2, v2)?;
+                let (p1, p2) = (sorted_fcn_parts(a)?, sorted_fcn_parts(b)?);
+                let ((d1, v1), (d2, v2)) = (p1.parts(), p2.parts());
                 if d1.len() != d2.len() {
                     return Ok(false);
                 }
@@ -1817,8 +1897,8 @@ impl Value {
                 Ok(Ordering::Equal)
             }
             (a, b) if a.is_fcn_like() && b.is_fcn_like() => {
-                let (d1, v1) = sort_fcn_parts(a)?;
-                let (d2, v2) = sort_fcn_parts(b)?;
+                let (p1, p2) = (sorted_fcn_parts(a)?, sorted_fcn_parts(b)?);
+                let ((d1, v1), (d2, v2)) = (p1.parts(), p2.parts());
                 if v1.len() != v2.len() {
                     return Ok(v1.len().cmp(&v2.len()));
                 }
@@ -4845,7 +4925,7 @@ fn to_tuple(v: &Value) -> VResult<Option<VArc<Vec<Value>>>> {
 }
 
 /// A lazy function's domain and values (`FcnLambdaValue.toFcnRcd`), evaluated.
-fn lambda_parts(f: &dyn FcnFn) -> VResult<(Vec<Value>, Vec<Value>)> {
+pub(crate) fn lambda_parts<F: FcnFn + ?Sized>(f: &F) -> VResult<(Vec<Value>, Vec<Value>)> {
     // FcnLambdaValue.toFcnRcd sizes the domain first.
     f.domain().set_size()?;
     let d = f.domain().to_set_vec()?;

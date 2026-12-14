@@ -292,3 +292,11 @@ fn post_condition_workers() {
 fn inst_subst() {
     check("inst_subst", "InstSubst", "InstSubst");
 }
+
+/// A lazily represented function is converted once (`FcnLambdaValue.toFcnRcd`
+/// caches the `FcnRcdValue`): the `Print` in its body runs once per element,
+/// however often the function is compared, printed or applied after that.
+#[test]
+fn lambda_cache() {
+    check("lambda_cache", "LambdaCache", "LambdaCache");
+}

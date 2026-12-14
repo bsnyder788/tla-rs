@@ -926,6 +926,9 @@ struct LambdaFcn {
     /// A recursive function definition: applying it checks the remaining
     /// stack (`crate::stack`).
     recursive: bool,
+    /// `FcnLambdaValue.fcnRcd`: the converted function (not with hooks,
+    /// whose observable per-evaluation effects stay as they are).
+    cache: crate::value::FcnCache,
 }
 
 impl FcnFn for LambdaFcn {
@@ -1009,6 +1012,33 @@ impl FcnFn for LambdaFcn {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+    /// `FcnLambdaValue.toFcnRcd` evaluates the body for each element of the
+    /// domain (without `apply`'s domain checks).
+    fn fcn_parts(&self) -> VResult<(Vec<Value>, Vec<Value>)> {
+        if !self.excepts.is_empty()
+            || self.memo.is_some()
+            || !self.bounds.iter().all(|b| matches!(b, BoundIr::Names(..)))
+        {
+            return crate::value::lambda_parts(self);
+        }
+        // FcnLambdaValue.toFcnRcd sizes the domain first.
+        self.domain.set_size()?;
+        let d = self.domain.to_set_vec()?;
+        if self.recursive {
+            crate::stack::check()?;
+        }
+        let mut vals = Vec::with_capacity(d.len());
+        for x in d.iter() {
+            vals.push(self.eval_body(x)?);
+        }
+        Ok(((*d).clone(), vals))
+    }
+    fn cache(&self) -> Option<&crate::value::FcnCache> {
+        if HOOKS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            return None;
+        }
+        Some(&self.cache)
+    }
     fn apply(&self, arg: &Value) -> VResult<Value> {
         if self.recursive {
             crate::stack::check()?;
@@ -1018,6 +1048,22 @@ impl FcnFn for LambdaFcn {
                 return Ok(v.clone());
             }
         }
+        self.check_arg(arg)?;
+        if let Some(m) = &self.memo {
+            for (k, v) in m.iter() {
+                if k.equals(arg)? {
+                    return Ok(v.clone());
+                }
+            }
+        }
+        self.eval_body(arg)
+    }
+}
+
+impl LambdaFcn {
+    /// The body with the parameters bound to `arg`.
+    #[inline]
+    fn eval_body(&self, arg: &Value) -> VResult<Value> {
         let s0 = self
             .s0
             .as_ref()
@@ -1030,14 +1076,6 @@ impl FcnFn for LambdaFcn {
             .unwrap_or(StateView::None);
         let mut ctx = Ctx::new(&self.spec, s0, s1);
         ctx.primed = self.primed;
-        self.check_arg(arg)?;
-        if let Some(m) = &self.memo {
-            for (k, v) in m.iter() {
-                if k.equals(arg)? {
-                    return Ok(v.clone());
-                }
-            }
-        }
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
         let body = || {
             let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
@@ -1098,6 +1136,7 @@ pub fn lambda_memoized(v: &Value) -> Option<VResult<Value>> {
         keep_lazy: l.keep_lazy,
         memo: Some(Arc::new(memo)),
         recursive: l.recursive,
+        cache: Default::default(),
     })))
 }
 
@@ -1706,6 +1745,7 @@ fn make_lambda_fcn(
         keep_lazy: hooks & HOOK_COVERAGE != 0 && KEEP_LAZY.with(|k| k.get()),
         memo: None,
         recursive,
+        cache: Default::default(),
     }))
     .and_then(|v| {
         if hooks & HOOK_EAGER != 0 {
@@ -1755,6 +1795,7 @@ fn lambda_with_control(l: &LambdaFcn, keep_lazy: bool) -> Value {
         keep_lazy,
         recursive: l.recursive,
         memo: l.memo.clone(),
+        cache: Default::default(),
     })
 }
 
@@ -4481,6 +4522,7 @@ fn except_update(
                         keep_lazy: l.keep_lazy,
                         memo: l.memo.clone(),
                         recursive: l.recursive,
+                        cache: Default::default(),
                     });
                     Ok(true)
                 }

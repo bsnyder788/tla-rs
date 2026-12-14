@@ -185,6 +185,21 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `FcnLambdaValue` with excepts, whose string ignores them). Without
   `-terse`, a lazy function whose `toFcnRcd` fails (infinite domain) prints
   symbolically too, also with `Print`/`ToString`.
+* **`FcnLambdaValue.toFcnRcd` is computed once.** Java stores the
+  converted `FcnRcdValue` in the lazy function (`fcnRcd`) and uses it for
+  every later equality, comparison, fingerprint, `toString` and
+  `toFcnRcd`; the conversion iterates the domain and evaluates the body
+  without `apply`'s per-element domain checks. The port does the same: a
+  lazy function (`eval::LambdaFcn`) memoizes `Value::to_explicit_fcn`
+  (`value::FcnCache`; a failed conversion is not cached), equality and
+  `compareTo` sort the cached conversion's parts, `to_fcn_parts` takes them
+  from it, and `FcnFn::fcn_parts` evaluates the body directly for the
+  domain's elements (excepts, debugger memo and tuple parameters go through
+  `apply`). So the `Print` in such a body runs once per element, as in Java
+  (`parity_batch_a::lambda_cache`), and `LambdaDef = LambdaDef` in a
+  per-state invariant (Github1445g) no longer re-evaluates the function.
+  `apply` of a converted function still evaluates the body (Java:
+  `fcnRcd.apply`), see "Known divergences".
 * **Configuration substitutions `c <- d` re-evaluate `d`.** TLC sets the
   tool object of `c` (a constant, or a definition for `Foo <- Bar` and
   `[M] Foo <- Bar`) to `d`'s `OpDefNode`, and `Tool.evalAppl` evaluates
@@ -1902,8 +1917,12 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   (`constrained`, the `IsNotInModel` states, is supported);
   `class,...` state writers are not supported.
 * Debugger: see "Debugger" for the stepping differences.
-* `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
-  is ignored).
+* The `toFcnRcd` cache of a lazy function (see "Parity rules") is not used
+  with evaluation hooks (`-coverage`, `-debugger`, the `CallStackTool`
+  replay, the REPL), whose per-evaluation counts/frames stay as before, and
+  `f[x]` of an already converted lazy function evaluates the body again
+  (Java looks `x` up in `fcnRcd`: its `Print`s do not run again and an
+  argument outside the domain gets `FcnRcdValue.apply`'s message).
 * Formatter: an exception inside a construct handler is logged with Java's
   message for index errors (e.g. `∈` in a quantifier bound makes
   `QuantBoundConstruct` fail and fall back, as in Java); for `null` heir
