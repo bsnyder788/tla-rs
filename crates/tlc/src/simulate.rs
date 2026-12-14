@@ -1803,8 +1803,6 @@ impl<'a, 'm> Worker<'a, 'm> {
     }
 }
 
-/// `Simulator.isNonContinuableError`: errors that end the simulation even
-/// with `-continue` (they likely indicate a bug in the spec).
 /// `Simulator.EXPERIMENTAL_LIVENESS_SIMULATION` (the Java system property
 /// `tlc2.tool.Simulator.experimentalLiveness`): each worker checks the
 /// liveness of a behavior with its own `LiveCheck` (`LiveCheck.checkTrace`)
@@ -1815,6 +1813,8 @@ fn experimental_live(live: Option<&LiveCheck>) -> Option<LiveCheck> {
     live.filter(|_| on).map(LiveCheck::new_like)
 }
 
+/// `Simulator.isNonContinuableError`: errors that end the simulation even
+/// with `-continue` (they likely indicate a bug in the spec).
 fn is_non_continuable_error(code: i32) -> bool {
     code == ec::TLC_INVARIANT_EVALUATION_FAILED
         || code == ec::TLC_ACTION_PROPERTY_EVALUATION_FAILED
