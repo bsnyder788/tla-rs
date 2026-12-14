@@ -217,6 +217,21 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `April29dMC`, whose Java tests are `@Ignore`d as "symmetry is incorrectly
   handled by TLC with liveness checking": the port reproduces that output).
   Tests: `tests/parity_batch_d.rs`.
+* **`FcnLambdaValue.toFcnRcd` is computed once.** Java stores the
+  converted `FcnRcdValue` in the lazy function (`fcnRcd`) and uses it for
+  every later equality, comparison, fingerprint, `toString` and
+  `toFcnRcd`; the conversion iterates the domain and evaluates the body
+  without `apply`'s per-element domain checks. The port does the same: a
+  lazy function (`eval::LambdaFcn`) memoizes `Value::to_explicit_fcn`
+  (`value::FcnCache`; a failed conversion is not cached), equality and
+  `compareTo` sort the cached conversion's parts, `to_fcn_parts` takes them
+  from it, and `FcnFn::fcn_parts` evaluates the body directly for the
+  domain's elements (excepts, debugger memo and tuple parameters go through
+  `apply`). So the `Print` in such a body runs once per element, as in Java
+  (`parity_batch_a::lambda_cache`), and `LambdaDef = LambdaDef` in a
+  per-state invariant (Github1445g) no longer re-evaluates the function.
+  `apply` of a converted function still evaluates the body (Java:
+  `fcnRcd.apply`), see "Known divergences".
 * **Configuration substitutions `c <- d` re-evaluate `d`.** TLC sets the
   tool object of `c` (a constant, or a definition for `Foo <- Bar` and
   `[M] Foo <- Bar`) to `d`'s `OpDefNode`, and `Tool.evalAppl` evaluates
@@ -1105,6 +1120,27 @@ the TLA+ definition like the Java overrides); without the CommunityModules on
 `tlcplain`, `tlcTESpec`, `tlcaction` are byte-identical to Java's
 (`tests/counterexample.rs`); `tlc` files are equivalent (see below).
 
+Values read by `readExternal` (`-loadTrace tlc` via `_TLCTraceDeserialize`;
+the port also reads recovered queue states this way, where the recovered
+intern table makes the check a no-op) and over the distributed wire carry
+strings re-interned under this process's tokens, so the order in which the
+writer listed a set's elements (or a function's domain) as normalized need
+not be sorted here. Java's `SetEnumValue.createFromExternal` and
+`FcnRcdValue.createFromExternal` trust the writer's flag anyway (only
+`RecordValue.createFromExternal` drops it); a port `Value::Set` /
+`FcnDomain::Values` must be sorted (merge-based `\cap`/`\cup`/`\`,
+`find_in_sorted`, equality and fingerprints rely on it), so `vos.rs` checks
+the order of such a set or domain (one comparison per element) and reads it
+as unnormalized when it is not sorted. Before, `vars \cap DOMAIN
+_TLCState(level)` in `_TLCTraceConstraint` could drop variables when the
+dump and load runs interned the variable names in different orders, so the
+replay pinned only some variables (`dump_load_trace::
+load_trace_tlc_with_different_intern_order`; this also made
+`test_safety_die_hard_alias_sup_dump_load_trace_tlc_auto_workers` fail ~2%
+of runs). Java avoids that particular case because its `SetEnumValue.cap`
+iterates the read set and binary-searches the local one; see "Intentional
+divergences (Java bugs, not replicated)" for what Java gets wrong instead.
+
 The test harness passes `-dump dot <tmp>/<test>.dot` and `-dumpTrace json
 <tmp>/<test>.json` like `ModelCheckerTestCase` (unless the test overrides
 `doDump()`/`doDumpTrace()`) and deletes both files after the run (writing the
@@ -1309,7 +1345,12 @@ maximum block size is halved; any other failure is
 are re-queued; the keep-alive timers of server and workers (10 s, then
 every 60 s) detect silent peers. At the end the server prints each worker's
 statistics, exits the workers (`..., work completed at: <Date> Computed: n
-and a cache hit ratio of r, Thank you!`), reports success
+and a cache hit ratio of r, Thank you!`; the worker replies to the exit
+call before it counts its process latch down. Java counts down inside the
+RMI call but `awaitTermination()` then sleeps 10 s, so the reply always
+arrives; the port doesn't sleep, and replying first keeps the last worker
+thread from ending the process before its reply is written, which would
+make the server print "Ignoring attempt to exit dead worker"), reports success
 (`reportSuccess(distinct, checkFPs(), statesSeen)`), the summary, and exits
 the fingerprint sets (`<host>, work completed. Thank you!`). "States
 generated" is Java's `workerStatesGenerated + statesSeen`, where each call
@@ -1957,8 +1998,12 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   (`constrained`, the `IsNotInModel` states, is supported);
   `class,...` state writers are not supported.
 * Debugger: see "Debugger" for the stepping differences.
-* `Value::to_fcn_rcd` has no per-value conversion cache (Java's `assertSame` test
-  is ignored).
+* The `toFcnRcd` cache of a lazy function (see "Parity rules") is not used
+  with evaluation hooks (`-coverage`, `-debugger`, the `CallStackTool`
+  replay, the REPL), whose per-evaluation counts/frames stay as before, and
+  `f[x]` of an already converted lazy function evaluates the body again
+  (Java looks `x` up in `fcnRcd`: its `Print`s do not run again and an
+  argument outside the domain gets `FcnRcdValue.apply`'s message).
 * Formatter: an exception inside a construct handler is logged with Java's
   message for index errors (e.g. `∈` in a quantifier bound makes
   `QuantBoundConstruct` fail and fall back, as in Java); for `null` heir
@@ -2004,6 +2049,13 @@ terminates as TLC does for other fatal errors.
   reports "TLC threw an unexpected exception" instead of the counterexample.
   The port prints the counterexample (the ALIAS of the first state evaluated
   without a successor), as model checking does.
+* A set of strings or model values (or a function with such a domain) read
+  by `readExternal` whose writer's normalized order is not sorted under the
+  reader's intern tokens: Java keeps `isNorm` set, so it prints the set in
+  the writer's order, binary-searches it in `\in` (wrong answers), and
+  compares/fingerprints it in the stale order (unequal to the same set built
+  locally). The port re-normalizes it on read (see "Counterexamples,
+  -dumpTrace and -loadTrace"), so it behaves like a locally built set.
 
 ## Benchmarks
 

@@ -666,3 +666,67 @@ fn test_safety_die_hard_alias_sup_dump_load_trace_json_auto_workers() {
 fn test_safety_die_hard_alias_sup_dump_load_trace_tlc_auto_workers() {
     alias("DieHardAliasSup.cfg", "tlc", "auto");
 }
+
+/// Regression (not a Java test): the trace file's `vars` set of strings was
+/// normalized under the dump run's intern tokens. The load run interns the
+/// variable names in the opposite order, so that set is not sorted there;
+/// trusting the writer's isNorm made `vars \cap DOMAIN _TLCState(level)` drop
+/// variables and the replay pinned only some of them (state 2 then came out
+/// as `aa = 0, bb = 0`). Every variable of every state must be replayed.
+#[test]
+fn load_trace_tlc_with_different_intern_order() {
+    let temp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("dump-load-test")
+        .join("load_trace_tlc_with_different_intern_order");
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).unwrap();
+    let spec = |name: &str, vars: &str, next: &str| {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Naturals\nVARIABLES {vars}\n\
+             Init == aa = 0 /\\ bb = 0 /\\ nn = 0\n\
+             Next == nn < 3 /\\ nn' = nn + 1 /\\ {next}\n\
+             Inv == ~(nn = 3 /\\ aa = 1 /\\ bb = 1)\n====\n"
+        );
+        std::fs::write(temp.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            temp.join(format!("{name}.cfg")),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+        )
+        .unwrap();
+    };
+    // The dump spec only allows the alternating behavior; the load spec
+    // allows any values, so only the trace constraint forces the dump's path.
+    spec("DumpOrd", "nn, bb, aa", "aa' = 1 - aa /\\ bb' = 1 - bb");
+    spec(
+        "LoadOrd",
+        "aa, bb, nn",
+        "aa' \\in {0, 1} /\\ bb' \\in {0, 1}",
+    );
+    let tf = temp.join("DumpOrd.tlc").to_string_lossy().to_string();
+    let dump = run_tlc(
+        &temp,
+        &temp.join("meta_dump"),
+        "DumpOrd.tla",
+        "1",
+        &[],
+        &["-dumpTrace", "tlc", &tf],
+    );
+    let load = run_tlc(
+        &temp,
+        &temp.join("meta_load"),
+        "LoadOrd.tla",
+        "1",
+        &[],
+        &["-loadTrace", "tlc", &tf],
+    );
+    assert_eq!(dump.exit_code, ec::exit_status::VIOLATION_SAFETY);
+    assert_eq!(load.exit_code, ec::exit_status::VIOLATION_SAFETY);
+    let (d, l) = (dump.trace(), load.trace());
+    assert_eq!(d.len(), 4);
+    assert_eq!(parse_state(&d[1].1)["aa"], "1");
+    for (i, (a, b)) in d.iter().zip(l.iter()).enumerate() {
+        assert_eq!(parse_state(&a.1), parse_state(&b.1), "state {}", i + 1);
+    }
+    assert_eq!(d.len(), l.len());
+    let _ = std::fs::remove_dir_all(&temp);
+}
