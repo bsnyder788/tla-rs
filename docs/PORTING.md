@@ -576,21 +576,32 @@ Tests: `tests/strict_output.rs` (the cases in `tests/strict_output`, with and
 without `-tool`, against Java's output recorded by
 `scripts/record_strict_output.py` in `tests/expected/strict`).
 
-Strict totals on `tests/test-model` (2026-12-14, same/diff/java-timeout;
-before these fixes every spec differed in strict mode): default 517/32/3,
-`-tool` 516/32/4, `-simulate num=100 -depth 50 -seed 1` 517/26/9, `-terse`
-510/39/3; the strict differences are exactly the lenient ones plus
-timing-dependent periodic progress lines. Remaining classes (all also in
-lenient mode): periodic progress/liveness-check lines and timeouts of long
-runs under load; unseeded `RandomElement`/`RandomSubset` (`RandomElement*`,
-`RandomSubset*`, `Github648`); SYMMETRY liveness counterexamples
-(`symmetry/*`); `EmptySubsetEq` ("unable to fingerprint"); Java `.class`
+Strict totals on `tests/test-model` (same/diff/java-timeout): 2026-12-14
+before the cfg-less specs were added, default 517/32/3, `-tool` 516/32/4,
+`-simulate num=100 -depth 50 -seed 1` 517/26/9, `-terse` 510/39/3; rerun of
+the default mode on main d1f0a65 (615 specs, `--jobs 3 --timeout 300`)
+585/25/5. The strict differences are exactly the lenient ones plus
+timing-dependent periodic progress lines. Remaining differences of the
+default mode, by class: periodic progress lines and periodic liveness checks
+of long runs, whose position depends on speed (the port explores more
+before the first one; a liveness violation found by a periodic check then
+reports other counts): `Github1445`, `Github1445e`, `Github1445g`,
+`EWD840/MC06`, `EWD998/EWD998`, `EWD998/EWD998Chan`, `VoteProof/MC`,
+`SingleLaneBridge/MC`, `SpanningTree/SpanTreeRandom`, `acp/ACP_SB_TLC`,
+`nbacg_guer01`, `pcal/Detlefs`, `pcal/MacroQuicksort`,
+`pcal/MacroRealQuicksort`, `pcal/PcalPaxos`; unseeded
+`RandomElement`/`RandomSubset` (`RandomElement*`, `RandomSubset*`,
+`Github648`); `EmptySubsetEq` ("unable to fingerprint"); Java `.class`
 overrides (`UserModuleOverride`); the recursion depth of a
-StackOverflowError (`CyclicRedefineSubAction`); `suite/test61` (Java bug);
-in `-simulate`, the number of generated states of some runs and the
-AliasLasso/AliasStuttering NPE (intentional); in `-terse`, `Github696`,
-`LazySetPredDiskStateQueueb`, `ValueSemanticsAssume`,
-`ModulesW_ValueSemanticsAssume`.
+StackOverflowError (`CyclicRedefineSubAction`); `suite/test61` (a port bug,
+see "Known divergences"); Java timeouts (`Github602`, `EWD840/MC`,
+`checkpoint/InfiniteStateSpace`, `debug/Debug05`,
+`SpanningTree/SpanTreeTest5Nodes`). The SYMMETRY liveness counterexamples
+(`symmetry/*`) are identical now. In `-simulate` (earlier run): the number of
+generated states of some runs and the AliasLasso/AliasStuttering NPE (see
+"Intentional divergences"); in `-terse`: `LazySetPredDiskStateQueueb` (rechecked on d1f0a65;
+`Github696`, `ValueSemanticsAssume` and `ModulesW_ValueSemanticsAssume` are
+identical now).
 
 ## Status / roadmap
 
