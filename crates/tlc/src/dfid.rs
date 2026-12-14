@@ -2,7 +2,6 @@
 //! `DFIDWorker` and `tlc2.tool.fp.dfid.MemFPIntSet`). Single worker only,
 //! no liveness checking (like TLC).
 
-use crate::varc::VArc;
 use crate::checker::{
     error_text, probability_to_string, state_to_string, trace_state_string, Model,
 };
@@ -13,6 +12,7 @@ use crate::eval::{eval_bool, runtime, Ctx, Env, StateView};
 use crate::jrandom::RandomGenerator;
 use crate::mp;
 use crate::value::{EvalError, VResult, Value};
+use crate::varc::VArc;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 

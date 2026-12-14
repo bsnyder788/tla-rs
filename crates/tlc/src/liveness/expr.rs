@@ -2,12 +2,12 @@
 //! subclasses `LNBool`, `LNState{AST,Enabled}`, `LNAction`, `LNNeg`, `LNConj`,
 //! `LNDisj`, `LNAll`, `LNEven`, `LNNext`).
 
-use crate::varc::VArc;
 use crate::compile::Spec;
 use crate::ec;
 use crate::eval::{eval, Ctx, Env, Slot, StateView, Thunk};
 use crate::ir::IrRef;
 use crate::value::{EvalError, VResult, Value};
+use crate::varc::VArc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 

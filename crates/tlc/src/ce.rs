@@ -13,11 +13,11 @@
 //! the edge that closes the lasso. Both sets are empty if TLC found no
 //! violation.
 
-use crate::varc::VArc;
 use crate::checker::{features, Action, Shown};
 use crate::compile::Spec;
 use crate::ec;
 use crate::value::*;
+use crate::varc::VArc;
 use std::cell::RefCell;
 
 /// One state of a counterexample trace (`TLCStateInfo`).

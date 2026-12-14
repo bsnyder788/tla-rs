@@ -1,12 +1,12 @@
 //! Expression evaluator (port of `tlc2.tool.impl.Tool.eval*` and the builtin
 //! modules in `tlc2.module`).
 
-use crate::varc::VArc;
 use crate::builtins::Bi;
 use crate::compile::Spec;
 use crate::ec;
 use crate::ir::*;
 use crate::value::*;
+use crate::varc::VArc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // ------------------------------------------------------------------ env
@@ -2571,7 +2571,10 @@ pub mod callstack {
         for op in &spec.ops {
             if let (Some((_, sp, m)), Some(b)) = (&op.inst_action, &op.body) {
                 if op.fcn.is_none() {
-                    map.insert(std::sync::Arc::as_ptr(b) as *const u8 as usize, frame(*sp, *m));
+                    map.insert(
+                        std::sync::Arc::as_ptr(b) as *const u8 as usize,
+                        frame(*sp, *m),
+                    );
                 }
             }
         }
@@ -2685,9 +2688,9 @@ pub mod callstack {
 /// a value that has a source becomes a `FingerprintException` whose trace
 /// lists the sources of the values it propagated through.
 pub mod fpsrc {
-    use crate::varc::VArc;
     use super::{IrKind, IrRef, Value};
     use crate::builtins::Bi;
+    use crate::varc::VArc;
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -3121,8 +3124,7 @@ fn eval_cov_inner(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
         }
         // OPCODE_fa: the function is evaluated with EvalControl.KeepLazy.
         FunApp(f, a) if !matches!(f.kind, RecFcn(_)) => {
-            if (HOOKS.load(std::sync::atomic::Ordering::Relaxed)
-                & (HOOK_CALLSTACK | HOOK_DEBUG))
+            if (HOOKS.load(std::sync::atomic::Ordering::Relaxed) & (HOOK_CALLSTACK | HOOK_DEBUG))
                 == HOOK_DEBUG
             {
                 // Tool.evalAppl OPCODE_fa: the function first, then the argument.
@@ -5004,7 +5006,10 @@ fn eval_lazy_builtin(ctx: &Ctx, b: Bi, args: &[IrRef], env: &Env) -> Option<VRes
                     // `TLC.Assert`: `Values.ppr(v2.toString())` for every value, so a string
                     // prints as a literal, with `"` and `\` escaped.
                     let out = eval(ctx, &args[1], env)?;
-                    Err(EvalError::code(ec::TLC_VALUE_ASSERT_FAILED, vec![ppr(&out)]))
+                    Err(EvalError::code(
+                        ec::TLC_VALUE_ASSERT_FAILED,
+                        vec![ppr(&out)],
+                    ))
                 }
                 v => Err(crate::modules::arg_err("first", "Assert", "boolean", &v)),
             }
@@ -5098,7 +5103,11 @@ fn eval_builtin_general(ctx: &Ctx, ir: &IrRef, b: Bi, args: &[IrRef], env: &Env)
             eval_builtin_slice(ctx, ir, b, &vals)
         }
         [a0, a1, a2] => {
-            let vals = [eval(ctx, a0, env)?, eval(ctx, a1, env)?, eval(ctx, a2, env)?];
+            let vals = [
+                eval(ctx, a0, env)?,
+                eval(ctx, a1, env)?,
+                eval(ctx, a2, env)?,
+            ];
             eval_builtin_slice(ctx, ir, b, &vals)
         }
         _ => {

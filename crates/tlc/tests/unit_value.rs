@@ -846,7 +846,10 @@ mod initialize_value_test {
         let vec = vec![int(42), int(23), int(4711), int(1)];
         let a_val = Value::set_enum(vec.clone(), false);
         let b_val = Value::set_enum(vec, false);
-        let rcdv = Value::Record(tlc::varc::VArc::new(Record::new(vec![b, a], vec![b_val, a_val])));
+        let rcdv = Value::Record(tlc::varc::VArc::new(Record::new(
+            vec![b, a],
+            vec![b_val, a_val],
+        )));
         let values = |r: &Value| match r {
             Value::Record(r) => r.values.clone(),
             _ => panic!(),

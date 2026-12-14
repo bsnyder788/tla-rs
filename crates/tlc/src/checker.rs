@@ -4297,7 +4297,8 @@ impl Checker {
                 started = true;
                 sh.queue.start(wid == 0, batch, &mut inbox)
             } else if let Some(p) = &mut self.par {
-                p.sh.queue.exchange_batch(&mut p.out, flushed, batch, &mut inbox)
+                p.sh.queue
+                    .exchange_batch(&mut p.out, flushed, batch, &mut inbox)
             } else {
                 sh.queue.dequeue_batch(batch, &mut inbox)
             };
@@ -4324,8 +4325,7 @@ impl Checker {
                 // Flush a full buffer, or right away while another worker
                 // waits for states (Java enqueues every successor at once).
                 if self.par.as_ref().is_some_and(|p| {
-                    p.out.len() >= DEQUEUE_BATCH
-                        || (!p.out.is_empty() && p.sh.queue.has_waiting())
+                    p.out.len() >= DEQUEUE_BATCH || (!p.out.is_empty() && p.sh.queue.has_waiting())
                 }) {
                     self.flush_successors();
                     flushed = true;

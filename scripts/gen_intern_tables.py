@@ -183,6 +183,9 @@ def main():
     lines.append('];')
     lines.append('')
     open(OUT, 'w', encoding='utf-8').write('\n'.join(lines))
+    # The layout above is not rustfmt's (short tables fit on one line): format
+    # it so the checked-in file is rustfmt-clean.
+    subprocess.run(['rustfmt', '--edition', '2021', OUT], check=True)
     print(f'wrote {os.path.relpath(OUT, ROOT)}')
 
 

@@ -2,3 +2,5 @@ target/
 *.st/
 states/
 target-*/
+__pycache__/
+*.pyc

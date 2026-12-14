@@ -224,7 +224,10 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   `SymmetryLivenessTableauMC`, and the violations of `April22MC` and
   `April29dMC`, whose Java tests are `@Ignore`d as "symmetry is incorrectly
   handled by TLC with liveness checking": the port reproduces that output).
-  Tests: `tests/parity_batch_d.rs`.
+  Tests: `tests/parity_batch_d.rs`. Any change to liveness checking under
+  SYMMETRY must rerun `lazy_state_values::symmetry_and_liveness` and the
+  `symmetry/*` specs of `scripts/diff_vs_java.py` (e.g.
+  `scripts/diff_vs_java.py crates/tlc/tests/test-model/symmetry`).
 * **`FcnLambdaValue.toFcnRcd` is computed once.** Java stores the
   converted `FcnRcdValue` in the lazy function (`fcnRcd`) and uses it for
   every later equality, comparison, fingerprint, `toString` and
@@ -591,14 +594,17 @@ AliasLasso/AliasStuttering NPE (intentional); in `-terse`, `Github696`,
 
 ## Status / roadmap
 
-Last updated 2026-11-18.
+Last updated 2026-12-14.
 
 - [x] Lexer/parser: port of SANY's grammar incl. Unicode, proofs, subexpression
-      selectors; 668/672 test-model files parse (the 4 rejects are rejected by SANY too)
+      selectors; every test-model file that SANY accepts parses (the 4 rejects,
+      `SANY_REJECTS` in `crates/tla-front/tests/test_model.rs`, are rejected by
+      SANY too)
 - [x] SANY semantic analysis: name resolution, a port of `Generator` (semantic graph,
       subexpression selectors, labels, LET RECURSIVE) and of `levelCheck` (all level
-      errors incl. Leibniz checks). 630/632 test-model files give output identical to
-      Java SANY. Details and remaining gaps in `docs/SANY_STATUS.md`
+      errors incl. Leibniz checks). All test-model files but 2 give output
+      identical to Java SANY (686 of 688, `scripts/compare_xml.py`). Details and remaining gaps in
+      `docs/SANY_STATUS.md`
 - [x] Values, FP64 fingerprints, ordering, normalization (incl. Java's `isNorm`
       tracking for set literals), printing, pretty-printer, `-terse`
       (`TLCGlobals.expand = false`)
@@ -633,7 +639,8 @@ Last updated 2026-11-18.
       86 specs in `test-model/pcal` (`scripts/compare_pcal.py`); 80/83 ported tests
       pass, the other 3 are excluded by Java's own build
 - [x] Trace-explorer spec generation (SpecTE): output byte-identical to Java apart
-      from the timestamp; the binary `.bin` trace (`_TLCTrace`) is not written yet
+      from the timestamp; the binary `<TE spec>.bin` trace (Java's `_TLCTraceSilent`
+      postcondition) is not written yet, see "Known divergences"
 - [x] `TLCExt!CounterExample` / `ToTrace` (`ce.rs`), `-postCondition Module!Op`,
       `-dumpTrace <format> <file>` and `-loadTrace json|tlc <file>`, see
       "Counterexamples, -dumpTrace and -loadTrace" below
@@ -701,7 +708,7 @@ Last updated 2026-11-18.
       `tlc TLCWorkerAndFPSet`) with its own TCP protocol instead of RMI, see
       "Distributed TLC" below
 - [x] SANY XML exporter (`tlc XMLExporter`, `tla_front::xml`): output
-      byte-identical to `java tla2sany.xml.XMLExporter` for all 615 test-model
+      byte-identical to `java tla2sany.xml.XMLExporter` for all 622 test-model
       specs Java exports (also with `-t`, `-r`, `-u`), see "SANY XML exporter"
       below
 - [x] TLA+ formatter (`tlc formatter.Main`, crate `crates/formatter`): output
@@ -711,6 +718,12 @@ Last updated 2026-11-18.
 - [x] TLA+ REPL (`tlc tlc2.REPL`) and `tlc tlc2.pprint.PrettyPrint`: output
       byte-identical to the jar's for the sessions and arguments of
       `scripts/compare_repl.py`, see "REPL and PrettyPrint" below
+- [x] TLATeX (`tlc tla2tex.TLA`, `tlc tla2tex.TeX`, crate `crates/tla2tex`):
+      output byte-identical to the jar's, see "TLATeX (tla2tex)" below
+- [x] Java's `UniqueString` tokens (string order, record field order,
+      model-value fingerprints), see "UniqueString tokens" below
+- [x] Java's `StackOverflowError` for runaway recursion (`tlc::stack`), with
+      each handler's report, see "Runaway recursion (StackOverflowError)" below
 - [x] Json/TransitiveClosure modules, TLCExt PickSuccessor/TLCDefer/TLCEvalDefinition
 - [x] User operator overrides (Java: override classes on the classpath,
       `tlc2.overrides`): a Rust API for programs embedding the `tlc` crate, with
@@ -720,14 +733,14 @@ Last updated 2026-11-18.
 ## Test status
 
 Full ported suite (`python3 scripts/run_tests.py --jobs 6 --timeout 300`):
-**1621 pass, 0 fail, 91 ignored**, every single-worker test running under
+**1673 pass, 0 fail, 90 ignored** (2026-12-14), every single-worker test running under
 `-debugger nosuspend,port=N,nohalt` like Java (including `tests/debugger.rs`, 23 tests,
 and `tests/debugger_cases.rs`, 13 hand-ported `TLCDebuggerTestCase` tests;
-`tests/distributed.rs`, 47 tests: distributed TLC, see "Distributed TLC";
+`tests/distributed.rs`, 48 tests: distributed TLC, see "Distributed TLC";
 `tests/java_order.rs`, 70 tests: error-trace regeneration order, startup
 evaluation of constant definitions, function domains and wrong-kind error
 texts against Java's output, see "Parity rules";
-`tests/lazy_state_values.rs`, 13 tests: lazily represented sets kept in
+`tests/lazy_state_values.rs`, 15 tests: lazily represented sets kept in
 states against Java's output, see "Parity rules";
 `tests/max_set_size.rs`, 40 tests: `-maxSetSize` at every growth site and
 `-terse` printing of `FcnLambdaValue`s against Java's output in
@@ -740,6 +753,29 @@ in `tests/expected/parity_d`;
 `crates/tlc/tests/formatter_cli.rs`, 5 tests of the `tlc formatter.Main` command;
 `crates/tlc/tests/repl.rs`, 6 tests: `tlc2.REPLTest`, REPL sessions and
 `PrettyPrint` runs against the jar's output in `tests/expected/repl`;
+`tests/parity_batch_a.rs`, 23 tests, and `tests/divergences_b.rs`, 24
+tests: the batch-A and batch-B parity fixes against Java's output in
+`tests/expected/parity_a` and `tests/expected/batchb`;
+`tests/simulation_reporting.rs`, 16 tests: simulation error paths and
+counts against Java's output in `tests/expected/simulation`;
+`tests/stack_overflow.rs`, 3 tests: the StackOverflowError reports of every
+handler against `tests/expected/stackoverflow`; `tests/intern_tokens.rs`, 5
+tests: Java's `UniqueString` tokens (see "UniqueString tokens");
+`tests/strict_output.rs`, 3 tests: console output line for line (see
+"Console output line for line");
+`tests/error_reporting.rs`, 20 tests: outdegree after a failed invariant,
+evaluation-error classes and DFID call-stack replays against Java's output;
+`tests/config_substitution.rs`, 7 tests: `CONSTANT C <- D` against
+`tests/expected/subst`; `tests/op_args_io.rs`, 5 tests: lazy operator
+arguments and IOUtils against Java's output; `tests/pretty.rs`, 13 tests of
+`PrettyPrint`/`Values.ppr`; `tests/tla2tex_dispatch.rs`, 2 tests of the
+`tlc tla2tex.TLA`/`tla2tex.TeX` commands (the byte-for-byte TLATeX checks are
+`crates/tla2tex/tests/java_fixtures.rs`, 2 tests over the fixtures recorded
+from the jar in `crates/tla2tex/tests/fixtures`); `tests/liveness_hand.rs`, 13
+hand-ported liveness tests; `tests/model_value_vos.rs`, 3 tests
+(`ModelValueSerializationTest`); small regression tests in
+`tests/fcn_set_member.rs`, `tests/label_guards.rs`, `tests/literal_sets.rs`,
+`tests/modules_assume.rs` and `tests/smoke.rs`;
 `crates/tlc/tests/workers.rs`, 8 tests of
 our own for multiple workers; `tests/user_overrides.rs`, 12 tests of the
 user-override API; `checkpoint.rs`, 27 tests: hand ports of
@@ -1185,15 +1221,18 @@ call-stack/fingerprint-source recorders and evaluation caches. Per worker: the
 `TLCSet` registers and named registers (`IdThread.localValues`; `TLCGet("all")`,
 `"all:named"`, `TLCGet("stats").worker`; the main thread writes all workers' and
 reads worker 0's), and the `_POSSIBLE` counts (summed by `_Counts`). The simulator
-(which runs its workers one after another on one thread, see `simulate.rs`) also
-switches the register set per worker. Model values are interned and never freed
+runs each worker on its own thread like Java's `SimulationWorker`s
+(`simulate.rs`, `std::thread::scope`), each with its own register set and
+random generator. Model values are interned and never freed
 (`value::Mv`), avoiding contended reference counts.
 
 With several workers, as in Java, the exploration order is nondeterministic: after
 an error the counts and the counterexample vary, and so can the depth and the
 out-degree statistics (a state's level is that of the path that reached it
-first). `-dfid` with several workers is rejected like in Java; simulation runs its
-workers sequentially (deterministic, with Java's per-worker seeds).
+first). `-dfid` with several workers is rejected like in Java. Simulation workers
+run concurrently with Java's per-worker seeds: each worker's behaviors are
+deterministic, but which worker reports a violation first (and the counts at
+that point) depends on scheduling, as in Java.
 
 `TLC_TEST_WORKERS=n python3 scripts/run_tests.py ...` runs every ported test with
 at least n workers (a stress test, not a Java setting). With n = 4 the tests that
@@ -1272,7 +1311,7 @@ load_trace_tlc_with_different_intern_order`; this also made
 `test_safety_die_hard_alias_sup_dump_load_trace_tlc_auto_workers` fail ~2%
 of runs). Java avoids that particular case because its `SetEnumValue.cap`
 iterates the read set and binary-searches the local one; see "Intentional
-divergences (Java bugs, not replicated)" for what Java gets wrong instead.
+divergences" for what Java gets wrong instead.
 
 The test harness passes `-dump dot <tmp>/<test>.dot` and `-dumpTrace json
 <tmp>/<test>.json` like `ModelCheckerTestCase` (unless the test overrides
@@ -1593,8 +1632,8 @@ empty elements as `<x/>`). What makes the output byte-identical:
 
 `scripts/compare_xml.py` runs Java's and the Rust exporter on every
 test-model spec (`--args=...` for options, `--java-cache` to reuse Java's
-results) and compares exit codes, stdout and stderr: 675 of 677 identical (all
-615 exported by Java, also with `-t`, `-r` and `-u`); the two others are SANY
+results) and compares exit codes, stdout and stderr: 686 of 688 identical (all
+622 exported by Java, also with `-t`, `-r` and `-u`); the two others are SANY
 divergences listed in `docs/SANY_STATUS.md` (`IllegalOperatorTest`,
 `sany/NestedModuleLetInstance`). On the semantic corpora of
 `crates/tla-front/tests` all 38 specs Java exports are identical; the error
@@ -1664,8 +1703,9 @@ How it is put together:
 `scripts/compare_format.py` runs Java's and the Rust formatter on every
 test-model spec (`--args=...` for options, `--java-cache` to reuse Java's
 results) and compares exit codes, stdout and stderr (log timestamps and
-temporary directory names normalized): 675 of 677 identical with the default
-options and with `-w 40`, `-w 120 -i 4`, `-w 20 -i 0`, `-w 1 -i 7` and
+temporary directory names normalized): 686 of 688 identical with the default
+options (2026-12-14; Java formats 618) and, on the earlier 677-file corpus, 675
+of 677 with `-w 40`, `-w 120 -i 4`, `-w 20 -i 0`, `-w 1 -i 7` and
 `--skip-ast-verification -w 60 -i 3` (Java formats 600-616 of them, the
 others fail SANY or the AST check, identically). The two others are the SANY
 divergences of `docs/SANY_STATUS.md` (`IllegalOperatorTest`,
@@ -2005,9 +2045,12 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 
 ## Known divergences (not yet ported)
 
-* Java allows at most 32768 model values (`ModelValue`'s constructor fails
-  with `TLC_FEATURE_UNSUPPORTED`; `ModelValueSerializationTest`); the port
-  creates more, and their 16-bit `.vos` index wraps.
+* `suite/test61`: a specification taken from a parameterized INSTANCE
+  (`IM(x) == INSTANCE test61a`, `SPECIFICATION IM(y)!Spec`) is explored
+  wrongly by the port (3 states generated, 2 distinct, depth 2; Java and
+  the correct answer: 6 / 5 / depth 5). The same module instantiated with
+  `WITH x <- y` is checked correctly. The Java test is `@Ignore`d for an
+  old Java bug that the current Java no longer has; this is a port bug.
 * `-Dtlc2.tool.liveness.statistics=true` (`AbstractChecker.LIVENESS_STATS`:
   the in/out-degree and SCC-size histograms of the liveness graphs) is
   ignored.
@@ -2039,9 +2082,8 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   more than 8 KiB is flushed by Java's writer before an error message; the
   port prints it after. Java leaves its `tlarepl*` temporary directory
   behind; the port removes it. The history file is found via `$HOME`
-  (Java: the `user.home` property). An unescaped trailing `\` in the
-  history file makes Java's REPL end with a stack trace; the port ignores
-  the file like other malformed files.
+  (Java: the `user.home` property). For a malformed history file see
+  "Intentional divergences".
 
 * `-terse`: Java's `SetPredValue.toSetEnum` (e.g. fingerprinting a state)
   replaces the set's `inVal` by the filtered result, so a `{x \in S : P}`
@@ -2083,10 +2125,6 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   that were not checked before the failure.
 * A builtin operator passed as an argument prints as its name; Java prints a
   `MethodValue` as `<Java Method: <java.lang.reflect.Method>>`.
-* `x' = {y \in SUBSET 3 : TRUE}` (a lazy successor value that cannot be
-  fingerprinted): Java's second report of the failure is a
-  `NullPointerException` ("Cannot read field \"state\" because
-  \"currentStateInfo\" is null"); the port reports the evaluation error again.
 * Simulation without `-continue`: after a violation, Java's worker threads
   keep generating behaviors while the main thread takes the error off the
   queue and prints it and the behavior; `Simulator.simulate` interrupts them
@@ -2120,11 +2158,17 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   evaluates the whole `<A>_e` and reports OPCODE_aa's "Attempted to evaluate
   an expression of form <A>_e, but A was not a boolean." with a
   nested-expressions list.
-* Simulation: the `_TLCTrace` `.bin` file of the TE spec is not written (Java's
-  `_TLCTraceSilent` postcondition fails on a behavior ending in an incompletely
-  specified state).
+* SpecTE: the binary trace `<TE spec>.bin` is not written, in model checking
+  or simulation (Java adds the `_TLCTrace!_TLCTraceSilent` postcondition
+  whenever it generates a TE spec, unless `-noGenerateSpecTEBin`/`-noTEBin`;
+  the port accepts those options and ignores them). The `.vos` serialization
+  it needs exists (`vos.rs`, used by `-dumpTrace tlc`); only the
+  postcondition is not added (`spec_te.rs`). In simulation Java's
+  postcondition fails on a behavior that ends in an incompletely specified
+  state.
 * Checkpoints: see "Checkpoints and recovery" for what differs from Java
-  (when files are written, intern tokens, DFID).
+  (when files are written, recovery with a different number of workers,
+  DFID); the intern table and its tokens are Java's.
 * `.vos`: Rust de-duplicates by `Arc` pointer/interned string (Java by object
   identity), writes the variable-location field as -1, and its gzip output for
   larger data is valid but not zlib's exact encoding. A string-keyed function
@@ -2174,21 +2218,27 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 
 ## Intentional divergences
 
-Java bugs that hang or crash the JVM are not replicated (project decision
-3): the port prints Java's error text up to the point of failure, then
-terminates as TLC does for other fatal errors.
+Policy (project decisions 3 and 4): the port never replicates Java hangs or
+JVM crashes (a `NullPointerException` or other uncaught exception, a worker
+thread that dies and leaves TLC waiting forever), nor Java bugs that make TLC
+compute wrong verification results. In those cases it computes the correct
+result, prints Java-identical output wherever Java is correct (Java's error
+text up to the point of failure, then terminating as TLC does for other
+fatal errors), and the case is listed in this section. Cosmetic Java quirks
+that do not change results are still replicated (e.g. DFID's exit 0 after an
+ASSUME's StackOverflowError, literal `%1%`/`%2%` in a message, odd exit
+codes).
 
 * `-simulate`, a StackOverflowError in a simulation worker (next-state
-  relation, invariant, liveness): Java prints `Exception in thread
+  relation, invariant, liveness; also a runaway recursive action that
+  `Tool.getActionsAppl` left unexpanded): Java prints `Exception in thread
   "Thread-<n>" java.lang.StackOverflowError` to stderr and then waits for
-  the dead worker forever, printing a progress line every minute. The port
+  the dead worker forever, printing a progress line every minute (with
+  several workers, after the others finished their traces). The port
   prints the same line, then `Finished in ...` and exits with 255
   (EC.ExitStatus.ERROR_SYSTEM) (`simulate::uncaught_stack_overflow`; tests
   `next_sim`, `inv_sim`, `live_sim`, `so4_split_sim` in
-  `tests/stack_overflow.rs`).
-
-## Intentional divergences (Java bugs, not replicated)
-
+  `tests/stack_overflow.rs`). See "Runaway recursion (StackOverflowError)".
 * Simulation with liveness checking and an ALIAS (`AliasLasso.cfg`,
   `AliasStuttering.cfg` with `-simulate`): Java's `LiveCheck1` hands the
   predecessor of the first printed state (null) to `Tool.evalAlias`, which
@@ -2197,13 +2247,24 @@ terminates as TLC does for other fatal errors.
   reports "TLC threw an unexpected exception" instead of the counterexample.
   The port prints the counterexample (the ALIAS of the first state evaluated
   without a successor), as model checking does.
-* A set of strings or model values (or a function with such a domain) read
-  by `readExternal` whose writer's normalized order is not sorted under the
-  reader's intern tokens: Java keeps `isNorm` set, so it prints the set in
-  the writer's order, binary-searches it in `\in` (wrong answers), and
-  compares/fingerprints it in the stale order (unequal to the same set built
-  locally). The port re-normalizes it on read (see "Counterexamples,
-  -dumpTrace and -loadTrace"), so it behaves like a locally built set.
+* `x' = {y \in SUBSET 3 : TRUE}` (a lazy successor value that cannot be
+  fingerprinted): Java's second report of the failure is a
+  `NullPointerException` ("Cannot read field \"state\" because
+  \"currentStateInfo\" is null"); the port reports the evaluation error again.
+* `-loadTrace tlc` and other `.vos` reads (`IODeserialize`): a
+  set of strings or model values (or a function with such a domain) read by
+  `readExternal` whose writer's normalized order is not sorted under the
+  reader's intern tokens. Java's `SetEnumValue.createFromExternal` and
+  `FcnRcdValue.createFromExternal` trust the writer's `isNorm` flag, so Java
+  prints the set in the writer's order, binary-searches it in `\in` (and can
+  wrongly report non-membership), and compares/fingerprints it in the stale
+  order (unequal to the same set built locally). The port re-checks the
+  order in `vos.rs` and reads such a set as unnormalized, so it behaves like
+  a locally built set (see "Counterexamples, -dumpTrace and -loadTrace";
+  test `dump_load_trace::load_trace_tlc_with_different_intern_order`).
+* REPL: an unescaped trailing `\` in the history file makes Java's REPL end
+  with a stack trace; the port ignores the file like other malformed
+  history files.
 
 ## Benchmarks
 

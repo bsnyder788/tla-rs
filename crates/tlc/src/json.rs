@@ -13,9 +13,9 @@
 //! [`EvalError::new`]); the argument checks of `(nd)JsonSerialize` throw
 //! `EvalException`s, which pass through.
 
-use crate::varc::VArc;
 use crate::ec;
 use crate::value::*;
+use crate::varc::VArc;
 
 /// A Gson `JsonElement`.
 #[derive(Debug, Clone)]

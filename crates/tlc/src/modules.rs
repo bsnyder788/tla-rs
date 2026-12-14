@@ -8,11 +8,11 @@
 //! into `EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE` with the Java method
 //! signature.
 
-use crate::varc::VArc;
 use crate::builtins::Bi;
 use crate::ec;
 use crate::eval::{runtime, Ctx};
 use crate::value::*;
+use crate::varc::VArc;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtOrd};
 use std::sync::Mutex;
@@ -1209,7 +1209,11 @@ fn sorted_index(keys: &[Value]) -> Option<Vec<usize>> {
             std::cmp::Ordering::Equal
         }
     });
-    if ok { Some(order) } else { None }
+    if ok {
+        Some(order)
+    } else {
+        None
+    }
 }
 
 /// Binary search `keys` via `order` (from [`sorted_index`]) for `target`.
@@ -2332,11 +2336,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             };
             if let Some(x) = found_val {
                 return match x {
-                    Value::Int(c) => Ok(if b == BagIn {
-                        Value::Bool(c > 0)
-                    } else {
-                        x
-                    }),
+                    Value::Int(c) => Ok(if b == BagIn { Value::Bool(c > 0) } else { x }),
                     _ => Err(arg_err("second", b.name(), "bag", &a[1])),
                 };
             }

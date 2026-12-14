@@ -1353,7 +1353,9 @@ impl<'a, 's> Gen<'a, 's> {
                 Some(v) => {
                     if !v.equals(&self.s0[i])? {
                         // Tool.processUnchangedImplVar
-                        let vexpr = self.unchanged_var_expr(e, env, i).unwrap_or_else(|| e.clone());
+                        let vexpr = self
+                            .unchanged_var_expr(e, env, i)
+                            .unwrap_or_else(|| e.clone());
                         let _ = crate::mp::print_warning(
                             crate::ec::TLC_UNCHANGED_VARIABLE_CHANGED,
                             &[
@@ -1382,7 +1384,9 @@ impl<'a, 's> Gen<'a, 's> {
         match &e.kind {
             IrKind::Var(j) if *j == i => Some(e.clone()),
             IrKind::SubstRef(_, inner) => self.unchanged_var_expr(inner, env, i),
-            IrKind::Tuple(items) => items.iter().find_map(|it| self.unchanged_var_expr(it, env, i)),
+            IrKind::Tuple(items) => items
+                .iter()
+                .find_map(|it| self.unchanged_var_expr(it, env, i)),
             IrKind::Call(id, args) if args.is_empty() => {
                 let b = self.spec.ops[*id].body.as_ref()?;
                 self.unchanged_var_expr(b, &Env::empty(), i)

@@ -4,12 +4,12 @@
 //! product with the tableau), and its SCCs are searched for a "bad" cycle
 //! (Manna/Pnueli). A found cycle is printed as a lasso-shaped counterexample.
 
-use crate::varc::VArc;
 use crate::ec;
 use crate::liveness::tableau::is_fulfilling;
 use crate::liveness::{LiveCheck, OrderOfSolution};
 use crate::mp;
 use crate::value::{VResult, Value};
+use crate::varc::VArc;
 use std::collections::HashMap;
 
 const MAX_FIRST: u64 = 0x2000000000000000;

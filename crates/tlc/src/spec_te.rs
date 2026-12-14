@@ -11,10 +11,14 @@
 //! its own configuration in a `---- CONFIG ... ----` section; it is checked
 //! with `-config <Spec>_TTrace_<secs>.tla`.
 //!
-//! The binary trace (`<name>.bin`, written in Java by the `_TLCTrace`
-//! post-condition with `IOUtils` value serialization) is not generated: the
-//! port has no `.vos` value serialization. The generated spec only refers to
-//! it in a commented-out module.
+//! The binary trace (`<name>.bin`, written in Java by the
+//! `_TLCTrace!_TLCTraceSilent` post-condition that `TraceExplorationSpec`
+//! adds unless `-noGenerateSpecTEBin`) is not generated, in model checking or
+//! simulation: the port does not add that post-condition (the `.vos`
+//! serialization it would need exists, `crate::vos`, and is used by
+//! `-dumpTrace tlc`). `-noGenerateSpecTEBin` is accepted and has no effect.
+//! The generated spec only refers to the file in a commented-out module. See
+//! "Known divergences" in docs/PORTING.md.
 
 use crate::compile::Spec;
 use crate::config::ModelConfig;

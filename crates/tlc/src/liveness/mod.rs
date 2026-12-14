@@ -12,7 +12,6 @@ pub mod specproc;
 pub mod tableau;
 mod worker;
 
-use crate::varc::VArc;
 use crate::checker::{error_text, Action};
 use crate::compile::Spec;
 use crate::ec;
@@ -21,6 +20,7 @@ use crate::fp64::Fp64;
 use crate::ir::IrRef;
 use crate::mp;
 use crate::value::{EvalError, VResult, Value};
+use crate::varc::VArc;
 use graph::{BGraph, GNode};
 pub use solution::{OrderOfSolution, TemporalPred};
 use std::sync::Arc;

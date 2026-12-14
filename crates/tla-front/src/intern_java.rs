@@ -448,9 +448,7 @@ pub const AST_CONSTANTS: &[&str] = &[
 ];
 
 /// `Action.<clinit>`.
-pub const ACTION: &[&str] = &[
-    "UnnamedAction",
-];
+pub const ACTION: &[&str] = &["UnnamedAction"];
 
 /// `TLCGetSet.<clinit>`.
 pub const TLCGETSET: &[&str] = &[
@@ -519,49 +517,20 @@ pub const RECORD_VALUE: &[&str] = &[
 ];
 
 /// `CounterExample.<clinit>`.
-pub const COUNTER_EXAMPLE: &[&str] = &[
-    "state",
-    "action",
-    "console",
-];
+pub const COUNTER_EXAMPLE: &[&str] = &["state", "action", "console"];
 
 /// `RecordValue.PrintTLCState.<clinit>`.
-pub const PRINT_TLC_STATE: &[&str] = &[
-    "_format",
-    "_ALIASEvalError",
-];
+pub const PRINT_TLC_STATE: &[&str] = &["_format", "_ALIASEvalError"];
 
 /// `SpecProcessor.processModuleOverrides`: for a module whose name is that of
 /// a class in `tlc2.module`, the names (`TLARegistry.mapName`) of the class's
 /// public static methods. Java interns them in `getDeclaredMethods()` order,
 /// which is unspecified and varies between JVM runs; sorted here.
 pub const MODULE_OVERRIDES: &[(&str, &[&str])] = &[
-    (
-        "_JsonTrace",
-        &[
-            "tlcState",
-        ],
-    ),
-    (
-        "_Possible",
-        &[
-            "counts",
-        ],
-    ),
-    (
-        "_TLCTrace",
-        &[
-            "ioDeserialize",
-            "ioSerialize",
-            "tlcState",
-        ],
-    ),
-    (
-        "AnySet",
-        &[
-            "ANY",
-        ],
-    ),
+    ("_JsonTrace", &["tlcState"]),
+    ("_Possible", &["counts"]),
+    ("_TLCTrace", &["ioDeserialize", "ioSerialize", "tlcState"]),
+    ("AnySet", &["ANY"]),
     (
         "Bags",
         &[
@@ -579,30 +548,11 @@ pub const MODULE_OVERRIDES: &[(&str, &[&str])] = &[
             "\\sqsubseteq",
         ],
     ),
-    (
-        "FiniteSets",
-        &[
-            "Cardinality",
-            "IsFiniteSet",
-        ],
-    ),
+    ("FiniteSets", &["Cardinality", "IsFiniteSet"]),
     (
         "Integers",
         &[
-            "%",
-            "*",
-            "+",
-            "-",
-            "-.",
-            "..",
-            "<",
-            ">",
-            "Int",
-            "Nat",
-            "\\div",
-            "\\geq",
-            "\\leq",
-            "^",
+            "%", "*", "+", "-", "-.", "..", "<", ">", "Int", "Nat", "\\div", "\\geq", "\\leq", "^",
         ],
     ),
     (
@@ -621,27 +571,12 @@ pub const MODULE_OVERRIDES: &[(&str, &[&str])] = &[
     (
         "Naturals",
         &[
-            "%",
-            "*",
-            "+",
-            "-",
-            "..",
-            "<",
-            ">",
-            "Nat",
-            "\\div",
-            "\\geq",
-            "\\leq",
-            "^",
+            "%", "*", "+", "-", "..", "<", ">", "Nat", "\\div", "\\geq", "\\leq", "^",
         ],
     ),
     (
         "Randomization",
-        &[
-            "RandomSetOfSubsets",
-            "RandomSubset",
-            "RandomSubsetSet",
-        ],
+        &["RandomSetOfSubsets", "RandomSubset", "RandomSubsetSet"],
     ),
     (
         "Sequences",
@@ -659,12 +594,7 @@ pub const MODULE_OVERRIDES: &[(&str, &[&str])] = &[
             "\\o",
         ],
     ),
-    (
-        "Strings",
-        &[
-            "STRING",
-        ],
-    ),
+    ("Strings", &["STRING"]),
     (
         "TLC",
         &[
@@ -681,17 +611,8 @@ pub const MODULE_OVERRIDES: &[(&str, &[&str])] = &[
             "ToString",
         ],
     ),
-    (
-        "TLCBuiltInOverrides",
-        &[
-        ],
-    ),
-    (
-        "TLCEval",
-        &[
-            "tlcEval",
-        ],
-    ),
+    ("TLCBuiltInOverrides", &[]),
+    ("TLCEval", &["tlcEval"]),
     (
         "TLCExt",
         &[
@@ -709,17 +630,6 @@ pub const MODULE_OVERRIDES: &[(&str, &[&str])] = &[
             "tlcNoOp",
         ],
     ),
-    (
-        "TLCGetSet",
-        &[
-            "TLCGetEval",
-            "TLCSet",
-        ],
-    ),
-    (
-        "TransitiveClosure",
-        &[
-            "Warshall",
-        ],
-    ),
+    ("TLCGetSet", &["TLCGetEval", "TLCSet"]),
+    ("TransitiveClosure", &["Warshall"]),
 ];

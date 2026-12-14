@@ -7,8 +7,8 @@
 //! * FP64 fingerprints identical to the Java implementation,
 //! * `toString` formatting.
 
-use crate::varc::VArc;
 use crate::fp64::{java_len, Fp64};
+use crate::varc::VArc;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -2006,7 +2006,10 @@ impl Value {
             Value::Tuple(t) => t.len(),
             _ => unreachable!("fp_header of a non-function"),
         };
-        (fp64.extend_int(fp64.extend_byte(fp, FCNRCDVALUE), len as i32), 5)
+        (
+            fp64.extend_int(fp64.extend_byte(fp, FCNRCDVALUE), len as i32),
+            5,
+        )
     }
 
     /// Absorb entry `i` (its key and value) onto `fp`; adds its bytes to `n`.
@@ -2469,18 +2472,30 @@ static TERSE: std::sync::Mutex<Option<TerseMap>> = std::sync::Mutex::new(None);
 
 fn terse_key(v: &Value) -> Option<(usize, TerseKey)> {
     Some(match v {
-        Value::Tuple(a) => (VArc::as_ptr(a) as usize, TerseKey::Tuple(VArc::downgrade(a))),
+        Value::Tuple(a) => (
+            VArc::as_ptr(a) as usize,
+            TerseKey::Tuple(VArc::downgrade(a)),
+        ),
         Value::Fcn(f) => (VArc::as_ptr(f) as usize, TerseKey::Fcn(VArc::downgrade(f))),
-        Value::Record(r) => (VArc::as_ptr(r) as usize, TerseKey::Record(VArc::downgrade(r))),
+        Value::Record(r) => (
+            VArc::as_ptr(r) as usize,
+            TerseKey::Record(VArc::downgrade(r)),
+        ),
         _ => return None,
     })
 }
 
 fn terse_alive(k: &TerseKey, ptr: usize) -> bool {
     match k {
-        TerseKey::Tuple(w) => w.upgrade().is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
-        TerseKey::Fcn(w) => w.upgrade().is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
-        TerseKey::Record(w) => w.upgrade().is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
+        TerseKey::Tuple(w) => w
+            .upgrade()
+            .is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
+        TerseKey::Fcn(w) => w
+            .upgrade()
+            .is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
+        TerseKey::Record(w) => w
+            .upgrade()
+            .is_some_and(|a| VArc::as_ptr(&a) as usize == ptr),
     }
 }
 
@@ -3347,14 +3362,12 @@ impl Value {
         Ok(match self {
             Value::Set(v) => Value::Set(VArc::new(all(v)?)),
             Value::Tuple(v) => Value::Tuple(VArc::new(all(v)?)),
-            Value::Record(r) => {
-                Value::Record(VArc::new(Record {
-                    names: r.names.clone(),
-                    values: all(&r.values)?,
-                    order: r.order.clone(),
-                    fcn: r.fcn,
-                }))
-            }
+            Value::Record(r) => Value::Record(VArc::new(Record {
+                names: r.names.clone(),
+                values: all(&r.values)?,
+                order: r.order.clone(),
+                fcn: r.fcn,
+            })),
             Value::Lazy(l) => match &**l {
                 LazySet::Unnorm(v) => Value::set_enum(all(v)?, false)
                     .to_set_vec()
@@ -3765,9 +3778,9 @@ fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
 #[cold]
 fn set_ppr(a: &Value) -> String {
     match a {
-        Value::Interval(lo, hi) => {
-            ppr(&Value::Set(VArc::new((*lo..=*hi).map(Value::Int).collect())))
-        }
+        Value::Interval(lo, hi) => ppr(&Value::Set(VArc::new(
+            (*lo..=*hi).map(Value::Int).collect(),
+        ))),
         _ => ppr(a),
     }
 }
@@ -5000,7 +5013,12 @@ pub(crate) fn lambda_parts<F: FcnFn + ?Sized>(f: &F) -> VResult<(Vec<Value>, Vec
 /// `elem \in [d -> r]` (`SetOfFcnsValue.member`); `whole` makes `[d -> r]` itself, needed
 /// only for error messages: `x \in [D -> R]` is tested without building the set (see
 /// `eval::eval_in`).
-pub(crate) fn fcn_set_member(elem: &Value, d: &Value, r: &Value, whole: impl FnOnce() -> Value) -> VResult<bool> {
+pub(crate) fn fcn_set_member(
+    elem: &Value,
+    d: &Value,
+    r: &Value,
+    whole: impl FnOnce() -> Value,
+) -> VResult<bool> {
     if !elem.is_fcn_like() {
         if let Value::Model(m) = elem {
             return model_member(m, &whole());
