@@ -1930,10 +1930,21 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
     let mut actions = vec![];
     if let Some((n, env)) = &p.next {
         split_actions(&spec, n, env, None, &mut actions);
-        if p.next_in_subst {
-            // Tool.getActions on the SubstInNode: an unnamed action.
-            for a in actions.iter_mut().filter(|a| a.loc.is_some()) {
-                a.name = None;
+        if let Some(loc) = p.next_in_subst {
+            // Tool.getActions on the SubstInNode: a single unnamed action
+            // located at the INSTANCE (it is not split further).
+            if actions.len() == 1 && actions[0].loc.is_some() {
+                actions[0].name = None;
+            } else {
+                actions = vec![crate::checker::Action {
+                    name: None,
+                    params: vec![],
+                    ir: n.clone(),
+                    env: env.clone(),
+                    loc: Some(loc),
+                    op: None,
+                    dbg_ctx: Arc::new(vec![]),
+                }];
             }
         }
     }

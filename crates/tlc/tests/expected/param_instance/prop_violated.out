@@ -1,0 +1,19 @@
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Progress(4) at <TIME>: 5 states generated, 4 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 4 total distinct states at (<TIME>)
+Error: Temporal property INever was violated.
+Error: The following behavior constitutes a counter-example:
+State 1: <Initial predicate>
+y = 0
+State 2: <Action line 8, col 1 to line 8, col 24 of module PInst>
+y = 1
+State 3: <Action line 8, col 1 to line 8, col 24 of module PInst>
+y = 2
+State 4: <Action line 8, col 1 to line 8, col 24 of module PInst>
+y = 3
+Back to state 1: <Action line 8, col 1 to line 8, col 24 of module PInst>
+Finished checking temporal properties in 00s at <TIME>
+5 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.

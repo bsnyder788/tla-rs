@@ -1,0 +1,12 @@
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: Invariant ISmall is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+y = 0
+State 2: <Action line 9, col 1 to line 9, col 33 of module PInst>
+y = 1
+State 3: <Action line 9, col 1 to line 9, col 33 of module PInst>
+y = 2
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.

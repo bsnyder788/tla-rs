@@ -656,15 +656,20 @@ impl ActionAtom {
     pub fn eval(&self, spec: &Arc<Spec>, s1: &[Value], s2: &[Value]) -> VResult<bool> {
         let env = fresh_env(&self.env);
         if let Some(sub) = &self.sub {
+            // `v` is evaluated in two different states: each evaluation gets
+            // its own copy of the environment, or an argument thunk (`WF_v`
+            // with `v` a parameter bound to a state variable) would return
+            // its value in `s1` for `s2` too (TLC binds such arguments to
+            // uncachable LazyValues).
             let v1 = eval(
                 &Ctx::new(spec, StateView::Full(s1), StateView::None),
                 sub,
-                &env,
+                &fresh_env(&self.env),
             )?;
             let v2 = eval(
                 &Ctx::new(spec, StateView::Full(s2), StateView::None),
                 sub,
-                &env,
+                &fresh_env(&self.env),
             )?;
             let is_stut = v1.equals(&v2)?;
             if self.is_box {

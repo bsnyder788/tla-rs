@@ -4207,6 +4207,24 @@ pub fn bind_args_nocache(ctx: &Ctx, args: &[IrRef], env: &Env) -> VResult<Env> {
     bind_args_onto(ctx, args, env, &Env::empty(), true)
 }
 
+/// A lazily evaluated argument `ir` (in `env`) that never caches its value:
+/// TLC's `getOpContext(..., cachable=false)` / `getVal(..., false)`, used
+/// when the specification and properties are processed. The resulting
+/// environments (of Init, Next, invariants, ...) are evaluated in every
+/// state, so a cached value would go stale (e.g. `IM(x) == INSTANCE M`,
+/// `SPECIFICATION IM(y)!Spec`, where `x` stands for the state variable `y`).
+#[cold]
+pub fn nocache_thunk(ir: &IrRef, env: &Env) -> Slot {
+    let cache = OnceLock::new();
+    let _ = cache.set(nocache_marker().clone());
+    Slot::Thunk(Thunk {
+        ir: ir.clone(),
+        env: env.clone(),
+        cache,
+        cm: crate::coverage::NONE,
+    })
+}
+
 /// The value of the zero-arity LET definition `defs[j]` (whose body is
 /// evaluated in `def_env`) without caching it (the debugger's `unlazy`).
 pub fn let_value_nocache(ctx: &Ctx, defs: &[LetDef], j: usize, def_env: &Env) -> VResult<Value> {

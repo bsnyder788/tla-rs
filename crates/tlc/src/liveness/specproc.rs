@@ -7,7 +7,7 @@ use super::solution::TemporalPred;
 use crate::checker::location;
 use crate::compile::Spec;
 use crate::ec;
-use crate::eval::{eval, Ctx, Env, Slot, StateView};
+use crate::eval::{eval, Ctx, Env, StateView};
 use crate::ir::*;
 use crate::mp;
 use crate::value::Value;
@@ -37,8 +37,9 @@ pub struct Processed {
     pub next: Option<(IrRef, Env)>,
     /// The next-state relation was found inside the body of an operator of an
     /// INSTANCE with substitutions: Java's action is the `SubstInNode`
-    /// itself, without a name (`new Action(.., subst, con, null)`).
-    pub next_in_subst: bool,
+    /// itself, without a name (`new Action(.., subst, con, null)`), located
+    /// at the outermost INSTANCE.
+    pub next_in_subst: Option<(tla_front::ast::Span, u32)>,
     /// Fairness conditions of the behavior spec (`tool.getTemporals`).
     pub temporals: Vec<TemporalPred>,
     temporal_is_prop: Vec<bool>,
@@ -115,6 +116,12 @@ struct Proc<'a> {
     /// property after the formal parameter an operator argument is applied
     /// through (`opNode.getName()` of `def_arg(..)`).
     pnames: Vec<Option<String>>,
+    /// Number of instance-parameter slots of the module context whose
+    /// definition body is being processed (`nargs - own_params` of the
+    /// operator): calls written there pass them through first, so a call's
+    /// arity for TLC is `args.len() - prefix` (`IM(y)!Spec` has arity 1 in
+    /// the root module, a reference to `Init` inside `IM` has arity 0).
+    prefix: usize,
     /// The subscript of the next-state relation reached a cyclic
     /// redefinition (see [`IrKind::StackOverflow`]).
     overflow: std::cell::Cell<bool>,
@@ -262,17 +269,29 @@ impl<'a> Proc<'a> {
                         }
                         let inst = self.enter_spec_inst(*id);
                         stack.push(name);
+                        let saved = std::mem::replace(&mut self.prefix, 0);
                         let r = self.spec_formula(&body, &Env::empty(), stack);
+                        self.prefix = saved;
                         self.leave_spec_inst(inst);
                         stack.pop();
                         return r;
                     }
-                } else if let Some(body) = op.body.clone() {
+                } else if let (Some(body), true) = (
+                    op.body.clone(),
+                    args.len() <= self.prefix || self.spec_subs == 0,
+                ) {
+                    // Parameterized operators (also `IM(y)!Spec` of a
+                    // parameterized INSTANCE) are inlined only outside a
+                    // SubstInNode (`subs.isEmpty()`); a definition of the
+                    // current instance (only the passed-through instance
+                    // parameters) is a zero-arity reference for TLC.
                     let e2 = bind_lazy(args, env);
                     let name = op.name.clone();
                     let inst = self.enter_spec_inst(*id);
                     stack.push(name);
+                    let saved = std::mem::replace(&mut self.prefix, op.nargs - op.own_params);
                     let r = self.spec_formula(&body, &e2, stack);
+                    self.prefix = saved;
                     self.leave_spec_inst(inst);
                     stack.pop();
                     return r;
@@ -308,7 +327,11 @@ impl<'a> Proc<'a> {
                         return Err(perr(ec::TLC_CANT_HANDLE_TOO_MANY_NEXT_STATE_RELS, &[]));
                     }
                     self.out.next = Some((a.clone(), env.clone()));
-                    self.out.next_in_subst = self.spec_subs > 0;
+                    self.out.next_in_subst = if self.spec_subs > 0 {
+                        self.spec_subst_loc
+                    } else {
+                        None
+                    };
                     return Ok(());
                 }
                 if self.lv.level(arg, env) <= 1 {
@@ -549,27 +572,41 @@ impl<'a> Proc<'a> {
                             }
                         }
                         let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
-                        return self.with_pnames(vec![], |p| {
+                        let saved = std::mem::replace(&mut self.prefix, 0);
+                        let r = self.with_pnames(vec![], |p| {
                             p.props_in(inst, &opname, cname, &body, &Env::empty())
                         });
+                        self.prefix = saved;
+                        return r;
                     }
-                } else if let (Some(body), 0) = (op.body.clone(), op.own_params) {
+                } else if let (Some(body), 0, true) = (
+                    op.body.clone(),
+                    op.own_params,
+                    args.len() <= self.prefix || !self.in_subs,
+                ) {
                     // Only the parameters of a parameterized INSTANCE
-                    // (`P(n) == INSTANCE M`): for TLC, `P(3)!Op` applies the
-                    // zero-arity Op of M (the parameters are bound by the
-                    // SubstInNode's context), which is always inlined.
+                    // (`P(n) == INSTANCE M`): `P(3)!Op` applies the Op of M
+                    // (the parameters are bound by the SubstInNode's
+                    // context), inlined outside a SubstInNode; a definition
+                    // of the current instance is a zero-arity reference.
                     let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
                     let e2 = bind_lazy(args, env);
-                    return self
-                        .with_pnames(vec![], |p| p.props_in(inst, &opname, cname, &body, &e2));
+                    let saved = std::mem::replace(&mut self.prefix, op.nargs);
+                    let r =
+                        self.with_pnames(vec![], |p| p.props_in(inst, &opname, cname, &body, &e2));
+                    self.prefix = saved;
+                    return r;
                 } else if let (Some(body), false) = (op.body.clone(), self.in_subs) {
                     // Parameterized operators are inlined only outside a
                     // SubstInNode (`subs.isEmpty()`).
                     let inst = op.inst_action.as_ref().map(|(_, sp, m)| (*sp, *m));
                     let e2 = bind_lazy(args, env);
                     let names = param_names(args.len(), &op.params);
-                    return self
-                        .with_pnames(names, |p| p.props_in(inst, &opname, cname, &body, &e2));
+                    let saved = std::mem::replace(&mut self.prefix, op.nargs - op.own_params);
+                    let r =
+                        self.with_pnames(names, |p| p.props_in(inst, &opname, cname, &body, &e2));
+                    self.prefix = saved;
+                    return r;
                 }
             }
             Forall(bounds, body) => {
@@ -735,12 +772,7 @@ fn bind_lazy(args: &[IrRef], env: &Env) -> Env {
     for a in args {
         out = match &a.kind {
             IrKind::Lit(v) => out.push(v.clone()),
-            _ => out.push_slot(Slot::Thunk(crate::eval::Thunk {
-                ir: a.clone(),
-                env: env.clone(),
-                cache: Default::default(),
-                cm: crate::coverage::NONE,
-            })),
+            _ => out.push_slot(crate::eval::nocache_thunk(a, env)),
         };
     }
     out
@@ -759,12 +791,7 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
             let n = defs.len();
             let mut e = env.drop_n(k - (n - 1 - j));
             for a in args {
-                e = e.push_slot(Slot::Thunk(crate::eval::Thunk {
-                    ir: a.clone(),
-                    env: env.clone(),
-                    cache: Default::default(),
-                    cm: crate::coverage::NONE,
-                }));
+                e = e.push_slot(crate::eval::nocache_thunk(a, env));
             }
             Some((d.body.clone(), e))
         }
@@ -788,12 +815,7 @@ fn expand_let(spec: &Spec, env: &Env, k: usize, args: &[IrRef]) -> Option<(IrRef
                 IrKind::Lambda(n, body) if *n == args.len() => {
                     let mut e = t.env.clone();
                     for a in args {
-                        e = e.push_slot(Slot::Thunk(crate::eval::Thunk {
-                            ir: a.clone(),
-                            env: env.clone(),
-                            cache: Default::default(),
-                            cm: crate::coverage::NONE,
-                        }));
+                        e = e.push_slot(crate::eval::nocache_thunk(a, env));
                     }
                     Some((body.clone(), e))
                 }
@@ -828,6 +850,7 @@ pub fn process(spec: &Arc<Spec>, names: &ConfigNames) -> Result<Processed, PErr>
         spec_subs: 0,
         spec_subst_loc: None,
         pnames: vec![],
+        prefix: 0,
         overflow: Default::default(),
     };
     p.invariants(&names.invariants)?;

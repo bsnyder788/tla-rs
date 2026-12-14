@@ -6,7 +6,7 @@ use super::level::{Leveler, ACTION, CONSTANT, VARIABLE};
 use crate::checker::location;
 use crate::compile::Spec;
 use crate::ec;
-use crate::eval::{eval, for_each_binding, Ctx, Env, Slot, StateView};
+use crate::eval::{eval, for_each_binding, Ctx, Env, StateView};
 use crate::ir::*;
 use crate::value::{VResult, Value};
 use std::sync::atomic::AtomicI32;
@@ -347,12 +347,7 @@ impl<'a> AstToLive<'a> {
                     let n = defs.len();
                     let mut e = env.drop_n(k - (n - 1 - j));
                     for a in args {
-                        e = e.push_slot(Slot::Thunk(crate::eval::Thunk {
-                            ir: a.clone(),
-                            env: env.clone(),
-                            cache: Default::default(),
-                            cm: crate::coverage::NONE,
-                        }));
+                        e = e.push_slot(crate::eval::nocache_thunk(a, env));
                     }
                     let body = defs[j].body.clone();
                     self.convert(&body, &e)
