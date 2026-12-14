@@ -1,0 +1,29 @@
+TLC2 Version <V>
+Running <BANNER>
+Parsing file <DIR>/L.tla
+Parsing file <TMP>/tlc-<N>/Naturals.tla (jar:file:<JAR>!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module L
+Linting of module L
+Starting... (<TIME>)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Progress(2) at <TIME>: 3 states generated, 2 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 2 total distinct states at (<TIME>)
+Error: Temporal property Prop was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 5, col 9 to line 5, col 18 of module L>
+x = 1
+
+Back to state 1: <Next line 5, col 9 to line 5, col 18 of module L>
+
+Finished checking temporal properties in <DUR> at <TIME>
+3 states generated, 2 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in <DUR> at (<TIME>)

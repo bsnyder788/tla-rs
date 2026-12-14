@@ -9,17 +9,17 @@ converter or the hand-ported `crates/tlc/tests/unit_*.rs` files.
 * Unit tests of pure functions (values, FP64) are ported by hand into `crates/tlc/tests/unit_*.rs`.
 * SANY parser/semantic tests are ported (mostly data-driven) in `crates/tla-front/tests/`, the PlusCal
   translator's unit tests in `crates/pcal/tests/` (those that also run SANY in `crates/tla-front/tests/`).
-* Everything else is listed as *not yet ported* with a note.
+* Everything else is listed as *not ported* with the reason (or what is still to do).
 
 ## Totals
 
 | Category | Java classes | Java tests | Rust tests | Rust ignored |
 |---|---:|---:|---:|---:|
-| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 92 |
-| Unit tests ported by hand | 45 | 430 | 439 | 16 |
+| ModelCheckerTestCase (generated) | 706 | 708 | 708 | 72 |
+| Unit tests ported by hand | 53 | 497 | 497 | 18 |
 | Ported elsewhere (`crates/tla-front/tests`, `crates/pcal/tests`, `crates/formatter/tests`, ...) | 76 | 311 | see below | see below |
-| Not yet ported | 63 | 434 | 0 | - |
-| **All** | 890 | 1883 | 1147 | 108 |
+| Not yet ported | 55 | 376 | 0 | - |
+| **All** | 890 | 1892 | 1205 | 90 |
 
 Java test counts include inherited `@Test` methods (each concrete class runs them).
 
@@ -45,13 +45,13 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | 1 | ignored in Java: TESpec Bug - Monolith |
 | 1 | ignored in Java: S /\ L1 /\ L2 => L1 /\ L2 is not yet supported because composing the warning requires some th |
 | 1 | ignored in Java: S /\ L1 /\ L2 => L1 is not yet supported. |
-| 1 | port: field access ('field', ('name', 'NullPointerException'), 'class') |
 | 1 | port: hand-ported in tests/counterexample.rs |
-| 1 | port: overrides beforeSetUp() in Github1476Test |
 | 1 | ignored in Java: https://github.com/tlaplus/tlaplus/issues/1487 |
-| 1 | port: overrides beforeSetUp() in Github1487InfiniteTest |
-| 1 | port: overrides beforeSetUp() in Github1487Test |
-| 1 | port: field access ('field', ('name', 'TEST_WRITER'), 'log') |
+| 1 | port: hand-ported in tests/hand_ported_mc.rs (the model-checking run |
+| 1 | port: hand-ported in tests/hand_ported_mc.rs (all but the `Parsing file` regexes: the port's TLC does not prin |
+| 1 | ignored in Java: No known fix/By design |
+| 1 | ignored in Java: Fix eager evaluation of TBGraphNode#isConsistent in TableauLiveChecker#addNextState discussed |
+| 1 | ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC exits 13 (liveness violation), not |
 
 ## ModelCheckerTestCase descendants (generated)
 
@@ -303,11 +303,11 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github1445jTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1445kTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1445lTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github1455Test` | `ported_tool.rs` | 1 | ignored: port: field access ('field', ('name', 'NullPointerException'), 'class') |
+| `tlc2.tool.Github1455Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github1476MissingCommunityModulesTest` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/counterexample.rs |
-| `tlc2.tool.Github1476Test` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github1476Test; setup: unknown identifier `CBOR_FILE`; unknown identifier `Files` |
-| `tlc2.tool.Github1487InfiniteTest` | `ported_tool.rs` | 1 | ignored: ignored in Java: https://github.com/tlaplus/tlaplus/issues/1487; port: overrides beforeSetUp() in Github1487InfiniteTest |
-| `tlc2.tool.Github1487Test` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github1487Test |
+| `tlc2.tool.Github1476Test` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.Github1487InfiniteTest` | `ported_tool.rs` | 1 | ignored: ignored in Java: https://github.com/tlaplus/tlaplus/issues/1487 |
+| `tlc2.tool.Github1487Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github179aTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github179bTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github179cTest` | `ported_tool.rs` | 1 | ported |
@@ -350,7 +350,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github725fTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github725gTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github725hTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github726Test` | `ported_tool.rs` | 1 | ignored: port: field access ('field', ('name', 'TEST_WRITER'), 'log') |
+| `tlc2.tool.Github726Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github742Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github743Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github746Test` | `ported_tool.rs` | 1 | ported |
@@ -367,18 +367,18 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.Github817eTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github819Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github849Test` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github858Test` | `ported_tool.rs` | 1 | ignored: port: call of assertState(...) |
+| `tlc2.tool.Github858Test` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.Github866Test` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.Github971aTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github971aTest |
-| `tlc2.tool.Github971bTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github971bTest |
-| `tlc2.tool.Github971cTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github971cTest |
-| `tlc2.tool.Github971dTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github971dTest |
-| `tlc2.tool.Github971eTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in Github971eTest |
+| `tlc2.tool.Github971aTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.Github971bTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.Github971cTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.Github971dTest` | `ported_tool.rs` | 1 | ported |
+| `tlc2.tool.Github971eTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.IncompleteNextMultipleActionsTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.IncompleteNextMultipleActionsTest_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: ignored in Java: https://github.com/tlaplus/tlaplus/pull/588#issuecomment-821745313 |
 | `tlc2.tool.IncompleteNextTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.IncompleteNextTest_TTraceTest` | `ported_ttrace.rs` | 1 | ignored: ignored in Java: https://github.com/tlaplus/tlaplus/pull/588#issuecomment-821745313 |
-| `tlc2.tool.InliningTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in InliningTest; statement; local of type Path; unknown identifier `RecordingFile`; local of type Set<RecordedObject>;... |
+| `tlc2.tool.InliningTest` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/hand_ported_mc.rs (the model-checking run; the JVM JIT inlining checks have no counterpart) |
 | `tlc2.tool.InvParameterizedATest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.InvParameterizedBTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.InvParameterizedCTest` | `ported_tool.rs` | 1 | ported |
@@ -395,7 +395,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.MinimalSetOfNextStatesTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.MinimumDiameterTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.ModuleSemanticsAssumeTest` | `ported_tool.rs` | 1 | ported |
-| `tlc2.tool.MonolithSpecTest` | `ported_tool.rs` | 1 | ignored: port: overrides beforeSetUp() in MonolithSpecTest; @Before method beforeSetUp; statement; unknown identifier `Pattern` |
+| `tlc2.tool.MonolithSpecTest` | `ported_tool.rs` | 1 | ignored: port: hand-ported in tests/hand_ported_mc.rs (all but the `Parsing file` regexes: the port's TLC does not print SANY's progress lines) |
 | `tlc2.tool.NoFairnessButLivePropATest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.NoFairnessButLivePropBTest` | `ported_tool.rs` | 1 | ported |
 | `tlc2.tool.NoFairnessButLivePropDTest` | `ported_tool.rs` | 1 | ported |
@@ -594,8 +594,8 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.Github710eTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.Github790Test` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.IncompatibleTypesLiveTest` | `ported_liveness.rs` | 1 | ported |
-| `tlc2.tool.liveness.InitialLivenessEvaluationErrorInvariantOnlyTest` | `ported_liveness.rs` | 1 | ignored: port: overrides assertExitStatus() in InitialLivenessEvaluationErrorInvariantOnlyTest; overrides assertExitStatus() in InitialLivenessEvaluationErro... |
-| `tlc2.tool.liveness.InitialLivenessEvaluationErrorTest` | `ported_liveness.rs` | 1 | ignored: port: overrides assertExitStatus() in InitialLivenessEvaluationErrorTest; unknown identifier `actualExitStatus` |
+| `tlc2.tool.liveness.InitialLivenessEvaluationErrorInvariantOnlyTest` | `ported_liveness.rs` | 1 | ported |
+| `tlc2.tool.liveness.InitialLivenessEvaluationErrorTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.LivenessConstraintWarning` | - | 0 | no @Test methods |
 | `tlc2.tool.liveness.LivenessSymmetryWarning` | `ported_liveness.rs` | 1 | ignored: ignored in Java: never run by the Java build (not **/*Test*.java); Java TLC exits 13 (liveness violation), not the SUCCESS its tearDown expects |
 | `tlc2.tool.liveness.LoopTest` | `ported_liveness.rs` | 1 | ported |
@@ -635,12 +635,12 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.simulation.Example1Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.Example2Test` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.Example2Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.liveness.simulation.LiveCheckExample1Test` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckExample1Test |
+| `tlc2.tool.liveness.simulation.LiveCheckExample1Test` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.LiveCheckExample1Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.liveness.simulation.LiveCheckExample2Test` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckExample2Test |
+| `tlc2.tool.liveness.simulation.LiveCheckExample2Test` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.LiveCheckExample2Test_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckSimulationTest2 |
-| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a` | `ported_liveness.rs` | 1 | ignored: port: static initializer in LiveCheckSimulationTest2a |
+| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2` | `ported_liveness.rs` | 1 | ported |
+| `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.LiveCheckSimulationTest2a_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.SimulationTest2` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.SimulationTest2PostCondition` | `ported_liveness.rs` | 1 | ported |
@@ -649,10 +649,10 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.liveness.simulation.SimulationTestAssumption` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.StutteringTest` | `ported_liveness.rs` | 1 | ported |
 | `tlc2.tool.liveness.simulation.StutteringTest_TTraceTest` | `ported_ttrace.rs` | 1 | ported |
-| `tlc2.tool.queue.LazySetPredDiskStateQueueTest` | `ported_misc.rs` | 1 | ignored: port: overrides beforeSetUp() in LazySetPredDiskStateQueueTest |
-| `tlc2.tool.queue.LazySetPredDiskStateQueuebTest` | `ported_misc.rs` | 1 | ignored: port: overrides beforeSetUp() in LazySetPredDiskStateQueuebTest |
-| `tlc2.tool.queue.LazyValueDiskStateQueueTest` | `ported_misc.rs` | 1 | ignored: port: overrides beforeSetUp() in LazyValueDiskStateQueueTest |
-| `tlc2.tool.queue.UnicodeStringDiskStateQueueTest` | `ported_misc.rs` | 1 | ignored: ignored in Java: https://github.com/tlaplus/tlaplus/issues/1076; port: overrides beforeSetUp() in UnicodeStringDiskStateQueueTest |
+| `tlc2.tool.queue.LazySetPredDiskStateQueueTest` | `ported_misc.rs` | 1 | ported |
+| `tlc2.tool.queue.LazySetPredDiskStateQueuebTest` | `ported_misc.rs` | 1 | ported |
+| `tlc2.tool.queue.LazyValueDiskStateQueueTest` | `ported_misc.rs` | 1 | ported |
+| `tlc2.tool.queue.UnicodeStringDiskStateQueueTest` | `ported_misc.rs` | 1 | ignored: ignored in Java: https://github.com/tlaplus/tlaplus/issues/1076 |
 | `tlc2.tool.simulation.Github1191Test` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.simulation.Github1191aTest` | `ported_misc.rs` | 1 | ported |
 | `tlc2.tool.simulation.Github602Test` | `ported_misc.rs` | 1 | ported |
@@ -762,7 +762,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.suite.Test99` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.Test999` | `ported_suite.rs` | 1 | ported |
 | `tlc2.tool.suite.TestInvalidInvariant` | `ported_suite.rs` | 1 | ported |
-| `tlc2.value.StringDeserializeTLCTest` | `ported_misc.rs` | 1 | ignored: port: overrides setUp() in StringDeserializeTLCTest |
+| `tlc2.value.StringDeserializeTLCTest` | `ported_misc.rs` | 1 | ported |
 
 ## Other Java tests
 
@@ -796,7 +796,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `formatter.constructs.impl.StringConstructTest` | 3 | `crates/formatter/tests/constructs.rs` | hand-ported |
 | `formatter.constructs.impl.SubsetOfConstructTest` | 4 | `crates/formatter/tests/constructs.rs` | hand-ported |
 | `formatter.constructs.impl.TimesConstructTest` | 4 | `crates/formatter/tests/constructs.rs` | hand-ported |
-| `org.apache.commons.math3.primes.TLCPrimesTest` | 4 | - | not yet ported: vendored third-party library test: out of scope |
+| `org.apache.commons.math3.primes.TLCPrimesTest` | 4 | - | not ported: vendored third-party library test: out of scope |
 | `pcal.AssignmentToUndeclaredVariableTest` | 7 | `crates/pcal/tests/trans.rs` | hand-ported (7 tests) |
 | `pcal.CallGotoUnlabeledTest` | 1 | `crates/pcal/tests/trans.rs` | hand-ported |
 | `pcal.DivergenceTest` | 10 | `crates/tla-front/tests/pcal_sany.rs` | hand-ported (10 tests; SANY's pcal.Validator checks) |
@@ -835,7 +835,7 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tla2sany.semantic.TestLevelChecking` | 1 | `crates/tla-front/tests/semantic.rs` | ported (51 cases) |
 | `tla2sany.semantic.TestSubexpressionSelectors` | 3 | `crates/tla-front/tests/semantic.rs` | ignored: inspects resolved semantic nodes through the Java API |
 | `tla2sany.st.LocationTest` | 3 | `crates/tla-front/tests/location.rs` | hand-ported (3 tests; tla_front::location) |
-| `tla2sany.utilities.VectorTest` | 4 | - | not yet ported: no Rust counterpart: tests SANY's own collection class tla2sany.utilities.Vector (identity-based contains, snapshot enumerations); the Rust front end uses Vec |
+| `tla2sany.utilities.VectorTest` | 4 | - | not ported: no Rust counterpart: tests SANY's own collection class tla2sany.utilities.Vector (identity-based contains, snapshot enumerations); the Rust front end uses Vec |
 | `tla2sany.xml.TestDecimalXMLExport` | 1 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (test_decimal_xml_export) |
 | `tla2sany.xml.TestXMLExporterErrors` | 7 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (7 tests) |
 | `tla2sany.xml.TestXMLExporterHelpText` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
@@ -843,28 +843,28 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tla2sany.xml.TestXMLExporterStringEscapes` | 2 | `crates/tla-front/tests/xml_exporter.rs` | hand-ported (2 tests) |
 | `tlc2.REPLTest` | 1 | `crates/tlc/tests/repl.rs` | hand-ported; `tlc tlc2.REPL` sessions byte-compared with the jar (scripts/compare_repl.py) |
 | `tlc2.TLCTest` | 10 | `unit_tlc.rs` | ported by hand (10 tests, 0 ignored) |
-| `tlc2.debug.DebugTLCVariableTest` | 4 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
-| `tlc2.debug.GetScopedIdentifiersTests` | 1 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
-| `tlc2.debug.TLCDebuggerTest` | 17 | - | not yet ported: TLC debugger: hand-ported in tests/debugger.rs (TLCDebuggerTest, DebugTLCVariableTest, GetScopedIdentifiersTests) and tests/debugger_cases.rs (TLCDebuggerTestCase subclasses) |
-| `tlc2.model.AssignmentTest` | 1 | - | not yet ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
-| `tlc2.model.FormulaTest` | 2 | - | not yet ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
-| `tlc2.model.MCErrorTest` | 2 | - | not yet ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
+| `tlc2.debug.DebugTLCVariableTest` | 4 | `debugger.rs` | ported by hand (4 tests, 0 ignored) |
+| `tlc2.debug.GetScopedIdentifiersTests` | 1 | `debugger.rs` | ported by hand (1 tests, 0 ignored) |
+| `tlc2.debug.TLCDebuggerTest` | 17 | `debugger.rs` | ported by hand (17 tests, 0 ignored) |
+| `tlc2.model.AssignmentTest` | 1 | - | not ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
+| `tlc2.model.FormulaTest` | 2 | - | not ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
+| `tlc2.model.MCErrorTest` | 2 | - | not ported: Toolbox trace-explorer model classes (Assignment.prettyPrint, Formula, MCError.updateStatesForTraceExpression, MCState.parseState of TLC's printed output): no TLC code path uses them; spec_te.rs builds its MCStates from values |
 | `tlc2.model.MCStateTest` | 2 | `unit_model.rs` | ported by hand (2 tests, 1 ignored) |
 | `tlc2.module.JsonNumberRangeTest` | 7 | `unit_json.rs` | ported by hand (7 tests, 0 ignored) |
 | `tlc2.module.RandomizationTest` | 16 | `unit_modules.rs` | ported by hand (16 tests, 0 ignored) |
 | `tlc2.module.SequencesTest` | 17 | `unit_modules.rs` | ported by hand (17 tests, 3 ignored) |
 | `tlc2.module.TLCTest` | 5 | `unit_modules.rs` | ported by hand (5 tests, 0 ignored) |
 | `tlc2.output.MPTest` | 4 | `unit_mp.rs` | ported by hand (4 tests, 0 ignored) |
-| `tlc2.output.SpecTraceExpressionWriterTest` | 4 | - | not yet ported: tests the Toolbox API of SpecTraceExpressionWriter (addInitNextDefinitions, addInitNextToBuffers, createAndAddVariablesAndDefinitions with tlc2.model MCState/Formula) that TLC never calls; spec_te.rs ports TLC's SpecTE generation (tests/te_spec.rs, the *_TTraceTest ports) |
+| `tlc2.output.SpecTraceExpressionWriterTest` | 4 | - | not ported: tests the Toolbox API of SpecTraceExpressionWriter (addInitNextDefinitions, addInitNextToBuffers, createAndAddVariablesAndDefinitions with tlc2.model MCState/Formula) that TLC never calls; spec_te.rs ports TLC's SpecTE generation (tests/te_spec.rs, the *_TTraceTest ports) |
 | `tlc2.output.WarningControlTest` | 18 | `unit_mp.rs` | ported by hand (18 tests, 0 ignored) |
 | `tlc2.tool.AbsoluteSpecPathTest` | 1 | `unit_tlc.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.tool.DumpLoadTraceTest` | 35 | `dump_load_trace.rs` | ported by hand (35 tests, 3 ignored) |
-| `tlc2.tool.EvalControlTest` | 2 | - | not yet ported: tests the bit operations of Java's int flags EvalControl; the Rust evaluator keeps these modes in separate fields (Ctx.primed, the keep-lazy flag, ENABLED evaluation), there is no bitmask |
+| `tlc2.tool.EvalControlTest` | 2 | - | not ported: tests the bit operations of Java's int flags EvalControl; the Rust evaluator keeps these modes in separate fields (Ctx.primed, the keep-lazy flag, ENABLED evaluation), there is no bitmask |
 | `tlc2.tool.SimulationWorkerTest` | 7 | `unit_simulation.rs` | ported by hand (7 tests, 0 ignored) |
 | `tlc2.tool.SimulatorTest` | 1 | `unit_simulation.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.tool.checkpoint.CheckpointRecoverySettingsTest` | 2 | `crates/tlc/tests/checkpoint.rs` | hand-ported (TLC runs through tlc::driver) |
 | `tlc2.tool.checkpoint.CheckpointSettingsTest` | 7 | `crates/tlc/tests/checkpoint.rs` | hand-ported against tlc::checkpoint::CheckpointSettings |
-| `tlc2.tool.coverage.OpApplNodeWrapperTest` | 4 | - | not yet ported: coverage internals: not implemented |
+| `tlc2.tool.coverage.OpApplNodeWrapperTest` | 4 | - | not ported: tests the report() of Java's coverage tree objects (OpApplNodeWrapper with DummySymbolNodes, incInvocations, child ordering) in isolation; the port's coverage (covcost.rs/coverage.rs) builds its report from the compiled spec and has no such tree API. Its output is compared through TLC runs: ported_coverage.rs and the -coverage assertions of the generated tests |
 | `tlc2.tool.distributed.DieHardDistributedTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.tool.distributed.EWD840DistributedTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.tool.distributed.EWD840DistributedWithFPSetTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
@@ -872,60 +872,60 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.tool.distributed.TSnapShotDistributedTLCTest` | 1 | `distributed.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.tool.distributed.fp.DynamicFPSetManagerTest` | 19 | `distributed.rs` | ported by hand (19 tests, 0 ignored) |
 | `tlc2.tool.distributed.fp.FPSetManagerTest` | 5 | `distributed.rs` | ported by hand (5 tests, 0 ignored) |
-| `tlc2.tool.fp.AbstractHeapBasedDiskFPSetTest` | 15 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.Bug1481LSBDiskFPSetTest` | 2 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.Bug210DiskFPSetTest` | 1 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.Bug242DiskFPSetTest` | 5 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.Bug246DiskFPSetTest` | 2 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.FPSetFactoryTest` | 15 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.LSBDiskFPsetTest` | 15 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.LongArrayTest` | 7 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.LongArraysTest` | 6 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.MSBDiskFPSetTest2` | 19 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.MultiFPSetTest` | 16 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapBitshiftingIndexerParameterizedTest` | 5 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapBitshiftingIndexerTest` | 5 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapDiskFPSetFlusherReuseTest` | 6 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapDiskFPSetTest` | 23 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapIndexerEquivalenceTest` | 3 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapIndexerParameterizedTest` | 5 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapInfPrecisionIndexerParameterizedTest` | 5 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapIteratorTest` | 2 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.OffHeapMult1024IndexerParameterizedTest` | 5 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.ShortDiskFPSetTest` | 24 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.iterator.TLCIterator1Test` | 3 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.iterator.TLCIterator2Test` | 3 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
-| `tlc2.tool.fp.iterator.TLCIteratorTest` | 3 | - | not yet ported: FPSet implementations (Java off-heap/disk data structures): no Rust counterpart |
+| `tlc2.tool.fp.AbstractHeapBasedDiskFPSetTest` | 15 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.Bug1481LSBDiskFPSetTest` | 2 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.Bug210DiskFPSetTest` | 1 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.Bug242DiskFPSetTest` | 5 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.Bug246DiskFPSetTest` | 2 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.FPSetFactoryTest` | 15 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.LSBDiskFPsetTest` | 15 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.LongArrayTest` | 7 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.LongArraysTest` | 6 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.MSBDiskFPSetTest2` | 19 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.MultiFPSetTest` | 16 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapBitshiftingIndexerParameterizedTest` | 5 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapBitshiftingIndexerTest` | 5 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapDiskFPSetFlusherReuseTest` | 6 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapDiskFPSetTest` | 23 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapIndexerEquivalenceTest` | 3 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapIndexerParameterizedTest` | 5 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapInfPrecisionIndexerParameterizedTest` | 5 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapIteratorTest` | 2 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.OffHeapMult1024IndexerParameterizedTest` | 5 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.ShortDiskFPSetTest` | 24 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.iterator.TLCIterator1Test` | 3 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.iterator.TLCIterator2Test` | 3 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
+| `tlc2.tool.fp.iterator.TLCIteratorTest` | 3 | - | not ported: FPSet implementations (MSB/LSB/Short/OffHeap disk FP sets, MultiFPSet, their indexers, LongArray(s) and iterators over off-heap memory, FPSetFactory's class selection): the port has one in-memory lock-free set (fpset.rs) and no disk/off-heap FP sets |
 | `tlc2.tool.impl.Github1455ModelConfigTest` | 17 | `unit_config.rs` | ported by hand (17 tests, 0 ignored) |
-| `tlc2.tool.liveness.DiskGraphTest` | 7 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
-| `tlc2.tool.liveness.GraphNodeTest` | 6 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
-| `tlc2.tool.liveness.LiveExprNodeTest` | 2 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
-| `tlc2.tool.liveness.TBParTest` | 6 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
-| `tlc2.tool.liveness.TableauDiskGraphTest` | 18 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
-| `tlc2.tool.liveness.TableauNodePtrTableTest` | 9 | - | not yet ported: liveness internals (disk graph, tableau) unit tests: not ported |
-| `tlc2.tool.queue.DiskByteArrayQueueUnicodeTest` | 2 | - | not yet ported: disk state queue implementations: no Rust counterpart |
-| `tlc2.tool.queue.DiskPoolWriterTest` | 2 | - | not yet ported: disk state queue implementations: no Rust counterpart |
+| `tlc2.tool.liveness.DiskGraphTest` | 7 | `liveness_internals.rs` | ported by hand (7 tests, 0 ignored) |
+| `tlc2.tool.liveness.GraphNodeTest` | 6 | - | not ported: tests GraphNode's packed int[] transition array (allocate(n) pre-sizing, realign() returning the over-allocated slots, nested/random allocations); the port's GNode keeps successors and action bits in growable Vecs, so there is no allocation/realign API. Transition lookup (transExists, succSize) is covered by the DiskGraphTest/TableauDiskGraphTest ports in tests/liveness_internals.rs |
+| `tlc2.tool.liveness.LiveExprNodeTest` | 2 | `liveness_internals.rs` | ported by hand (2 tests, 0 ignored) |
+| `tlc2.tool.liveness.TBParTest` | 6 | `liveness_internals.rs` | ported by hand (6 tests, 0 ignored) |
+| `tlc2.tool.liveness.TableauDiskGraphTest` | 18 | `liveness_internals.rs` | ported by hand (18 tests, 0 ignored) |
+| `tlc2.tool.liveness.TableauNodePtrTableTest` | 9 | - | not ported: tests the raw open-addressing TableauNodePtrTable (int[] records per fingerprint, grow(), getNodesLoc/getNodesByLoc/addElem, the UNDONE/DONE pointer encodings written with put(fp, tidx, elem)); the port's BGraph keeps a hash map with a done flag and the recorded tableau indices instead. The done semantics reachable through the graph API (recordNode/setDone/addNode/isDone) are covered by the TableauDiskGraphTest ports in tests/liveness_internals.rs |
+| `tlc2.tool.queue.DiskByteArrayQueueUnicodeTest` | 2 | - | not ported: round-trips strings through DiskByteArrayQueue.ByteValueOutputStream, the encoding of the optional DiskByteArrayQueue (-Dtlc2.tool.queue.IStateQueue=DiskByteArrayQueue), which is not ported |
+| `tlc2.tool.queue.DiskPoolWriterTest` | 2 | - | not ported: tests the background pool-writer threads of Java's disk queues (StatePoolWriter/ByteArrayPoolWriter wake/finish); the port keeps the queue in memory and writes queue pools only for checkpoints (checkpoint::QueuePools, tests/checkpoint.rs) |
 | `tlc2.tool.queue.DiskStateQueueCheckpointTest` | 2 | `crates/tlc/tests/checkpoint.rs` | hand-ported against the queue checkpoint files (tlc::checkpoint::queue_*) |
-| `tlc2.tool.queue.ModelValueSerializationTest` | 3 | - | not yet ported: disk state queue implementations: no Rust counterpart |
-| `tlc2.tool.queue.StateQueueTest` | 9 | - | not yet ported: disk state queue implementations: no Rust counterpart |
+| `tlc2.tool.queue.ModelValueSerializationTest` | 3 | `model_value_vos.rs` | ported by hand (3 tests, 2 ignored) |
+| `tlc2.tool.queue.StateQueueTest` | 9 | - | not ported: tests MemStateQueue's API (enqueue, sDequeue(n) arrays, dequeue/sDequeue on an empty queue returning null); the port's BFS queue is internal to checker.rs (per-worker batches over a shared deque) without such an API |
 | `tlc2.tool.simulation.SimulationWorkerTest` | 12 | `unit_simulation.rs` | ported by hand (12 tests, 0 ignored) |
-| `tlc2.tool.simulation.SimulatorMultiThreadTest` | 1 | `unit_simulation.rs` | ported by hand (10 tests, 0 ignored) |
+| `tlc2.tool.simulation.SimulatorMultiThreadTest` | 10 | `unit_simulation.rs` | ported by hand (10 tests, 0 ignored) |
 | `tlc2.tool.simulation.SimulatorTest` | 10 | `unit_simulation.rs` | ported by hand (10 tests, 0 ignored) |
-| `tlc2.util.BitVectorTest` | 3 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.BufferedRandomAccessFileFuzzTest` | 2 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.BufferedRandomAccessFileTest` | 19 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.ByteUtilsTest` | 6 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.CombinatoricsTest` | 11 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.ContextTest` | 10 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
+| `tlc2.util.BitVectorTest` | 3 | - | not ported: Java's BitVector class (toString ranges, init value); the port stores liveness action bits in Vec<bool> (GNode.acts) |
+| `tlc2.util.BufferedRandomAccessFileFuzzTest` | 2 | - | not ported: Java's BufferedRandomAccessFile (buffered seek/read/write, fuzzing); the port reads and writes its files with std::fs/std::io |
+| `tlc2.util.BufferedRandomAccessFileTest` | 19 | - | not ported: Java's BufferedRandomAccessFile (buffered seek/read/write, fuzzing); the port reads and writes its files with std::fs/std::io |
+| `tlc2.util.ByteUtilsTest` | 6 | - | not ported: Java's ByteUtils (BigInteger/long/int byte-array encodings and their files); no Rust counterpart |
+| `tlc2.util.CombinatoricsTest` | 11 | - | not ported: Java's Combinatorics class (choose/binomial over the Pascal table, bigChoose/slowBigChoose with BigInteger); the port has only the wrapping binomial that k-subset enumeration uses (enumerable.rs), exercised by the KSubset specs |
+| `tlc2.util.ContextTest` | 10 | - | not ported: Java's Context linked list (lookup with cutoff, branching at Context.Empty, SymbolNode keys); the port resolves names at compile time and evaluates with de Bruijn-indexed environments (eval::Env), so there is no name lookup to test |
 | `tlc2.util.FP64Test` | 1 | `unit_fp64.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.util.FP64UnicodeTest` | 5 | `unit_fp64.rs` | ported by hand (5 tests, 5 ignored) |
-| `tlc2.util.GrowingLongVecTest` | 9 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.LongVecTest` | 8 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.MemIntQueueTest` | 5 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.MemIntStackTest` | 1 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.SynchronousDiskIntStackTest` | 2 | - | not yet ported: Java utility data structures: mostly no Rust counterpart (FP64 ported by hand) |
-| `tlc2.util.statistics.BucketStatisticsTest` | 10 | - | not yet ported: statistics helpers: no Rust counterpart |
-| `tlc2.util.statistics.FixedSizedBucketStatisticsTest` | 6 | - | not yet ported: statistics helpers: no Rust counterpart |
+| `tlc2.util.GrowingLongVecTest` | 9 | - | not ported: Java's LongVec collection classes; the port uses Vec<u64> |
+| `tlc2.util.LongVecTest` | 8 | - | not ported: Java's LongVec collection class; the port uses Vec<u64> |
+| `tlc2.util.MemIntQueueTest` | 5 | - | not ported: Java's MemIntQueue (int[] ring buffer with grow); the port uses VecDeque |
+| `tlc2.util.MemIntStackTest` | 1 | - | not ported: Java's MemIntStack; the port uses Vec |
+| `tlc2.util.SynchronousDiskIntStackTest` | 2 | - | not ported: Java's disk-backed int stack (liveness SCC search); the port's liveness graph and SCC stacks are in memory |
+| `tlc2.util.statistics.BucketStatisticsTest` | 10 | - | not ported: Java's BucketStatistics/FixedSizedBucketStatistics classes (mean, median, standard deviation, percentiles, toString, argument checks); the port computes only the TLC_STATE_GRAPH_OUTDEGREE summary (min, mean, 95th percentile, max over a 32-bucket histogram) inline in checker.rs, compared with Java's through the model-checking output; the -Dtlc2.tool.liveness.statistics histograms are not ported (docs/PORTING.md) |
+| `tlc2.util.statistics.FixedSizedBucketStatisticsTest` | 6 | - | not ported: Java's BucketStatistics/FixedSizedBucketStatistics classes (mean, median, standard deviation, percentiles, toString, argument checks); the port computes only the TLC_STATE_GRAPH_OUTDEGREE summary (min, mean, 95th percentile, max over a 32-bucket histogram) inline in checker.rs, compared with Java's through the model-checking output; the -Dtlc2.tool.liveness.statistics histograms are not ported (docs/PORTING.md) |
 | `tlc2.value.UnicodeRecordValueSerializationTest` | 2 | `unit_value_io.rs` | ported by hand (2 tests, 2 ignored) |
 | `tlc2.value.UnicodeStringValueSerializationTest` | 2 | `unit_value_io.rs` | ported by hand (2 tests, 2 ignored) |
 | `tlc2.value.ValueInputOutputStreamTest` | 6 | `unit_value_io.rs` | ported by hand (6 tests, 0 ignored) |
@@ -945,10 +945,10 @@ Java test counts include inherited `@Test` methods (each concrete class runs the
 | `tlc2.value.impl.SubsetValueTest` | 37 | `unit_value_sets.rs` | ported by hand (37 tests, 0 ignored) |
 | `tlc2.value.impl.TupleValueTest` | 1 | `unit_value.rs` | ported by hand (1 tests, 0 ignored) |
 | `tlc2.value.impl.ValueTest` | 1 | `unit_value.rs` | ported by hand (1 tests, 0 ignored) |
-| `util.BufferedDataInputStreamTest` | 7 | - | not yet ported: Java's buffered input stream class (8192-byte buffer refill, readString, an InputStream returning 0): Rust reads such files into memory (checkpoint::DataIn, vos.rs) |
-| `util.ExecutionStatisticsCollectorTest` | 14 | - | not yet ported: Java-only: the execution statistics (usage reporting) collector is not ported |
+| `util.BufferedDataInputStreamTest` | 7 | - | not ported: Java's buffered input stream class (8192-byte buffer refill, readString, an InputStream returning 0): Rust reads such files into memory (checkpoint::DataIn, vos.rs) |
+| `util.ExecutionStatisticsCollectorTest` | 14 | - | not ported: Java-only: the execution statistics (usage reporting) collector is not ported |
 | `util.FileUtilTest` | 3 | `crates/tlc/tests/checkpoint.rs` | hand-ported against tlc::checkpoint::MetaDir (FileUtil.makeMetaDir) |
 | `util.MonolithSpecExtractorTest` | 5 | `unit_config.rs` | ported by hand (5 tests, 0 ignored) |
-| `util.SimpleFilenameToStreamTest` | 8 | - | not yet ported: module lookup is tla_front::load (spec directory, -lib paths, TLA_LIBRARY, bundled standard modules) without a File-returning resolve/isStandardModule API; the standard modules are bundled in the binary, not extracted files, and ToolIO.userDir, user.dir and -DTLA-Library have no counterpart |
-| `util.TLCRuntimeTest` | 1 | - | not yet ported: Java-only: asserts that the JVM runs with a throughput-optimized garbage collector |
-| `util.UnicodeStringSerializationTest` | 8 | - | not yet ported: ignored in Java (whole class, issue #1076); tests Java's BufferedDataOutputStream.writeString, UniqueString.read and InternTable streams, which have no Rust counterpart |
+| `util.SimpleFilenameToStreamTest` | 8 | - | not ported: module lookup is tla_front::load (spec directory, -lib paths, TLA_LIBRARY, bundled standard modules) without a File-returning resolve/isStandardModule API; the standard modules are bundled in the binary, not extracted files, and ToolIO.userDir, user.dir and -DTLA-Library have no counterpart |
+| `util.TLCRuntimeTest` | 1 | - | not ported: Java-only: asserts that the JVM runs with a throughput-optimized garbage collector |
+| `util.UnicodeStringSerializationTest` | 8 | - | not ported: ignored in Java (whole class, issue #1076); tests Java's BufferedDataOutputStream.writeString, UniqueString.read and InternTable streams, which have no Rust counterpart |

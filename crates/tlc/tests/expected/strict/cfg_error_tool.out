@@ -1,0 +1,13 @@
+@!@!@STARTMSG 2262:0 @!@!@
+TLC2 Version <V>
+@!@!@ENDMSG 2262 @!@!@
+@!@!@STARTMSG 2187:0 @!@!@
+Running <BANNER>
+@!@!@ENDMSG 2187 @!@!@
+@!@!@STARTMSG 5006:1 @!@!@
+TLC found an error in the configuration file at line 3
+It was expecting a keyword, but did not find it.
+@!@!@ENDMSG 5006 @!@!@
+@!@!@STARTMSG 2186:0 @!@!@
+Finished in <DUR> at (<TIME>)
+@!@!@ENDMSG 2186 @!@!@

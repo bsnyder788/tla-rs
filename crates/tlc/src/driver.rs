@@ -1279,10 +1279,13 @@ pub fn compile_phase(opts: &Options) -> Result<Compiled, (i32, Vec<String>)> {
                 // Spec.getAliasSpec looks the alias up whenever it is
                 // evaluated: Tool.evalAlias turns the failure into the
                 // state's _ALIASEvalError.
+                // (Assert.fail's message: MP.getMessage, which -tool mode
+                // wraps in STARTMSG/ENDMSG.)
                 NameRef::Undefined => Ir::new(
-                    IrKind::Fail(format!(
-                        "The alias {} specified in the configuration file\nis not defined in the specification.",
-                        n
+                    IrKind::Fail(mp::get_message(
+                        mp::NONE,
+                        ec::TLC_CONFIG_SPECIFIED_NOT_DEFINED,
+                        &["alias".to_string(), n.to_string()],
                     )),
                     Default::default(),
                     0,
@@ -1716,7 +1719,6 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
         u.print()?;
     }
     let spec = c.spec;
-    let p = specproc::process(&spec, &c.names)?;
     // SpecProcessor.processConstantDefns (see `tla_front::ConstPlanEntry`):
     // per module, `CONSTANT C <- D` evaluates D (a genuinely non-constant D
     // is reported, GitHub #1109), then every constant-level zero-arity
@@ -1811,6 +1813,10 @@ pub fn process_phase(mut c: Compiled, opts: &Options) -> Result<Built, (i32, Vec
             ));
         }
     }
+    // SpecProcessor.processConfig (after processConstantDefns, so e.g. the
+    // constant-level-invariant warning follows any PrintT output of the
+    // startup evaluation).
+    let p = specproc::process(&spec, &c.names)?;
     // SpecProcessor.processConfig creates the first `Action` (Action.<clinit>)
     // for an invariant, the initial predicate or next-state relation, the
     // specification, or a property.
@@ -2966,6 +2972,7 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
     crate::modules::set_num_workers(opts.workers);
     crate::modules::EXIT_REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
     let start = std::time::Instant::now();
+    set_run_start(start);
     mp::print_message(ec::TLC_VERSION, &[VERSION.to_string()]);
     if let Some(e) = &intern_err {
         let code = crate::checker::report_io_error(e);
@@ -3035,6 +3042,17 @@ fn run_tlc(opts: &Options, intern_err: Option<std::io::Error>) -> i32 {
             "MSBDiskFPSet",
             "DiskStateQueue",
         ),
+    }
+    // new Spec(...): ModelConfig.parse() runs before SANY. A configuration
+    // that cannot be read exits (System.exit, no "Finished in"); other
+    // errors propagate to TLC.process, which reports them and prints
+    // "Finished in".
+    if let Err(e) = config::parse_file(&cfg_path(opts).to_string_lossy()) {
+        mp::print_error(e.code, &e.params);
+        if e.code != ec::CFG_ERROR_READING_FILE {
+            finish(start);
+        }
+        return ec::error_constant_to_exit_status(e.code);
     }
     let built = match front_end(opts, start, true) {
         Ok(b) => b,
@@ -3139,45 +3157,62 @@ pub fn install_location() -> String {
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
+/// `SpecProcessor.processSpec` after `SANY.parse` returned (also when it
+/// failed): "SANY finished." (-tool mode only), then "Starting...".
+fn sany_finished_starting() {
+    if mp::is_tool() {
+        mp::print_message(ec::TLC_SANY_END, &[]);
+    }
+    mp::print_message(ec::TLC_STARTING, &[]);
+}
+
 /// `TLC.process` up to the model checker: SANY (its output and errors),
 /// `SpecProcessor` ("Starting..."), coverage and the model's features. On
 /// failure the error was reported and the exit status is returned.
 /// `spec_te`: the spec is registered for trace-explorer spec generation.
 pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Result<Built, i32> {
-    mp::print_message(ec::TLC_SANY_START, &[]);
+    // SpecProcessor.processSpec: "Starting SANY..."/"SANY finished." only in
+    // -tool mode.
+    if mp::is_tool() {
+        mp::print_message(ec::TLC_SANY_START, &[]);
+    }
+    // SANY logs (INFO and above) to ToolIO.out, or, if TLC_SANY_START is
+    // suppressed, to a DelayedPrintStream that is only released on a
+    // FrontEndException, i.e. never here.
+    let sany_quiet = mp::is_suppressed(ec::TLC_SANY_START);
+    let mut sany_out = |l: &str| {
+        if !sany_quiet {
+            mp::println(l)
+        }
+    };
+    tla_front::sany::set_metadir(opts.metadir.as_ref().map(std::path::PathBuf::from));
     // SANY: report parse errors, semantic errors and linter warnings exactly
     // as SANY does, before compiling.
     {
         let sany_failed = |start| {
-            mp::print_message(ec::TLC_STARTING, &[]);
+            sany_finished_starting();
             mp::print_error(ec::TLC_PARSING_FAILED, &[]);
             finish(start);
             ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED)
         };
         let spec = opts.spec.display().to_string();
         let root = spec.strip_suffix(".tla").unwrap_or(&spec).to_string();
-        match tla_front::with_load_log(|| load_spec(opts)) {
-            (Err(e), _) => {
+        let (loaded, events) = tla_front::with_load_log(|| load_spec(opts));
+        let (elevated, _) = tla_front::sany::tlc_parse_phase(
+            loaded.as_ref().ok(),
+            &events,
+            &root,
+            &opts.sany_controls,
+            &mut sany_out,
+        );
+        match loaded {
+            Err(e) => {
                 if let Some(out) = tla_front::sany_parse_failure_output(&root, &e) {
-                    mp::println(&out);
+                    sany_out(&out);
                     return Err(sany_failed(start));
                 }
             }
-            (Ok(ms), events) => {
-                // SpecObj.validateParseUnit: the PlusCal translations of the
-                // root module and the modules it extends (4803-4805); the
-                // translator prints to ToolIO.out meanwhile.
-                let (logged, elevated, _) = tla_front::sany::translation_warnings(
-                    &ms,
-                    &events,
-                    &root,
-                    &opts.sany_controls,
-                    &mut |l| mp::println(l),
-                );
-                if !logged.is_empty() {
-                    let w = tla_front::semantic::render(&logged);
-                    mp::println(w.strip_suffix('\n').unwrap_or(&w));
-                }
+            Ok(ms) => {
                 let rep = tla_front::semantic::sany_report_opts(
                     &ms,
                     &opts.sany_controls,
@@ -3186,9 +3221,7 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
                         ..Default::default()
                     },
                 );
-                if !rep.output.is_empty() {
-                    mp::println(rep.output.strip_suffix('\n').unwrap_or(&rep.output));
-                }
+                tla_front::sany::semantic_phase_output(&rep, &mut sany_out);
                 set_const_plan(rep.const_plan.clone());
                 if rep.failed || elevated {
                     return Err(sany_failed(start));
@@ -3202,15 +3235,14 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
             let mut errs = tla_front::semantic::Errors::new();
             errs.add(4204, Some(&params[0]), params[1].clone());
             mp::println(&format!("Semantic errors:\n\n{}", errs));
-            mp::print_message(ec::TLC_STARTING, &[]);
+            sany_finished_starting();
             mp::print_error(ec::TLC_PARSING_FAILED, &[]);
             finish(start);
             return Err(ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED));
         }
         Err((code, params)) if code == ec::TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM => {
             // Raised by TLC's SpecProcessor, i.e. after SANY and "Starting...".
-            mp::print_message(ec::TLC_SANY_END, &[]);
-            mp::print_message(ec::TLC_STARTING, &[]);
+            sany_finished_starting();
             mp::print_error(code, &params);
             finish(start);
             return Err(ec::error_constant_to_exit_status(code));
@@ -3224,7 +3256,7 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
                 let errs = tla_front::semantic::analyze(&ms);
                 if errs.is_failure() {
                     mp::println(&format!("Semantic errors:\n\n{}", errs));
-                    mp::print_message(ec::TLC_STARTING, &[]);
+                    sany_finished_starting();
                     mp::print_error(ec::TLC_PARSING_FAILED, &[]);
                     finish(start);
                     return Err(ec::error_constant_to_exit_status(ec::TLC_PARSING_FAILED));
@@ -3234,8 +3266,7 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
             return Err(ec::error_constant_to_exit_status(code));
         }
     };
-    mp::print_message(ec::TLC_SANY_END, &[]);
-    mp::print_message(ec::TLC_STARTING, &[]);
+    sany_finished_starting();
     let built = match process_phase(compiled, opts) {
         Ok(b) => b,
         Err((code, params)) => {
@@ -3256,6 +3287,21 @@ pub fn front_end(opts: &Options, start: std::time::Instant, spec_te: bool) -> Re
         return Err(ec::error_constant_to_exit_status(code));
     }
     Ok(built)
+}
+
+static RUN_START: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// `TLC.startTime` of the current run (the model checker's `startTime`).
+fn set_run_start(t: std::time::Instant) {
+    *RUN_START.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+}
+
+/// When the current TLC run started (now if no run is registered).
+pub(crate) fn run_start() -> std::time::Instant {
+    RUN_START
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::time::Instant::now)
 }
 
 pub(crate) fn finish(start: std::time::Instant) {

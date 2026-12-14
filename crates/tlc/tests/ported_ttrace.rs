@@ -2746,6 +2746,7 @@ fn live_check_example1_test_t_trace_test() {
         Setup::new("Example1")
             .path("simulation")
             .args(&["-simulate", "-depth", "11"])
+            .system_property("tlc2.tool.Simulator.experimentalLiveness", "true")
             .name("live_check_example1_test"),
         "LiveCheckExample1Test",
         "simulation",
@@ -2800,6 +2801,7 @@ fn live_check_example2_test_t_trace_test() {
         Setup::new("Example2")
             .path("simulation")
             .args(&["-simulate", "-depth", "11"])
+            .system_property("tlc2.tool.Simulator.experimentalLiveness", "true")
             .name("live_check_example2_test"),
         "LiveCheckExample2Test",
         "simulation",
@@ -2853,6 +2855,7 @@ fn live_check_simulation_test2a_t_trace_test() {
         Setup::new("Test2a")
             .path("/")
             .args(&["-simulate", "num=100", "-depth", "10"])
+            .system_property("tlc2.tool.Simulator.experimentalLiveness", "true")
             .name("live_check_simulation_test2a"),
         "LiveCheckSimulationTest2a",
         "",

@@ -504,19 +504,93 @@ fn parsing_file_display(found: &Path) -> String {
     }
 }
 
-fn parsing_file_line(module: &str, source: &ModuleSource) -> String {
+/// A random unsigned long as `java.nio.file.TempFileHelper` names a
+/// temporary directory (`Long.toUnsignedString(random.nextLong())`).
+fn random_temp_name() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    h.finish().to_string()
+}
+
+/// The real path of `dir` (as given if it cannot be resolved).
+fn real_dir(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| {
+        if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            cwd().join(dir)
+        }
+    })
+}
+
+/// `FilenameToStream.getTempDirectory()` of SANY's resolver
+/// (`Files.createTempDirectory("tlc-")`), into which Java extracts the
+/// standard modules it reads from tla2tools.jar: one per process here.
+/// Nothing is extracted (the modules are bundled in the binary), so the
+/// directory is not created; only its name is printed.
+fn standard_modules_temp_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| real_dir(&std::env::temp_dir()).join(format!("tlc-{}", random_temp_name())))
+}
+
+static METADIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// `TLCGlobals.metaDir` while SANY runs (TLC's `-metadir`; Java sets it
+/// only for an explicit `-metadir`): where `FileUtil.createTempFile` puts
+/// the extracted modules of a monolith spec (else Java's temp directory).
+pub fn set_metadir(dir: Option<PathBuf>) {
+    *METADIR.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+}
+
+/// The `jar:file:` URL `SimpleFilenameToStream` resolves standard module
+/// `module` to: the location of tla2tools.jar is the executable's here.
+fn standard_module_url(module: &str) -> String {
+    let jar = std::env::current_exe()
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p).display().to_string())
+        .unwrap_or_else(|_| "tla2tools.jar".to_string());
+    format!("jar:file:{}!/tla2sany/StandardModules/{}.tla", jar, module)
+}
+
+/// SANY's "Parsing file" line (`ParseUnit.parseFile`) of a module found at
+/// `source`. Bundled standard modules are printed the way Java prints the
+/// copy it extracts from its jar into a fresh temporary directory
+/// (`<tmp>/tlc-<random>/M.tla (jar:file:<jar>!/tla2sany/StandardModules/M.tla)`),
+/// and a module defined after the root module in its file like the
+/// temporary file `MonolithSpecExtractor` writes it to
+/// (`<tmp or metadir>/<random>/M.tla (<root file>)`); neither file exists.
+pub fn parsing_file_line(module: &str, source: &ModuleSource) -> String {
     match source {
         ModuleSource::File(p) => format!("Parsing file {}", parsing_file_display(p)),
-        // Java extracts the standard modules from its jar into a temporary
-        // directory and prints both paths.
-        ModuleSource::Bundled => format!("Parsing file {}.tla (bundled standard module)", module),
+        ModuleSource::Bundled => format!(
+            "Parsing file {}/{}.tla ({})",
+            standard_modules_temp_dir().display(),
+            module,
+            standard_module_url(module)
+        ),
         ModuleSource::Monolith(root) => {
             let abs = if root.is_absolute() {
                 root.clone()
             } else {
                 cwd().join(root)
             };
-            format!("Parsing file {}.tla ({})", module, abs.display())
+            let parent = METADIR
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(std::env::temp_dir);
+            format!(
+                "Parsing file {}/{}/{}.tla ({})",
+                real_dir(&parent).display(),
+                random_temp_name(),
+                module,
+                abs.display()
+            )
         }
     }
 }
@@ -622,6 +696,72 @@ pub fn validate_translations(
     for n in names {
         if let Some((text, b, e)) = module_text(ms, n) {
             validate_parse_unit(n, &text, b, e, errors, tool_out);
+        }
+    }
+}
+
+/// What `SANY.frontEndParse` logs (at INFO level and above) when TLC's
+/// `SpecProcessor` parses a spec loaded by [`crate::load_with_extra`]
+/// (`events` from [`crate::with_load_log`], the root module's "Parsing
+/// file" first): the "Parsing file" lines, what the PlusCal translation
+/// checks print (the root module's right after it is parsed, the extended
+/// modules' after all modules are parsed) and the parsing phase's warnings.
+/// `ms` is `None` if loading failed (then only the "Parsing file" lines).
+/// Returns the warnings and whether one was treated as an error.
+pub fn tlc_parse_phase(
+    ms: Option<&ModuleSet>,
+    events: &[LoadEvent],
+    file_name: &str,
+    ctl: &MessageControls,
+    out: &mut dyn FnMut(&str),
+) -> (bool, Errors) {
+    let mut parse_lines = events.iter().filter_map(|e| match e {
+        LoadEvent::Parse { module, source } => Some(parsing_file_line(module, source)),
+        LoadEvent::Extends { .. } => None,
+    });
+    let mut errors = Errors::new();
+    let Some(ms) = ms else {
+        parse_lines.for_each(|l| out(&l));
+        return (false, errors);
+    };
+    if let Some(l) = parse_lines.next() {
+        out(&l);
+    }
+    if let Some((text, b, e)) = module_text(ms, &ms.root) {
+        validate_parse_unit(&ms.root, &text, b, e, &mut errors, out);
+    }
+    parse_lines.for_each(|l| out(&l));
+    for e in events {
+        if let LoadEvent::Extends { module } = e {
+            if let Some((text, b, e)) = module_text(ms, module) {
+                validate_parse_unit(module, &text, b, e, &mut errors, out);
+            }
+        }
+    }
+    let mut logged = vec![];
+    let elevated = syntax_warnings_report(file_name, &errors, ctl, &mut logged);
+    for l in &logged {
+        out(&l.text);
+    }
+    (elevated, errors)
+}
+
+/// What `SANY.frontEndSemanticAnalysis` and `frontEndLinting` log for
+/// `rep`: per module "Semantic processing of module M" and its warnings and
+/// errors, then the "Linting of module M" lines and the linter's warnings.
+pub fn semantic_phase_output(rep: &semantic::SanyReport, out: &mut dyn FnMut(&str)) {
+    for (m, logged) in &rep.modules {
+        out(&format!("Semantic processing of module {}", m));
+        for l in logged {
+            out(&l.text);
+        }
+    }
+    if rep.linted {
+        for m in &rep.lint_modules {
+            out(&format!("Linting of module {}", m));
+        }
+        for l in &rep.lint_output {
+            out(&l.text);
         }
     }
 }

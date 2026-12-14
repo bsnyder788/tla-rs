@@ -2311,6 +2311,19 @@ pub fn error_text(e: &EvalError) -> String {
     }
 }
 
+/// `ModelChecker.modelCheck`'s `msg` for an exception of the initial
+/// states' computation: `e.getMessage()` (in -tool mode `MP.getMessage`
+/// wraps a coded exception's message in its own STARTMSG/ENDMSG), or LL's
+/// text for a `StackOverflowError` (whose message is null).
+#[cold]
+fn init_error_msg(e: &EvalError) -> String {
+    if e.is_stack_overflow() {
+        mp::get_message_tool(mp::NONE, ec::SYSTEM_STACK_OVERFLOW, &[], false)
+    } else {
+        error_text(e)
+    }
+}
+
 /// A failed recovery: an I/O error (reported like Java's exceptions) or an
 /// evaluation error while the initial states are regenerated.
 enum RecoverError {
@@ -2497,6 +2510,8 @@ struct Par {
     trace_base: u64,
     /// True when `TLCExt!Trace` is active and may read `sh.traces` mid-state.
     tlcext: bool,
+    /// The test seam [`crate::parallel::QueueHook`] (`IStateQueue.Factory.sq`).
+    hook: Option<Arc<dyn crate::parallel::QueueHook>>,
 }
 
 /// An action whose first conjunct is `f[k] = "L"`, `f` a state variable and `k`, `"L"`
@@ -2934,8 +2949,32 @@ impl Checker {
     fn enqueue(&mut self, item: QItem) {
         match &mut self.par {
             None => self.queue.push_back(item),
-            Some(p) => p.out.push(item),
+            Some(p) => {
+                p.out.push(item);
+                if p.hook.is_some() {
+                    self.hooked_enqueue();
+                }
+            }
         }
+    }
+
+    /// With a [`crate::parallel::QueueHook`]: enqueue the new state right
+    /// away (Java's per-successor `sEnqueue`) and tell the hook.
+    #[cold]
+    #[inline(never)]
+    fn hooked_enqueue(&mut self) {
+        let Some(p) = &self.par else { return };
+        let (Some(hook), Some(item)) = (p.hook.clone(), p.out.last()) else {
+            return;
+        };
+        let state = item.0.clone();
+        self.flush_successors();
+        let spec = self.m.spec.clone();
+        let lookup = |name: &str| {
+            let i = spec.vars.iter().position(|v| v.as_str() == name)?;
+            state.get(i).cloned()
+        };
+        hook.s_enqueue(&lookup);
     }
 
     /// Enqueue the successors of the state just explored.
@@ -3741,7 +3780,7 @@ impl Checker {
                 // predicate with CallStackTool (TLC_NESTED_EXPRESSION).
                 // Init failures print the plain message (EC.GENERAL, e.getMessage()).
                 let code = ec::GENERAL;
-                mp::print_error(ec::GENERAL, &[error_text(&e)]);
+                mp::print_error(ec::GENERAL, &[init_error_msg(&e)]);
                 crate::eval::callstack::start();
                 let mut sink2 = |_: &[Option<Value>]| -> VResult<bool> { Ok(true) };
                 let init_body = java_init_preds(&spec, &init);
@@ -3814,11 +3853,11 @@ impl Checker {
                     );
                 }
                 _ => {
-                    if e.code.is_some() {
-                        mp::print_error(code, &e.params);
-                    } else {
-                        mp::print_error(ec::GENERAL, std::slice::from_ref(&e.msg));
-                    }
+                    // MP.printError(EC.GENERAL, msg) with msg = e.getMessage()
+                    // (in -tool mode MP.getMessage wraps a coded exception's
+                    // message in its own STARTMSG/ENDMSG), or LL's text for a
+                    // StackOverflowError (whose message is null).
+                    mp::print_error(ec::GENERAL, &[init_error_msg(&e)]);
                 }
             }
             if e.code.is_none() && !e.eval_exception {
@@ -4069,6 +4108,7 @@ impl Checker {
             err_state: std::sync::atomic::AtomicBool::new(false),
         });
         let tlcext = TRACE_CTX.with(|t| t.borrow().is_some());
+        let hook = crate::parallel::queue_hook();
         let view = |wid: usize, is_worker: bool| Par {
             sh: sh.clone(),
             wid,
@@ -4080,6 +4120,7 @@ impl Checker {
             trace_buf: Vec::new(),
             trace_base: crate::parallel::lock(&sh.traces[wid].0).len() as u64,
             tlcext,
+            hook: hook.clone(),
         };
         self.par = Some(view(0, false));
         TRACE_CTX.with(|t| {
@@ -4244,15 +4285,21 @@ impl Checker {
         // Successors of the last batch were enqueued early (see below).
         let mut flushed = false;
         let mut started = false;
+        // A test's QueueHook: one state per sDequeue() (see enqueue).
+        let hook = self.par.as_ref().and_then(|p| p.hook.clone());
+        let batch = if hook.is_some() { 1 } else { DEQUEUE_BATCH };
         'outer: loop {
             self.flush_traces();
+            if let Some(h) = &hook {
+                h.s_dequeue();
+            }
             let got = if !started {
                 started = true;
-                sh.queue.start(wid == 0, DEQUEUE_BATCH, &mut inbox)
+                sh.queue.start(wid == 0, batch, &mut inbox)
             } else if let Some(p) = &mut self.par {
-                p.sh.queue.exchange_batch(&mut p.out, flushed, DEQUEUE_BATCH, &mut inbox)
+                p.sh.queue.exchange_batch(&mut p.out, flushed, batch, &mut inbox)
             } else {
-                sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox)
+                sh.queue.dequeue_batch(batch, &mut inbox)
             };
             flushed = false;
             if !got {
@@ -5366,8 +5413,32 @@ impl Checker {
         }
     }
 
+    /// `printProgresStats(startTime, true)`: in -tool mode the summary
+    /// repeats the last statistics as a progress line (for the Toolbox),
+    /// with rates over the whole run.
+    #[cold]
+    fn print_final_progress(&self) {
+        let factor = crate::driver::run_start().elapsed().as_millis() as f64 / 60_000.0;
+        let generated = self.stats.generated;
+        let distinct = self.seen_len();
+        mp::print_message(
+            ec::TLC_PROGRESS_STATS,
+            &[
+                self.depth_total().max(1).to_string(),
+                mp::format(generated as i64),
+                mp::format(distinct as i64),
+                mp::format(self.queue_len() as i64),
+                mp::format((generated as f64 / factor) as i64),
+                mp::format((distinct as f64 / factor) as i64),
+            ],
+        );
+    }
+
     fn print_summary(&self, success: bool) {
         crate::coverage::report_now();
+        if mp::is_tool() {
+            self.print_final_progress();
+        }
         mp::print_message(
             ec::TLC_STATS,
             &[

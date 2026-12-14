@@ -1807,6 +1807,17 @@ pub fn print_state(code: i32, params: &[String]) -> String {
     message
 }
 
+/// `StatePrinter.printBackToState`: the loopback state of a liveness
+/// counterexample, printed as a state (message class STATE) in -tool mode.
+pub fn print_back_to_state(state_num: usize, info: &str) {
+    let params = [state_num.to_string(), info.to_string()];
+    if is_tool() {
+        print_state(ec::TLC_BACK_TO_STATE, &params);
+    } else {
+        print_message(ec::TLC_BACK_TO_STATE, &params);
+    }
+}
+
 /// `MP.printTLCBug(int, String[])`
 pub fn print_tlc_bug(error_code: i32, params: &[String]) {
     record(error_code, params);

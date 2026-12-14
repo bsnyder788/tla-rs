@@ -1,0 +1,5 @@
+TLC2 Version <V>
+Running <BANNER>
+Error: TLC found an error in the configuration file at line 3
+It was expecting a keyword, but did not find it.
+Finished in <DUR> at (<TIME>)

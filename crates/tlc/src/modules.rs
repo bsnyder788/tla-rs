@@ -197,6 +197,10 @@ fn java_sig(b: Bi, integers: bool) -> Option<String> {
                 _ => "toJsonObject",
             }
         )),
+        IODeserialize => Some(
+            "public static final tlc2.value.IValue tlc2.overrides.IOUtils.ioDeserialize(tlc2.value.impl.StringValue,tlc2.value.impl.BoolValue) throws java.io.IOException"
+                .to_string(),
+        ),
         JsonDeserialize | NdJsonDeserialize => Some(format!(
             "public static tlc2.value.IValue tlc2.module.Json.{}(tlc2.value.impl.StringValue) throws java.io.IOException",
             if b == JsonDeserialize { "deserialize" } else { "ndDeserialize" }
@@ -331,11 +335,18 @@ fn with_rand_state<R>(f: impl FnOnce(&mut RandState) -> R) -> R {
 /// evaluates an expression; `Print`/`PrintT` write to it instead of
 /// `ToolIO.out`.
 static TLC_OUTPUT_ON: AtomicBool = AtomicBool::new(false);
-static TLC_OUTPUT: Mutex<String> = Mutex::new(String::new());
+/// The strings written to `TLC.OUTPUT` (one `Writer.write(String)` each).
+static TLC_OUTPUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Install (`true`) or remove `TLC.OUTPUT`; removing it returns what was
 /// written to it.
 pub fn set_tlc_output(on: bool) -> String {
+    set_tlc_output_writes(on).concat()
+}
+
+/// [`set_tlc_output`], returning the strings written to `TLC.OUTPUT` one by
+/// one (`Writer.write(String)` calls; a test's writer logs them).
+pub fn set_tlc_output_writes(on: bool) -> Vec<String> {
     let out = std::mem::take(&mut *TLC_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()));
     TLC_OUTPUT_ON.store(on, AtOrd::SeqCst);
     out
@@ -349,7 +360,7 @@ fn tlc_output(text: impl FnOnce() -> String) -> bool {
     TLC_OUTPUT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push_str(&text());
+        .push(text());
     true
 }
 
@@ -2132,7 +2143,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             }
         }
         TLCModelValue => match &a[0] {
-            Value::Str(s) => Value::model(s.as_str()),
+            Value::Str(s) => Value::Model(crate::value::Mv::try_new(s.as_str())?),
             v => return Err(one_arg_err("ModelValue", "string", v)),
         },
         TLCNoOp => a[0].clone(),
@@ -2205,6 +2216,34 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
                 // vis.read(UniqueString.internTbl.toMap()) is readExternal().
                 vis.read_external().map_err(io)?
             }
+        }
+        // IOUtils.ioDeserialize: `new ValueInputStream(new File(path),
+        // compressed).read(UniqueString.internTbl.toMap())`.
+        IODeserialize => {
+            let path = match &a[0] {
+                Value::Str(s) => s.as_str().to_string(),
+                v => {
+                    return Err(gen_err(format!(
+                        "Cannot cast {} to tlc2.value.impl.StringValue",
+                        v.java_class_name()
+                    )))
+                }
+            };
+            let compressed = match &a[1] {
+                Value::Bool(b) => *b,
+                v => {
+                    return Err(gen_err(format!(
+                        "Cannot cast {} to tlc2.value.impl.BoolValue",
+                        v.java_class_name()
+                    )))
+                }
+            };
+            // FileInputStream: "<path> (<reason>)"; GZIPInputStream and the
+            // reads: the exception's message.
+            let raw = std::fs::read(&path).map_err(|e| crate::json::file_err(&path, &e))?;
+            let msg = |e: std::io::Error| gen_err(e.to_string());
+            let mut vis = crate::vos::ValueInputStream::from_bytes(raw, compressed).map_err(msg)?;
+            vis.read_external().map_err(msg)?
         }
         // Reached only through an operator argument (no fallback call).
         IOSerialize | ReplaceFirstSubSeq => {

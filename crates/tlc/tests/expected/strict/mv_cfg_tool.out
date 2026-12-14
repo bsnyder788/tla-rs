@@ -1,0 +1,12 @@
+@!@!@STARTMSG 2262:0 @!@!@
+TLC2 Version <V>
+@!@!@ENDMSG 2262 @!@!@
+@!@!@STARTMSG 2187:0 @!@!@
+Running <BANNER>
+@!@!@ENDMSG 2187 @!@!@
+@!@!@STARTMSG 2156:1 @!@!@
+TLC supports at most 32768 model values, but model value m32768 exceeds this limit.
+@!@!@ENDMSG 2156 @!@!@
+@!@!@STARTMSG 2186:0 @!@!@
+Finished in <DUR> at (<TIME>)
+@!@!@ENDMSG 2186 @!@!@

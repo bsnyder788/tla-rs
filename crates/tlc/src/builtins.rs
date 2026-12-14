@@ -127,6 +127,9 @@ pub enum Bi {
     /// IOUtils!Serialize (CommunityModules `tlc2.overrides.IOUtils#textSerialize`;
     /// only the "TXT" format).
     IOSerialize,
+    /// IOUtils!IODeserialize (CommunityModules
+    /// `tlc2.overrides.IOUtils#ioDeserialize`: a `.vos` file).
+    IODeserialize,
     /// SequencesExt!ReplaceFirstSubSeq (CommunityModules override).
     ReplaceFirstSubSeq,
     /// FiniteSetsExt!FoldSet (`foldSet`: the set's elements in TLC order).
@@ -271,6 +274,7 @@ impl Bi {
             TLCTraceDeserialize => "_TLCTraceDeserialize",
             TLCTraceState => "_TLCState",
             IOSerialize => "Serialize",
+            IODeserialize => "IODeserialize",
             ReplaceFirstSubSeq => "ReplaceFirstSubSeq",
             ToJson => "ToJson",
             ToJsonArray => "ToJsonArray",
@@ -312,7 +316,10 @@ impl Bi {
 /// `tlc2.module.TransitiveClosure` (loaded by module name for a user module
 /// called `TransitiveClosure`).
 pub fn has_community_overrides(module: &str) -> bool {
-    module == "FiniteSetsExt" || module == "TransitiveClosure" || module == "Graphs"
+    module == "FiniteSetsExt"
+        || module == "TransitiveClosure"
+        || module == "Graphs"
+        || module == "IOUtils"
 }
 
 /// CommunityModules overrides that return `null` when they do not apply
@@ -419,6 +426,7 @@ pub fn override_for(module: &str, name: &str) -> Option<Bi> {
         // same set.
         ("Graphs", "AreConnectedIn") => AreConnectedIn,
         ("Graphs", "IsStronglyConnected") => IsStronglyConnected,
+        ("IOUtils", "IODeserialize") => IODeserialize,
         _ => return None,
     })
 }

@@ -1,0 +1,4 @@
+TLC2 Version <V>
+Running <BANNER>
+Error: TLC supports at most 32768 model values, but model value m32768 exceeds this limit.
+Finished in <DUR> at (<TIME>)
