@@ -101,22 +101,51 @@ fn out_dir(name: &str) -> PathBuf {
     d
 }
 
-fn spawn(args: &[&str], port: u16, threads: usize, out: &Path) -> Child {
+/// A spawned `tlc` process that is killed (and reaped) when dropped, so a
+/// failing assertion doesn't leave orphan servers, workers or fingerprint
+/// sets behind.
+struct Proc(Child);
+
+impl std::ops::Deref for Proc {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Proc {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn spawn(args: &[&str], port: u16, threads: usize, out: &Path) -> Proc {
     let f = std::fs::File::create(out).unwrap();
     let e = f.try_clone().unwrap();
-    Command::new(TLC)
-        .args(args)
-        .env(PORT, port.to_string())
-        .env(
-            "tlc2.tool.distributed.TLCWorker.threadCount",
-            threads.to_string(),
-        )
-        .env("TLC_DISTRIBUTED_BIND", "127.0.0.1")
-        .stdin(Stdio::null())
-        .stdout(f)
-        .stderr(e)
-        .spawn()
-        .expect("spawn tlc")
+    Proc(
+        Command::new(TLC)
+            .args(args)
+            .env(PORT, port.to_string())
+            .env(
+                "tlc2.tool.distributed.TLCWorker.threadCount",
+                threads.to_string(),
+            )
+            .env("TLC_DISTRIBUTED_BIND", "127.0.0.1")
+            .stdin(Stdio::null())
+            .stdout(f)
+            .stderr(e)
+            .spawn()
+            .expect("spawn tlc"),
+    )
 }
 
 fn wait_until(deadline: Instant, mut f: impl FnMut() -> bool) -> bool {
@@ -145,7 +174,7 @@ fn run_server(
     name: &str,
     args: &[String],
     cluster: &Cluster,
-    during: impl FnOnce(&mut Vec<Child>, &Arc<Recorder>),
+    during: impl FnOnce(&mut Vec<Proc>, &Arc<Recorder>),
 ) -> DistRun {
     let _g = lock();
     let dir = out_dir(name);
@@ -180,7 +209,7 @@ fn run_server(
         })
         .unwrap();
     let deadline = Instant::now() + timeout();
-    let mut children: Vec<Child> = vec![];
+    let mut children: Vec<Proc> = vec![];
     let mut outs: Vec<(bool, PathBuf)> = vec![];
     let port_bound = wait_until(deadline, || {
         tlc::distributed::BOUND_PORT.load(Ordering::SeqCst) != 0 || handle.is_finished()
@@ -1339,23 +1368,26 @@ fn checkpoint_and_recover() {
     let port = free_port();
     let out = d.join("server.out");
     let f = std::fs::File::create(&out).unwrap();
-    let mut server = Command::new(TLC)
-        .args([
-            "TLCServer",
-            "-deadlock",
-            "-metadir",
-            &metaroot.to_string_lossy(),
-            &d.join("Slow").to_string_lossy(),
-        ])
-        .env(PORT, port.to_string())
-        .env("TLC_DISTRIBUTED_BIND", "127.0.0.1")
-        .env("tlc2.tool.distributed.TLCServer.report", "200")
-        .env("tlc2.TLCGlobals.chkpt", "1")
-        .stdout(f)
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut server = Proc(
+        Command::new(TLC)
+            .args([
+                "TLCServer",
+                "-deadlock",
+                "-metadir",
+                &metaroot.to_string_lossy(),
+                &d.join("Slow").to_string_lossy(),
+            ])
+            .env(PORT, port.to_string())
+            .env("TLC_DISTRIBUTED_BIND", "127.0.0.1")
+            .env("tlc2.tool.distributed.TLCServer.report", "200")
+            .env("tlc2.TLCGlobals.chkpt", "1")
+            .stdout(f)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // A loaded machine can take a while to parse the spec and bind.
+    let deadline = Instant::now() + timeout().max(Duration::from_secs(120));
     let read = || std::fs::read_to_string(&out).unwrap_or_default();
     assert!(
         wait_until(deadline, || read().contains("is ready")),
@@ -1450,4 +1482,34 @@ fn worker_and_fpset_process() {
         assert_eq!(w.matches("work completed at:").count(), 2, "{}", w);
         assert!(w.contains("work completed. Thank you!"), "{}", w);
     }
+}
+
+/// A test that fails while a server process runs doesn't leave it behind:
+/// `Proc` kills its process when the panic unwinds past it.
+#[test]
+fn failing_test_kills_its_processes() {
+    let d = spec_dir("orphan", &[("Slow.tla", SLOW), ("Slow.cfg", SLOW_CFG)]);
+    let out = d.join("server.out");
+    let slow = d.join("Slow").to_string_lossy().to_string();
+    let port = free_port();
+    let pid = std::sync::Mutex::new(None);
+    let r = std::panic::catch_unwind(|| {
+        // A server waits for workers forever.
+        let p = spawn(&["TLCServer", "-deadlock", &slow], port, 1, &out);
+        *pid.lock().unwrap() = Some(p.id());
+        let read = || std::fs::read_to_string(&out).unwrap_or_default();
+        let deadline = Instant::now() + timeout().max(Duration::from_secs(120));
+        wait_until(deadline, || read().contains("is ready"));
+        panic!("forced test failure");
+    });
+    assert!(r.is_err());
+    let pid = pid.into_inner().unwrap().expect("server spawned");
+    // `kill -0` fails once the process is gone (it was reaped by `Proc`).
+    let alive = Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(!alive, "server {} survived the failing test", pid);
 }
