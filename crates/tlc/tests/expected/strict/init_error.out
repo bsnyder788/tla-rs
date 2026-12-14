@@ -1,0 +1,22 @@
+TLC2 Version <V>
+Running <BANNER>
+Parsing file <DIR>/I.tla
+Parsing file <TMP>/tlc-<N>/Naturals.tla (jar:file:<JAR>!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module I
+Linting of module I
+Starting... (<TIME>)
+Computing initial states...
+Error: The first argument of > should be an integer, but instead it is:
+<<1, 1>>
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 4, column 9 to line 5, column 19 in I
+1. Line 4, column 12 to line 4, column 31 in I
+2. Line 5, column 12 to line 5, column 19 in I
+3. Line 6, column 8 to line 6, column 13 in I
+
+
+1 states generated, 1 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in <DUR> at (<TIME>)

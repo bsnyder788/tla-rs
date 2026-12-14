@@ -2132,7 +2132,7 @@ fn eval_builtin0(ctx: &Ctx, b: Bi, a: &[Value]) -> VResult<Value> {
             }
         }
         TLCModelValue => match &a[0] {
-            Value::Str(s) => Value::model(s.as_str()),
+            Value::Str(s) => Value::Model(crate::value::Mv::try_new(s.as_str())?),
             v => return Err(one_arg_err("ModelValue", "string", v)),
         },
         TLCNoOp => a[0].clone(),

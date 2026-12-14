@@ -1275,6 +1275,7 @@ struct Parser {
     begin_line: u32,
     /// Model values in creation order (`ModelValue.mvTable`).
     model_values: Vec<String>,
+    model_value_set: std::collections::HashSet<String>,
     /// See `ModelConfig::interned`.
     interned: Vec<String>,
 }
@@ -1285,6 +1286,7 @@ impl Parser {
             lexer: Lexer::new(text),
             begin_line: 1,
             model_values: Vec::new(),
+            model_value_set: std::collections::HashSet::new(),
             interned: Vec::new(),
         }
     }
@@ -1571,7 +1573,14 @@ impl Parser {
             }
             Ok(CfgValue::Set(elems))
         } else if tt.kind != TokKind::Eof {
-            if !self.model_values.contains(&tt.image) {
+            if self.model_value_set.insert(tt.image.clone()) {
+                // new ModelValue(str): ModelValue.index is a short.
+                if self.model_values.len() > i16::MAX as usize {
+                    return Err(cfg_err(
+                        ec::TLC_FEATURE_UNSUPPORTED,
+                        &[&crate::value::too_many_model_values(&tt.image)],
+                    ));
+                }
                 self.model_values.push(tt.image.clone());
             }
             self.interned.push(tt.image.clone());

@@ -2299,6 +2299,19 @@ pub fn error_text(e: &EvalError) -> String {
     }
 }
 
+/// `ModelChecker.modelCheck`'s `msg` for an exception of the initial
+/// states' computation: `e.getMessage()` (in -tool mode `MP.getMessage`
+/// wraps a coded exception's message in its own STARTMSG/ENDMSG), or LL's
+/// text for a `StackOverflowError` (whose message is null).
+#[cold]
+fn init_error_msg(e: &EvalError) -> String {
+    if e.is_stack_overflow() {
+        mp::get_message_tool(mp::NONE, ec::SYSTEM_STACK_OVERFLOW, &[], false)
+    } else {
+        error_text(e)
+    }
+}
+
 /// A failed recovery: an I/O error (reported like Java's exceptions) or an
 /// evaluation error while the initial states are regenerated.
 enum RecoverError {
@@ -3722,7 +3735,7 @@ impl Checker {
                 // predicate with CallStackTool (TLC_NESTED_EXPRESSION).
                 // Init failures print the plain message (EC.GENERAL, e.getMessage()).
                 let code = ec::GENERAL;
-                mp::print_error(ec::GENERAL, &[error_text(&e)]);
+                mp::print_error(ec::GENERAL, &[init_error_msg(&e)]);
                 crate::eval::callstack::start();
                 let mut sink2 = |_: &[Option<Value>]| -> VResult<bool> { Ok(true) };
                 // Java evaluates the definition body of a named initial predicate.
@@ -3801,11 +3814,11 @@ impl Checker {
                     );
                 }
                 _ => {
-                    if e.code.is_some() {
-                        mp::print_error(code, &e.params);
-                    } else {
-                        mp::print_error(ec::GENERAL, std::slice::from_ref(&e.msg));
-                    }
+                    // MP.printError(EC.GENERAL, msg) with msg = e.getMessage()
+                    // (in -tool mode MP.getMessage wraps a coded exception's
+                    // message in its own STARTMSG/ENDMSG), or LL's text for a
+                    // StackOverflowError (whose message is null).
+                    mp::print_error(ec::GENERAL, &[init_error_msg(&e)]);
                 }
             }
             if e.code.is_none() && !e.eval_exception {
@@ -5361,8 +5374,32 @@ impl Checker {
         }
     }
 
+    /// `printProgresStats(startTime, true)`: in -tool mode the summary
+    /// repeats the last statistics as a progress line (for the Toolbox),
+    /// with rates over the whole run.
+    #[cold]
+    fn print_final_progress(&self) {
+        let factor = crate::driver::run_start().elapsed().as_millis() as f64 / 60_000.0;
+        let generated = self.stats.generated;
+        let distinct = self.seen_len();
+        mp::print_message(
+            ec::TLC_PROGRESS_STATS,
+            &[
+                self.depth_total().max(1).to_string(),
+                mp::format(generated as i64),
+                mp::format(distinct as i64),
+                mp::format(self.queue_len() as i64),
+                mp::format((generated as f64 / factor) as i64),
+                mp::format((distinct as f64 / factor) as i64),
+            ],
+        );
+    }
+
     fn print_summary(&self, success: bool) {
         crate::coverage::report_now();
+        if mp::is_tool() {
+            self.print_final_progress();
+        }
         mp::print_message(
             ec::TLC_STATS,
             &[

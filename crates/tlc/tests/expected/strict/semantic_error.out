@@ -1,0 +1,18 @@
+TLC2 Version <V>
+Running <BANNER>
+Parsing file <DIR>/E.tla
+Parsing file <TMP>/tlc-<N>/Naturals.tla (jar:file:<JAR>!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module E
+Semantic errors:
+
+*** Errors: 1
+
+line 4, col 13 to line 4, col 13 of module E
+
+Unknown operator: `y'.
+
+
+Starting... (<TIME>)
+Error: Parsing or semantic analysis failed.
+Finished in <DUR> at (<TIME>)

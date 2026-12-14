@@ -703,7 +703,7 @@ impl<'a> LiveCheck1<'a> {
             self.ce = Some(crate::ce::build(&steps, Some((&a, state_num)), true));
         } else {
             let info = self.printer.info(state_num.min(n - 1));
-            mp::print_message(ec::TLC_BACK_TO_STATE, &[cycle_pos.to_string(), info]);
+            mp::print_back_to_state(cycle_pos, &info);
             let a = self.printer.action(state_num.min(n - 1));
             self.ce = Some(crate::ce::build(&steps, Some((&a, cycle_pos)), true));
         }

@@ -429,6 +429,75 @@ exit codes. Tests are ported from the Java suite so coverage matches.
     `Setup::system_property` (the generator reads literal
     `System.setProperty` calls of test constructors).
 
+## Console output line for line (strict differential)
+
+`scripts/diff_vs_java.py --strict` compares TLC's console output with Java's
+line for line, blank lines included. It masks only what differs between two
+runs of the same TLC or between the JVM and a native binary: timestamps,
+durations, rates, the fingerprint-collision probabilities, Java identity
+hashes, Java's temporary directories in "Parsing file" lines and the location
+of tla2tools.jar, the version and revision in the version banner, and the
+seed (when not fixed by `-seed`), cores, heap, offheap, pid, OS version and
+JVM vendor/version in the "Running ..." line. The default (lenient) mode
+also drops the banner, SANY's output, "Starting..."/"Finished in" and all
+blank lines, which hid the differences below. `--java-cache DIR` reuses
+Java's outputs between runs. Periodic progress reports (every minute) are
+timing-dependent, so long-running specs can differ in strict mode
+(`SingleLaneBridge/MC`, `nbacg_guer01` under load).
+
+* **SANY's output inside TLC** (`SpecProcessor.processSpec`,
+  `driver::front_end`, `tla_front::sany::{tlc_parse_phase,
+  semantic_phase_output}`): "Parsing file ..." for every module parsed, the
+  PlusCal translation checks' output (the root module's right after it is
+  parsed), "Semantic processing of module ..." with each module's warnings
+  and errors, "Linting of module ...", then SANY's error blocks.
+  "Starting SANY..."/"SANY finished." (2220/2219) are printed only in
+  `-tool` mode, and "SANY finished." also when SANY fails (before
+  "Starting..." and "Parsing or semantic analysis failed."). With
+  `-suppressMessages 2220` Java logs SANY's output to a `DelayedPrintStream`
+  that is released only on a `FrontEndException`, i.e. SANY's output
+  (including its error blocks) is not shown; so does the port.
+* **"Parsing file" path forms** (`ParseUnit.parseFile`, shared with
+  `tlc SANY`): a user module is printed with its real path (plus
+  `(file:<path as looked up>)` if that differs). Java extracts bundled
+  standard modules from its jar into `Files.createTempDirectory("tlc-")`
+  and prints `<tmp>/tlc-<random>/M.tla
+  (jar:file:<jar>!/tla2sany/StandardModules/M.tla)`; a module defined after
+  the root module in its file is written by `MonolithSpecExtractor` to
+  `<tmp or -metadir>/<random>/M.tla` and printed with ` (<root file>)`. The
+  port prints the same forms with the real path of `$TMPDIR` (or the
+  `-metadir`), Java's random-name format (an unsigned long; one `tlc-`
+  directory per process, a new directory per monolith module) and the
+  executable's real path as the jar. What cannot be identical: the random
+  names (random in Java too), the jar's location, and the files themselves
+  (the port has the modules built in and does not create the temporary
+  files Java writes and deletes on exit).
+* **Configuration errors before SANY.** `new Spec(...)` runs
+  `ModelConfig.parse()` before SANY, so a configuration error is reported
+  right after the "Running ..." line, followed by "Finished in" (except for
+  an unreadable file: `System.exit`, no "Finished in").
+* **-tool mode.** `ModelChecker.printSummary` repeats the final statistics
+  as a progress line (`printProgresStats(startTime, true)`, rates over the
+  whole run since TLC started). The loopback state of a liveness
+  counterexample is printed as a state (`MP.printState`, message class 4:
+  `StatePrinter.printBackToState`). An exception's message is built by
+  `MP.getMessage(code, params)`, which in -tool mode wraps it in its own
+  `@!@!@STARTMSG code:0`/`ENDMSG` lines: so the `EC.GENERAL` error of a
+  failed initial-state computation nests the coded message's wrapper
+  (LL's StackOverflowError text has none), and the `_ALIASEvalError` of an
+  undefined ALIAS contains the wrapper.
+* **Model values.** Java numbers model values with a short and fails the
+  32769th (`new ModelValue`: `TLC_FEATURE_UNSUPPORTED`, "TLC supports at most
+  32768 model values, but model value m exceeds this limit."), from the
+  configuration (reported before SANY, exit 255) or from `TLCModelValue`
+  (an `Assert.fail` inside the override: "Attempted to apply the operator
+  overridden by the Java method ..."). The port enforces the same limit
+  (`config.rs`, `value::Mv::try_new`), so the 16-bit `.vos` index cannot wrap.
+
+Tests: `tests/strict_output.rs` (the cases in `tests/strict_output`, with and
+without `-tool`, against Java's output recorded by
+`scripts/record_strict_output.py` in `tests/expected/strict`).
+
 ## Status / roadmap
 
 Last updated 2026-11-18.
@@ -1310,8 +1379,8 @@ is a no-op, "RMI not used"), so a worker fails with
 registers; `DistributedTLCTestCase` skips its tests (`assumeTrue(false)`,
 "broken with OffHeapDiskFPSet"). What can be compared (the server's output up
 to "ready", init errors, option errors, the worker's start-up) is identical
-apart from version strings and SANY's `Parsing file` lines; the rest follows
-Java's code.
+apart from version strings and the temporary paths in SANY's `Parsing file`
+lines; the rest follows Java's code.
 
 Not ported / differences: the in-jar model (`ModelInJar`), mail
 (`MailSender`), JMX (`TLCServerMXWrapper`, `TLCStatisticsMXBean`), custom

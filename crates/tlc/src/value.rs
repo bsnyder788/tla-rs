@@ -223,7 +223,38 @@ impl std::ops::Deref for Mv {
     }
 }
 
+/// `TLC_FEATURE_UNSUPPORTED`'s message when `new ModelValue(name)` would
+/// exceed the number of model values TLC supports (`ModelValue.index` is
+/// a short; Java checks `count > Short.MAX_VALUE`).
+#[cold]
+pub fn too_many_model_values(name: &str) -> String {
+    format!(
+        "TLC supports at most {} model values, but model value {} exceeds this limit.",
+        i16::MAX as i32 + 1,
+        name
+    )
+}
+
 impl Mv {
+    /// `ModelValue.add(name)` (`TLCModelValue`): like [`Mv::new`], but a
+    /// new model value beyond the 32768th fails (`Assert.fail` with
+    /// `TLC_FEATURE_UNSUPPORTED`).
+    pub fn try_new(name: &str) -> Result<Mv, EvalError> {
+        if crate::vos::model_value_count() > i16::MAX as usize && !Mv::exists(name) {
+            return Err(EvalError::assert_code(
+                crate::ec::TLC_FEATURE_UNSUPPORTED,
+                vec![too_many_model_values(name)],
+            ));
+        }
+        Ok(Mv::new(name))
+    }
+
+    /// Whether a model value named `name` exists.
+    #[cold]
+    fn exists(name: &str) -> bool {
+        crate::vos::model_value_named(name)
+    }
+
     /// The model value named `name` (`ModelValue.make`).
     pub fn new(name: &str) -> Mv {
         static TABLE: std::sync::Mutex<Option<HashMap<u32, &'static ModelValue>>> =

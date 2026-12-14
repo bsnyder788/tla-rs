@@ -1,0 +1,18 @@
+@!@!@STARTMSG 2262:0 @!@!@
+TLC2 Version <V>
+@!@!@ENDMSG 2262 @!@!@
+@!@!@STARTMSG 2187:0 @!@!@
+Running <BANNER>
+@!@!@ENDMSG 2187 @!@!@
+@!@!@STARTMSG 2219:0 @!@!@
+SANY finished.
+@!@!@ENDMSG 2219 @!@!@
+@!@!@STARTMSG 2185:0 @!@!@
+Starting... (<TIME>)
+@!@!@ENDMSG 2185 @!@!@
+@!@!@STARTMSG 3002:1 @!@!@
+Parsing or semantic analysis failed.
+@!@!@ENDMSG 3002 @!@!@
+@!@!@STARTMSG 2186:0 @!@!@
+Finished in <DUR> at (<TIME>)
+@!@!@ENDMSG 2186 @!@!@

@@ -98,6 +98,19 @@ pub(crate) fn register_model_value(mv: Value) {
     MVS.lock().unwrap().push(mv);
 }
 
+/// The number of model values created (`ModelValue.count`).
+pub(crate) fn model_value_count() -> usize {
+    MVS.lock().unwrap().len()
+}
+
+/// Whether a model value named `name` was created.
+pub(crate) fn model_value_named(name: &str) -> bool {
+    MVS.lock()
+        .unwrap()
+        .iter()
+        .any(|v| matches!(v, Value::Model(m) if m.name.as_str() == name))
+}
+
 fn model_value_at(idx: i16) -> io::Result<Value> {
     MVS.lock()
         .unwrap()

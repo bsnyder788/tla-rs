@@ -3,15 +3,44 @@
 under a directory and compare their normalized output line by line.
 
 Usage: scripts/diff_vs_java.py <dir> [--jobs N] [--timeout S] [--show N] [--filter SUBSTR] [--te]
-                               [--args='-terse ...']
+                               [--strict] [--java-cache DIR] [--args='-terse ...']
+
+--java-cache DIR stores Java's output per (spec, config, --args) and reuses it
+in later runs, e.g. to compare lenient and strict totals or a fix's before and
+after without rerunning Java (not for nondeterministic specs' exact output).
 
 Both TLCs run with -noGenerateSpecTE unless --te is given, in which case both
 generate a trace exploration spec (SpecTE) into a temporary directory and the
 generated specs are compared as well (modulo the generation timestamp).
 env: JAVA (default: java), TLA2TOOLS_JAR (default: ../tla-rs-ref/jar/tla2tools.jar)
 
-Lines that legitimately differ (versions, paths, pids, timestamps, durations,
-SANY progress chatter) are normalized away. Exit status is 0 iff all match.
+Two normalizations:
+
+- lenient (default): drops the version banner, the "Running ..." line, SANY's
+  progress lines, "Starting..."/"Finished in"/"Checkpointing" lines and all
+  blank lines, and masks the run-dependent parts of the remaining lines (see
+  DROP and SUBS). Good for comparing semantics while ignoring layout.
+- strict (--strict): drops nothing; only masks content that differs between
+  two runs of the same TLC or between the JVM and a native binary (STRICT_SUBS):
+    * wall-clock timestamps (yyyy-MM-dd HH:mm:ss) and durations
+      ("Finished in ...", "Finished checking temporal properties in ...");
+    * rates ("(N s/min)", "(N ds/min)") and the fingerprint-collision
+      probability estimates ("val = ...");
+    * Java identity hashes ("pkg.Class@1b6d3586");
+    * absolute temporary paths: Java's extraction directory of bundled
+      standard modules ("<tmp>/tlc-<random>/") and of modules defined after
+      the root module in its file ("<tmp>/<random>/"), the location of
+      tla2tools.jar in "(jar:file:...!/tla2sany/...)", and the path of a
+      generated trace exploration spec;
+    * the JVM/machine-specific parts of the version banner (version and
+      revision; "TLC2 Version " is kept) and of the "Running ..." line (seed
+      when not fixed by -seed, cores, heap, offheap, pid, OS version and Java
+      vendor/version; everything else is kept).
+  Progress lines and "Checking temporal properties for the current state
+  space" printed periodically (every minute) by long runs are timing-dependent
+  and can make a long-running spec differ in strict mode.
+
+Exit status is 0 iff all match.
 """
 import argparse, concurrent.futures as cf, difflib, os, re, subprocess, sys, tempfile
 
@@ -38,11 +67,37 @@ SUBS = [
     # hash is random per run.
     (r'\b((?:[A-Za-z_$][\w$]*\.)+[A-Z][\w$]*)@[0-9a-f]+\b', r'\1@<ID>'),
 ]
+# --strict: only run-dependent content is masked; no line is dropped.
+STRICT_SUBS = [
+    (r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d', '<TIME>'),
+    (r'^Finished in \S+ at ', 'Finished in <DUR> at '),
+    (r'Finished checking temporal properties in \S+', 'Finished checking temporal properties in <DUR>'),
+    (r'calculated \(optimistic\):\s+val = \S+', 'calculated (optimistic):  val = <P>'),
+    (r'based on the actual fingerprints:\s+val = \S+', 'based on the actual fingerprints:  val = <P>'),
+    (r'\(\d[\d,]* s/min\)', '(<N> s/min)'), (r'\(\d[\d,]* ds/min\)', '(<N> ds/min)'),
+    (r'^Trace exploration spec path: .*', 'Trace exploration spec path: <PATH>'),
+    (r'\b((?:[A-Za-z_$][\w$]*\.)+[A-Z][\w$]*)@[0-9a-f]+\b', r'\1@<ID>'),
+    # Temporary extraction directories of SANY's resolver and the jar's location.
+    (r'/(?:tlc-)?\d+/([^/\s]+\.tla) \(', r'/<TMPDIR>/\1 ('),
+    (r'\S*/<TMPDIR>/', '<TMPDIR>/'),
+    (r'\(jar:file:\S*!/', '(jar:file:<JAR>!/'),
+    (r'^TLC2 Version .*?(?= \(rev: |$)', 'TLC2 Version <VERSION>'),
+    (r'\(rev: [^)]*\)', '(rev: <REV>)'),
+    (r'(^Running .* and seed )-?\d+', r'\1<SEED>'),
+    (r'(^Running .*) on \d+ cores with \d+MB heap and \d+MB offheap memory \[pid: \d+\] \(([^,]*?) \S* (\S+), [^,)]* 64bit(?=[,)])',
+     r'\1 on <N> cores with <N>MB heap and <N>MB offheap memory [pid: <PID>] (\2 <OSVER> \3, <JVM> 64bit'),
+]
+STRICT = False
 
 
 def norm(text):
     out = []
     for line in text.splitlines():
+        if STRICT:
+            for p, r in STRICT_SUBS:
+                line = re.sub(p, r, line)
+            out.append(line)
+            continue
         if any(re.search(p, line) for p in DROP):
             continue
         for p, r in SUBS:
@@ -73,6 +128,26 @@ def run(cmd, cwd, timeout):
         return 'TIMEOUT', ''
 
 
+def run_java_cached(args, jcmd, d, spec, cfg):
+    """Java's (exit code, output), reused from --java-cache DIR when present
+    (keyed by spec, config and options; not with --te)."""
+    if not args.java_cache or args.te:
+        return run(jcmd, d, args.timeout)
+    import hashlib, json
+    key = hashlib.sha1(json.dumps([os.path.abspath(d), spec, cfg, args.args]).encode()).hexdigest()
+    path = os.path.join(args.java_cache, key + '.json')
+    if os.path.exists(path):
+        with open(path) as fh:
+            rc, out = json.load(fh)
+        return rc, out
+    rc, out = run(jcmd, d, args.timeout)
+    os.makedirs(args.java_cache, exist_ok=True)
+    with open(path + '.tmp', 'w') as fh:
+        json.dump([rc, out], fh)
+    os.replace(path + '.tmp', path)
+    return rc, out
+
+
 def read_te(path):
     """A generated SpecTE without its generation timestamp (None if absent)."""
     if not os.path.exists(path):
@@ -96,7 +171,7 @@ def check(args, d, spec, cfg):
                 te[who + '_args'] = ['-noGenerateSpecTE']
         jcmd = [JAVA, '-XX:+UseParallelGC', '-Dtlc2.tool.impl.Tool.cdot=true', '-cp', JAR, 'tlc2.TLC',
                 '-metadir', os.path.join(tmp, 'meta')] + te['java_args'] + common + [spec]
-        jrc, jout = run(jcmd, d, args.timeout)
+        jrc, jout = run_java_cached(args, jcmd, d, spec, cfg)
         rrc, rout = run([RUST] + te['rust_args'] + common + [spec], d, args.timeout)
         jte = read_te(te['java']) if args.te else None
         rte = read_te(te['rust']) if args.te else None
@@ -122,8 +197,14 @@ def main():
     ap.add_argument('--show', type=int, default=0, help='print diffs of the first N mismatches')
     ap.add_argument('--filter', default='')
     ap.add_argument('--te', action='store_true', help='generate and compare trace exploration specs')
+    ap.add_argument('--strict', action='store_true',
+                    help='only mask run-dependent content (timestamps, durations, rates, temp paths, JVM details)')
+    ap.add_argument('--java-cache', default='',
+                    help='directory caching Java\'s outputs (reused by later runs with the same options)')
     ap.add_argument('--args', default='', help='extra (space-separated) TLC options for both, e.g. --args=-terse')
     args = ap.parse_args()
+    global STRICT
+    STRICT = args.strict
     todo = [p for p in pairs(args.dir) if args.filter in os.path.join(*p)]
     results = {}
     with cf.ThreadPoolExecutor(args.jobs) as ex:

@@ -892,10 +892,7 @@ impl LiveCheck {
                 .get_succ_state(cycle_fp, &last, states.len())?
                 .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_NEXT, vec![]))?;
             let _ = cycle_state;
-            mp::print_message(
-                ec::TLC_BACK_TO_STATE,
-                &[state_number.to_string(), info.clone()],
-            );
+            mp::print_back_to_state(state_number, &info);
             info
         };
         // LiveWorker.printTrace: checkPostConditionWithCounterExample(new

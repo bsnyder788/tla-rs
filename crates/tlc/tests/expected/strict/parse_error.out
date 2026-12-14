@@ -1,0 +1,27 @@
+TLC2 Version <V>
+Running <BANNER>
+Parsing file <DIR>/P.tla
+***Parse Error***
+Was expecting "==== or more Module body"
+Encountered "0" at line 3, column 15 and token "=" 
+
+Residual stack trace follows:
+Module definition starting at line 1, column 1.
+
+
+Fatal errors while parsing TLA+ spec in file P
+
+In module P
+
+Could not parse module P from file P.tla
+*** Errors: 1
+
+In module P
+
+Could not parse module P from file P.tla
+
+
+
+Starting... (<TIME>)
+Error: Parsing or semantic analysis failed.
+Finished in <DUR> at (<TIME>)

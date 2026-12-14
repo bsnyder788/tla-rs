@@ -256,6 +256,10 @@ pub fn load_with_extra(
     extra: &[String],
 ) -> Result<ModuleSet, FrontError> {
     sany_initialize();
+    log_load_event(LoadEvent::Parse {
+        module: String::new(),
+        source: ModuleSource::File(root_file.to_path_buf()),
+    });
     // (A root module that cannot be parsed is reported with a `Location`.)
     let root = parse_file(root_file);
     validate_parse_unit();

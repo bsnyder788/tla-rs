@@ -1,0 +1,25 @@
+TLC2 Version <V>
+Running <BANNER>
+Parsing file <DIR>/MVR.tla
+Parsing file <TMP>/tlc-<N>/Naturals.tla (jar:file:<JAR>!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <TMP>/tlc-<N>/Sequences.tla (jar:file:<JAR>!/tla2sany/StandardModules/Sequences.tla)
+Parsing file <TMP>/tlc-<N>/TLC.tla (jar:file:<JAR>!/tla2sany/StandardModules/TLC.tla)
+Parsing file <TMP>/tlc-<N>/TLCExt.tla (jar:file:<JAR>!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file <TMP>/tlc-<N>/FiniteSets.tla (jar:file:<JAR>!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file <TMP>/tlc-<N>/Integers.tla (jar:file:<JAR>!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module MVR
+Linting of module TLCExt
+Linting of module MVR
+Starting... (<TIME>)
+Error: Evaluating assumption line 7, col 8 to line 7, col 13 of module MVR failed.
+Attempted to apply the operator overridden by the Java method
+public static synchronized tlc2.value.impl.Value tlc2.module.TLCExt.tlcModelValue(tlc2.value.impl.Value),
+but it produced the following error:
+TLC supports at most 32768 model values, but model value v32769 exceeds this limit.
+Finished in <DUR> at (<TIME>)
