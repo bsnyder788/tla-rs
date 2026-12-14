@@ -190,6 +190,14 @@ impl BGraph {
                     if !e.tidxs.contains(&tidx) {
                         e.tidxs.push(tidx);
                     }
+                    // `TableauNodePtrTable.isDone`: true once the first
+                    // tableau node recorded for the state is written (its
+                    // pointer replaces `UNDONE`). The checker only writes
+                    // nodes of states already set done; this keeps the
+                    // graph's own semantics (`TableauDiskGraphTest`).
+                    if e.tidxs[0] == tidx {
+                        e.done = true;
+                    }
                 }
             }
         }

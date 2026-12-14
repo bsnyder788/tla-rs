@@ -27,52 +27,62 @@ fn ids(d: &Arc<Debugger>, start: Option<i64>, levels: Option<i64>) -> Vec<i32> {
         .collect()
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFrameWhileRunning`
 #[test]
 fn tlc_debugger_test_stack_frame_while_running() {
     // Debugger returns no stack frames when execution is not halted.
     assert_eq!(0, ids(&dbg_n(20, false), None, None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationEmpty`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_empty() {
     assert_eq!(0, ids(&dbg_n(0, true), None, None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationEmpty2`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_empty2() {
     assert_eq!(0, ids(&dbg_n(0, true), None, Some(20)).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationEmpty3`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_empty3() {
     assert_eq!(0, ids(&dbg_n(0, true), Some(20), None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationEmpty4`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_empty4() {
     assert_eq!(0, ids(&dbg_n(0, true), Some(20), Some(20)).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationEmpty5`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_empty5() {
     assert_eq!(0, ids(&dbg_n(0, true), Some(-20), None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationEmpty6`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_empty6() {
     assert_eq!(0, ids(&dbg_n(0, true), None, Some(-20)).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationEmpty7`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_empty7() {
     assert_eq!(0, ids(&dbg_n(0, true), Some(-20), Some(-20)).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationLevelNull`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_level_null() {
     assert_eq!(1, ids(&dbg_n(1, true), None, None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationLevel0`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_level0() {
     // null and 0 map to all frames.
@@ -80,22 +90,26 @@ fn tlc_debugger_test_stack_frame_pagination_level0() {
     assert_eq!(1, ids(&dbg_n(1, true), None, None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationStartFrame0`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_start_frame0() {
     assert_eq!(1, ids(&dbg_n(1, true), Some(0), None).len());
     assert_eq!(1, ids(&dbg_n(1, true), None, None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationStartFrame1`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_start_frame1() {
     assert_eq!(0, ids(&dbg_n(1, true), Some(1), None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationStartFrameNegative`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination_start_frame_negative() {
     assert_eq!(0, ids(&dbg_n(1, true), Some(-1), None).len());
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePagination`
 #[test]
 fn tlc_debugger_test_stack_frame_pagination() {
     let mut frames = ids(&dbg_n(20, true), None, None);
@@ -106,6 +120,7 @@ fn tlc_debugger_test_stack_frame_pagination() {
     }
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationsStartFrame1`
 #[test]
 fn tlc_debugger_test_stack_frame_paginations_start_frame1() {
     let mut frames = ids(&dbg_n(20, true), Some(1), None);
@@ -116,12 +131,14 @@ fn tlc_debugger_test_stack_frame_paginations_start_frame1() {
     }
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationsStartFrameSubList`
 #[test]
 fn tlc_debugger_test_stack_frame_paginations_start_frame_sub_list() {
     let frames = ids(&dbg_n(20, true), Some(5), Some(5));
     assert_eq!(vec![14, 13, 12, 11, 10], frames);
 }
 
+/// Java: `tlc2.debug.TLCDebuggerTest#testStackFramePaginationsStartFrameOutOfRange`
 #[test]
 fn tlc_debugger_test_stack_frame_paginations_start_frame_out_of_range() {
     assert_eq!(0, ids(&dbg_n(20, true), Some(20), None).len());
@@ -139,12 +156,14 @@ fn set(vs: Vec<Value>) -> Value {
     Value::set_enum(vs, false)
 }
 
+/// Java: `tlc2.debug.DebugTLCVariableTest#testFiniteEmptySetValue`
 #[test]
 fn debug_tlc_variable_test_finite_empty_set_value() {
     let mut rnd = Rnd::new();
     assert_eq!(0, var_of(set(vec![])).nested(&mut rnd).len());
 }
 
+/// Java: `tlc2.debug.DebugTLCVariableTest#testFiniteSetValue`
 #[test]
 fn debug_tlc_variable_test_finite_set_value() {
     let mut rnd = Rnd::new();
@@ -153,6 +172,7 @@ fn debug_tlc_variable_test_finite_set_value() {
     assert_eq!(0, outer[0].nested(&mut rnd).len());
 }
 
+/// Java: `tlc2.debug.DebugTLCVariableTest#testFiniteNestedValue`
 #[test]
 fn debug_tlc_variable_test_finite_nested_value() {
     let mut rnd = Rnd::new();
@@ -171,6 +191,7 @@ fn debug_tlc_variable_test_finite_nested_value() {
     }
 }
 
+/// Java: `tlc2.debug.DebugTLCVariableTest#testInfiniteValue`
 #[test]
 fn debug_tlc_variable_test_infinite_value() {
     let mut rnd = Rnd::new();
@@ -186,6 +207,7 @@ fn debug_tlc_variable_test_infinite_value() {
 
 /// `GetScopedIdentifiersTests#test`: the identifiers in scope at the `TRUE`
 /// that follows each input (at line 5, column 1).
+/// Java: `tlc2.debug.GetScopedIdentifiersTests#test`
 #[test]
 fn get_scoped_identifiers_tests() {
     let cases: &[(&str, &str, &[&str])] = &[

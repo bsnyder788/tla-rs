@@ -16,7 +16,7 @@ use tlc::enumerable::{self, ValueEnumeration};
 use tlc::fp64::Fp64;
 use tlc::mp;
 use tlc::value::{
-    intern, make_fcn, EvalError, Fcn, FcnDomain, FcnFn, LazySet, Record, VResult, Value,
+    intern, make_fcn, EvalError, Fcn, FcnCache, FcnDomain, FcnFn, LazySet, Record, VResult, Value,
     ValueExcept, FALSE, TRUE,
 };
 
@@ -116,6 +116,8 @@ fn select(f: &Value, arg: &Value) -> VResult<Option<Value>> {
 struct ConstFcn {
     dom: Value,
     val: Value,
+    /// `FcnLambdaValue.fcnRcd`.
+    cache: FcnCache,
 }
 
 impl FcnFn for ConstFcn {
@@ -124,6 +126,9 @@ impl FcnFn for ConstFcn {
     }
     fn domain(&self) -> &Value {
         &self.dom
+    }
+    fn cache(&self) -> Option<&FcnCache> {
+        Some(&self.cache)
     }
     fn apply(&self, arg: &Value) -> VResult<Value> {
         if !self.dom.member(arg)? {
@@ -136,8 +141,23 @@ impl FcnFn for ConstFcn {
     }
 }
 
+/// Java `==` of two values (the same object).
+fn same_instance(a: &Value, b: &Value) -> bool {
+    use tlc::varc::VArc;
+    match (a, b) {
+        (Value::Tuple(x), Value::Tuple(y)) => VArc::ptr_eq(x, y),
+        (Value::Fcn(x), Value::Fcn(y)) => VArc::ptr_eq(x, y),
+        (Value::Record(x), Value::Record(y)) => VArc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
 fn create_fcn_lambda(domain: Value, val: Value) -> Value {
-    Value::fcn_lambda(ConstFcn { dom: domain, val })
+    Value::fcn_lambda(ConstFcn {
+        dom: domain,
+        val,
+        cache: FcnCache::default(),
+    })
 }
 
 // ======================================================= EnumerableValueTest
@@ -275,13 +295,13 @@ mod fcn_lambda_value_test {
 
     /// Java: tlc2.value.impl.FcnLambdaValueTest#testToFcnRcdReturnsCachedInstance
     #[test]
-    #[ignore = "port: toFcnRcd() result is not cached in Rust (Java asserts instance identity, assertSame)"]
     fn test_to_fcn_rcd_returns_cached_instance() {
         setup();
         let flv = create_fcn_lambda(Value::Interval(1, 2), int(42));
         let first = flv.to_explicit_fcn().unwrap();
         let second = flv.to_explicit_fcn().unwrap();
-        // TODO: assertSame(first, second)
+        // assertSame(first, second)
+        assert!(same_instance(&first, &second));
         assert_val_eq(&first, &second);
         assert_eq!("<<42, 42>>", first.to_string());
         assert_eq!("<<42, 42>>", second.to_string());

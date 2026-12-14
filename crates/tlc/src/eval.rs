@@ -838,14 +838,28 @@ impl OpFn for Closure {
             Err(err) => return Some(Err(err)),
         };
         // Java's context of the body is the caller's plus the parameters.
-        crate::debug::dynamic_call(Some(args.len()));
-        let r = self.with_ctx(|ctx| match &self.kind {
+        let dbg = HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0;
+        if dbg {
+            crate::debug::dynamic_call(Some(args.len()));
+        }
+        // Tool.evalAppl on an OpDefNode: the body is evaluated in the
+        // caller's states (`eval(opDef.getBody(), c1, s0, s1, control)`),
+        // not the ones captured with the closure (those are an
+        // OpLambdaValue's, used when the operator is applied to values).
+        let body = |ctx: &Ctx| match &self.kind {
             ClosureKind::Op(id) => eval(ctx, self.spec.ops[*id].body.as_ref().unwrap(), &e),
             ClosureKind::Lambda(_, body, _, _) => eval(ctx, body, &e),
             ClosureKind::Let(defs, j, _) => eval(ctx, &defs[*j].body, &e),
             ClosureKind::Builtin(_) => unreachable!(),
-        });
-        crate::debug::dynamic_call(None);
+        };
+        let r = if Arc::ptr_eq(outer.spec, &self.spec) {
+            body(outer)
+        } else {
+            self.with_ctx(body)
+        };
+        if dbg {
+            crate::debug::dynamic_call(None);
+        }
         Some(r)
     }
     fn source(&self) -> Option<(bool, u32, tla_front::ast::Span)> {
@@ -926,6 +940,9 @@ struct LambdaFcn {
     /// A recursive function definition: applying it checks the remaining
     /// stack (`crate::stack`).
     recursive: bool,
+    /// `FcnLambdaValue.fcnRcd`: the converted function (not with hooks,
+    /// whose observable per-evaluation effects stay as they are).
+    cache: crate::value::FcnCache,
 }
 
 impl FcnFn for LambdaFcn {
@@ -1009,6 +1026,33 @@ impl FcnFn for LambdaFcn {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+    /// `FcnLambdaValue.toFcnRcd` evaluates the body for each element of the
+    /// domain (without `apply`'s domain checks).
+    fn fcn_parts(&self) -> VResult<(Vec<Value>, Vec<Value>)> {
+        if !self.excepts.is_empty()
+            || self.memo.is_some()
+            || !self.bounds.iter().all(|b| matches!(b, BoundIr::Names(..)))
+        {
+            return crate::value::lambda_parts(self);
+        }
+        // FcnLambdaValue.toFcnRcd sizes the domain first.
+        self.domain.set_size()?;
+        let d = self.domain.to_set_vec()?;
+        if self.recursive {
+            crate::stack::check()?;
+        }
+        let mut vals = Vec::with_capacity(d.len());
+        for x in d.iter() {
+            vals.push(self.eval_body(x)?);
+        }
+        Ok(((*d).clone(), vals))
+    }
+    fn cache(&self) -> Option<&crate::value::FcnCache> {
+        if HOOKS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            return None;
+        }
+        Some(&self.cache)
+    }
     fn apply(&self, arg: &Value) -> VResult<Value> {
         if self.recursive {
             crate::stack::check()?;
@@ -1018,6 +1062,22 @@ impl FcnFn for LambdaFcn {
                 return Ok(v.clone());
             }
         }
+        self.check_arg(arg)?;
+        if let Some(m) = &self.memo {
+            for (k, v) in m.iter() {
+                if k.equals(arg)? {
+                    return Ok(v.clone());
+                }
+            }
+        }
+        self.eval_body(arg)
+    }
+}
+
+impl LambdaFcn {
+    /// The body with the parameters bound to `arg`.
+    #[inline]
+    fn eval_body(&self, arg: &Value) -> VResult<Value> {
         let s0 = self
             .s0
             .as_ref()
@@ -1030,14 +1090,6 @@ impl FcnFn for LambdaFcn {
             .unwrap_or(StateView::None);
         let mut ctx = Ctx::new(&self.spec, s0, s1);
         ctx.primed = self.primed;
-        self.check_arg(arg)?;
-        if let Some(m) = &self.memo {
-            for (k, v) in m.iter() {
-                if k.equals(arg)? {
-                    return Ok(v.clone());
-                }
-            }
-        }
         let env = bind_fcn_arg(&self.bounds, &self.env, arg)?;
         let body = || {
             let hooks = HOOKS.load(std::sync::atomic::Ordering::Relaxed);
@@ -1098,6 +1150,7 @@ pub fn lambda_memoized(v: &Value) -> Option<VResult<Value>> {
         keep_lazy: l.keep_lazy,
         memo: Some(Arc::new(memo)),
         recursive: l.recursive,
+        cache: Default::default(),
     })))
 }
 
@@ -1706,6 +1759,7 @@ fn make_lambda_fcn(
         keep_lazy: hooks & HOOK_COVERAGE != 0 && KEEP_LAZY.with(|k| k.get()),
         memo: None,
         recursive,
+        cache: Default::default(),
     }))
     .and_then(|v| {
         if hooks & HOOK_EAGER != 0 {
@@ -1755,6 +1809,7 @@ fn lambda_with_control(l: &LambdaFcn, keep_lazy: bool) -> Value {
         keep_lazy,
         recursive: l.recursive,
         memo: l.memo.clone(),
+        cache: Default::default(),
     })
 }
 
@@ -3667,13 +3722,14 @@ fn eval_cold(ctx: &Ctx, ir: &IrRef, env: &Env) -> VResult<Value> {
                 // Tool.evalAppl: a non-OpValue (see call_local) is the result.
                 return Ok(fv);
             }
-            // DebugTool: like Java, a user-defined operator argument gets
-            // its arguments as LazyValues (frames in the order Java pushes).
-            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
-                if let Value::Op(o) = &fv {
-                    if let Some(r) = o.call_lazy(ctx, args, env) {
-                        return r;
-                    }
+            // Like Java, a user-defined operator (or LAMBDA) argument is an
+            // OpDefNode whose application binds its arguments as LazyValues
+            // (Tool.evalAppl: getOpContext), so `v'` of a parameter `v`
+            // re-evaluates the argument primed (with the debugger: frames in
+            // the order Java pushes).
+            if let Value::Op(o) = &fv {
+                if let Some(r) = o.call_lazy(ctx, args, env) {
+                    return r;
                 }
             }
             let vals = args.iter().map(|a| eval(ctx, a, env)).collect::<VResult<Vec<_>>>()?;
@@ -4318,11 +4374,10 @@ fn call_local(ctx: &Ctx, env: &Env, k: usize, args: &[IrRef]) -> VResult<Value> 
                 // not evaluated.
                 return Ok(f);
             }
-            if HOOKS.load(std::sync::atomic::Ordering::Relaxed) & HOOK_DEBUG != 0 {
-                if let Value::Op(o) = &f {
-                    if let Some(r) = o.call_lazy(ctx, args, env) {
-                        return r;
-                    }
+            // An operator argument: lazy arguments (see ApplyOp).
+            if let Value::Op(o) = &f {
+                if let Some(r) = o.call_lazy(ctx, args, env) {
+                    return r;
                 }
             }
             let vals = args
@@ -4481,6 +4536,7 @@ fn except_update(
                         keep_lazy: l.keep_lazy,
                         memo: l.memo.clone(),
                         recursive: l.recursive,
+                        cache: Default::default(),
                     });
                     Ok(true)
                 }

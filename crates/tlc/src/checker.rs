@@ -2498,6 +2498,8 @@ struct Par {
     trace_base: u64,
     /// True when `TLCExt!Trace` is active and may read `sh.traces` mid-state.
     tlcext: bool,
+    /// The test seam [`crate::parallel::QueueHook`] (`IStateQueue.Factory.sq`).
+    hook: Option<Arc<dyn crate::parallel::QueueHook>>,
 }
 
 /// An action whose first conjunct is `f[k] = "L"`, `f` a state variable and `k`, `"L"`
@@ -2935,8 +2937,32 @@ impl Checker {
     fn enqueue(&mut self, item: QItem) {
         match &mut self.par {
             None => self.queue.push_back(item),
-            Some(p) => p.out.push(item),
+            Some(p) => {
+                p.out.push(item);
+                if p.hook.is_some() {
+                    self.hooked_enqueue();
+                }
+            }
         }
+    }
+
+    /// With a [`crate::parallel::QueueHook`]: enqueue the new state right
+    /// away (Java's per-successor `sEnqueue`) and tell the hook.
+    #[cold]
+    #[inline(never)]
+    fn hooked_enqueue(&mut self) {
+        let Some(p) = &self.par else { return };
+        let (Some(hook), Some(item)) = (p.hook.clone(), p.out.last()) else {
+            return;
+        };
+        let state = item.0.clone();
+        self.flush_successors();
+        let spec = self.m.spec.clone();
+        let lookup = |name: &str| {
+            let i = spec.vars.iter().position(|v| v.as_str() == name)?;
+            state.get(i).cloned()
+        };
+        hook.s_enqueue(&lookup);
     }
 
     /// Enqueue the successors of the state just explored.
@@ -3042,8 +3068,15 @@ impl Checker {
     /// `doPostCondition` with `isConsole` false, inside `synchronized
     /// (tlc)`; `post` does that. The check and the claim happen under one
     /// acquisition of the error lock, so a losing worker always runs it.
-    fn claim_set_err(&self, post: impl FnOnce(&Self)) -> bool {
-        self.claim_error_or(post)
+    #[cold]
+    #[inline(never)]
+    fn claim_set_err(
+        &self,
+        cur_idx: u64,
+        cur: &[Value],
+        succ: Option<(&[Value], Option<u64>)>,
+    ) -> bool {
+        self.claim_error_or(|me| me.do_post_condition(cur_idx, cur, succ, false))
     }
 
     /// `synchronized (tlc)` around the report of a `-continue` violation
@@ -4075,6 +4108,7 @@ impl Checker {
             err_state: std::sync::atomic::AtomicBool::new(false),
         });
         let tlcext = TRACE_CTX.with(|t| t.borrow().is_some());
+        let hook = crate::parallel::queue_hook();
         let view = |wid: usize, is_worker: bool| Par {
             sh: sh.clone(),
             wid,
@@ -4086,6 +4120,7 @@ impl Checker {
             trace_buf: Vec::new(),
             trace_base: crate::parallel::lock(&sh.traces[wid].0).len() as u64,
             tlcext,
+            hook: hook.clone(),
         };
         self.par = Some(view(0, false));
         TRACE_CTX.with(|t| {
@@ -4250,15 +4285,21 @@ impl Checker {
         // Successors of the last batch were enqueued early (see below).
         let mut flushed = false;
         let mut started = false;
+        // A test's QueueHook: one state per sDequeue() (see enqueue).
+        let hook = self.par.as_ref().and_then(|p| p.hook.clone());
+        let batch = if hook.is_some() { 1 } else { DEQUEUE_BATCH };
         'outer: loop {
             self.flush_traces();
+            if let Some(h) = &hook {
+                h.s_dequeue();
+            }
             let got = if !started {
                 started = true;
-                sh.queue.start(wid == 0, DEQUEUE_BATCH, &mut inbox)
+                sh.queue.start(wid == 0, batch, &mut inbox)
             } else if let Some(p) = &mut self.par {
-                p.sh.queue.exchange_batch(&mut p.out, flushed, DEQUEUE_BATCH, &mut inbox)
+                p.sh.queue.exchange_batch(&mut p.out, flushed, batch, &mut inbox)
             } else {
-                sh.queue.dequeue_batch(DEQUEUE_BATCH, &mut inbox)
+                sh.queue.dequeue_batch(batch, &mut inbox)
             };
             flushed = false;
             if !got {
@@ -4518,7 +4559,7 @@ impl Checker {
         // popNextStatesFrame (DebugTool.getNextStates' finally block).
         drop(_next_frame);
         if self.m.check_deadlock && pre == self.stats.generated {
-            if !self.claim_set_err(|me| me.do_post_condition(cur_idx, &cur[..], None, false)) {
+            if !self.claim_set_err(cur_idx, &cur[..], None) {
                 return Ok(Some(LOST));
             }
             mp::print_error(ec::TLC_DEADLOCK_REACHED, &[]);
@@ -4963,10 +5004,11 @@ impl Checker {
                     let cont = features().cont;
                     if cont {
                         self.lock_errors();
-                    } else if !self.claim_set_err(|me| {
-                        let idx = if in_model { Some(succ_idx) } else { None };
-                        me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
-                    }) {
+                    } else if !self.claim_set_err(
+                        cur_idx,
+                        &cur[..],
+                        Some((&s, in_model.then_some(succ_idx))),
+                    ) {
                         return Ok(Some(LOST));
                     }
                     mp::print_error(
@@ -5024,14 +5066,11 @@ impl Checker {
                 let cont = features().cont;
                 if cont {
                     self.lock_errors();
-                } else if !self.claim_set_err(|me| {
-                    let idx = if unseen && in_model {
-                        Some(succ_idx)
-                    } else {
-                        None
-                    };
-                    me.do_post_condition(cur_idx, &cur[..], Some((&s, idx)), false)
-                }) {
+                } else if !self.claim_set_err(
+                    cur_idx,
+                    &cur[..],
+                    Some((&s, (unseen && in_model).then_some(succ_idx))),
+                ) {
                     return Ok(Some(LOST));
                 }
                 mp::print_error(

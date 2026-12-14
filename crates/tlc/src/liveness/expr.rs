@@ -133,6 +133,17 @@ impl LE {
         }
     }
 
+    /// `LiveExprNode.isPositiveForm`: negation only applied to state-level
+    /// atoms and constants.
+    pub fn is_positive_form(&self) -> bool {
+        match self {
+            LE::Neg(b) => matches!(&**b, LE::Bool(_) | LE::State(_)),
+            LE::All(b) | LE::Even(b) | LE::Next(b) => b.is_positive_form(),
+            LE::Conj(v) | LE::Disj(v) => v.iter().all(|x| x.is_positive_form()),
+            LE::Bool(_) | LE::State(_) | LE::Action(_) => true,
+        }
+    }
+
     /// Syntactic equality (`LiveExprNode.equals`); atoms compare by tag.
     pub fn equals(&self, o: &LE) -> bool {
         match (self, o) {

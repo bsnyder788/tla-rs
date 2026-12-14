@@ -279,6 +279,7 @@ fn run_server(
                     extended: false,
                     registers: vec![],
                     state_writer_flags: 0,
+                    tlc_output_log: vec![],
                 },
                 workers,
                 fpsets,

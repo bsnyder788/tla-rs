@@ -222,6 +222,7 @@ impl<'a, 's> Gen<'a, 's> {
         eval(&ctx, ir, env)
     }
 
+    #[inline]
     fn eval_b(&self, ir: &IrRef, env: &Env) -> VResult<bool> {
         match self.eval_v(ir, env)? {
             Value::Bool(b) => Ok(b),
@@ -229,6 +230,8 @@ impl<'a, 's> Gen<'a, 's> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn not_bool(&self, v: &Value) -> EvalError {
         EvalError::new(match self.mode {
             Mode::Init => format!(
@@ -591,20 +594,27 @@ impl<'a, 's> Gen<'a, 's> {
 
     fn gen_nocov(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
         if crate::eval::callstack::enabled() {
-            if std::ptr::eq(self.cs_top, Arc::as_ptr(ir)) {
-                self.cs_top = std::ptr::null();
-                return self.gen_inner(ir, env, cont);
-            }
-            let subst = crate::eval::callstack::inst_frame(ir);
-            if let Some(f) = &subst {
-                crate::eval::callstack::push(f);
-            }
-            crate::eval::callstack::push(ir);
-            let r = self.gen_inner(ir, env, cont);
-            cs_leave(&r, subst.is_some());
-            return r;
+            return self.gen_callstack(ir, env, cont);
         }
         self.gen_inner(ir, env, cont)
+    }
+
+    /// [`Self::gen_nocov`] recording the call stack (`CallStackTool`).
+    #[cold]
+    #[inline(never)]
+    fn gen_callstack(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        if std::ptr::eq(self.cs_top, Arc::as_ptr(ir)) {
+            self.cs_top = std::ptr::null();
+            return self.gen_inner(ir, env, cont);
+        }
+        let subst = crate::eval::callstack::inst_frame(ir);
+        if let Some(f) = &subst {
+            crate::eval::callstack::push(f);
+        }
+        crate::eval::callstack::push(ir);
+        let r = self.gen_inner(ir, env, cont);
+        cs_leave(&r, subst.is_some());
+        r
     }
 
     fn gen_inner(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
@@ -716,14 +726,10 @@ impl<'a, 's> Gen<'a, 's> {
                 // used as a boolean.
                 if op.special {
                     if op.constant {
-                        return if self.eval_b(ir, env)? {
-                            self.resume(cont)
-                        } else {
-                            Ok(())
-                        };
+                        return self.gen_constant(ir, env, cont);
                     }
                     // A RECURSIVE operator.
-                    crate::stack::check()?;
+                    stack_check()?;
                 }
                 let e2 = {
                     let ctx = self.ctx();
@@ -738,15 +744,11 @@ impl<'a, 's> Gen<'a, 's> {
             // RF): Tool.getInitStates/getNextStates expand the recursive call
             // of RF like any operator application, until Java's
             // StackOverflowError.
-            StackOverflow(call) => {
-                let (call, _g) = crate::eval::cyclic_redefinition_enter(call.as_ref())?;
-                let call = call.clone();
-                self.gen(&call, env, cont)
-            }
+            StackOverflow(call) => self.gen_cyclic_redefinition(call, env, cont),
             CallLocal(k, args) => {
                 if let SlotRef::Let(defs, j, _) = env.resolved(*k) {
                     if defs[j].recursive {
-                        crate::stack::check()?;
+                        stack_check()?;
                     }
                     let n = defs.len();
                     let def_env = env.drop_n(*k - (n - 1 - j));
@@ -994,7 +996,7 @@ impl<'a, 's> Gen<'a, 's> {
                     let arg = self.eval_v(a, env)?;
                     let v = fv
                         .apply(&arg)
-                        .map_err(|e| crate::eval::select_err(&self.ctx(), ir, &fv, e))?;
+                        .or_else(|e| Err(self.select_err(ir, &fv, e)))?;
                     if let Value::Bool(b) = v {
                         return if b { self.resume(cont) } else { Ok(()) };
                     }
@@ -1104,6 +1106,41 @@ impl<'a, 's> Gen<'a, 's> {
                 }
             }
         }
+    }
+
+    /// A constant definition used as an action: its (precomputed) value is
+    /// used as a boolean.
+    #[cold]
+    #[inline(never)]
+    fn gen_constant(&mut self, ir: &IrRef, env: &Env, cont: Option<&Cont>) -> VResult<()> {
+        if self.eval_b(ir, env)? {
+            self.resume(cont)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The reference of a cyclic redefinition (`CONSTANT F <- RF` in RF):
+    /// Tool.getInitStates/getNextStates expand the recursive call of RF like
+    /// any operator application, until Java's StackOverflowError.
+    #[cold]
+    #[inline(never)]
+    fn gen_cyclic_redefinition(
+        &mut self,
+        call: &Option<IrRef>,
+        env: &Env,
+        cont: Option<&Cont>,
+    ) -> VResult<()> {
+        let (call, _g) = crate::eval::cyclic_redefinition_enter(call.as_ref())?;
+        let call = call.clone();
+        self.gen(&call, env, cont)
+    }
+
+    /// The error of applying `fv` in `ir` (`eval::select_err`).
+    #[cold]
+    #[inline(never)]
+    fn select_err(&self, ir: &IrRef, fv: &Value, e: EvalError) -> EvalError {
+        crate::eval::select_err(&self.ctx(), ir, fv, e)
     }
 
     /// A user `@Evaluation` applied as (part of) the initial predicate or
@@ -1548,7 +1585,7 @@ impl<'a, 's> Gen<'a, 's> {
                 let arg = self.eval_v(a, env)?;
                 let v = fv
                     .apply(&arg)
-                    .map_err(|e| crate::eval::select_err(&self.ctx(), ir, &fv, e))?;
+                    .or_else(|e| Err(self.select_err(ir, &fv, e)))?;
                 match v {
                     Value::Bool(true) => self.resume(cont),
                     Value::Bool(false) => Ok(()),
@@ -2020,6 +2057,13 @@ fn enabled0(spec: &Arc<Spec>, action: &IrRef, env: &Env, s0: &[Value]) -> VResul
     drop(g);
     r?;
     Ok(found)
+}
+
+/// `stack::check` for the rare recursive operators, out of line.
+#[cold]
+#[inline(never)]
+fn stack_check() -> VResult<()> {
+    crate::stack::check()
 }
 
 /// Leave the call-stack frame of an expression (and of the `SubstInNode`

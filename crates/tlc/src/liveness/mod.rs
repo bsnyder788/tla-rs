@@ -28,6 +28,7 @@ use std::sync::Arc;
 pub type State = VArc<Vec<Value>>;
 
 /// The parts of the model needed to evaluate and regenerate states.
+#[derive(Clone)]
 pub struct LiveTool {
     pub spec: Arc<Spec>,
     pub init: IrRef,
@@ -254,6 +255,10 @@ pub struct LiveCheck {
     /// `LiveWorker.errFoundByThread`: a violation has been found (and
     /// printed); later checks report it again without searching.
     err_found: bool,
+    /// The info of a regenerated initial state if not `checker::init_label`
+    /// (the simulator's states are `TLCStateMutExt`s that know their
+    /// initial predicate, see [`LiveCheck::new_like`]).
+    init_label: Option<String>,
 }
 
 /// `AbstractChecker.LIVENESS_TESTING_IMPLEMENTATION` (the Java system property
@@ -306,11 +311,64 @@ impl LiveCheck {
             periodic: true,
             testing: false,
             err_found: false,
+            init_label: None,
         }
     }
 
     pub fn num_checkers(&self) -> usize {
         self.oss.len()
+    }
+
+    /// A LiveCheck of the same properties with empty behavior graphs (the
+    /// simulator's per-worker `new LiveCheck(tool.noDebug(), ...)` with
+    /// `Simulator.EXPERIMENTAL_LIVENESS_SIMULATION`).
+    pub fn new_like(&self) -> LiveCheck {
+        let mut lc = LiveCheck::new(self.tool.clone(), vec![], self.checks.clone());
+        lc.oss = self.oss.clone();
+        lc.reset();
+        lc.has_fairness = self.has_fairness;
+        lc.spec_name = self.spec_name.clone();
+        lc.spec_loc = self.spec_loc.clone();
+        // Simulation: TLCStateMutExt (TLCStateInfo.toInfo of an initial state).
+        lc.init_label = crate::checker::features().init_label.clone();
+        lc
+    }
+
+    /// `LiveCheck.reset`: empty behavior graphs.
+    fn reset(&mut self) {
+        self.graphs = self
+            .oss
+            .iter()
+            .map(|o| BGraph::new(o.tableau.is_some(), o.check_action.len()))
+            .collect();
+    }
+
+    /// `LiveCheck.checkTrace` (the simulator with
+    /// `Simulator.EXPERIMENTAL_LIVENESS_SIMULATION`): the behavior graph of
+    /// one behavior (`trace`: fingerprint and state, initial state first),
+    /// each state with its successor in the trace and itself (stuttering),
+    /// the last state without successors; then `check0(tool, true)`. A
+    /// violation has been printed when this returns `Violated` (Java throws
+    /// a `LiveException` before resetting the graphs); otherwise the graphs
+    /// are reset for the next behavior.
+    pub fn check_trace(&mut self, trace: &[(u64, State)]) -> VResult<LiveResult> {
+        let Some((fp0, s0)) = trace.first() else {
+            return Ok(LiveResult::Ok);
+        };
+        self.add_init_state(s0, *fp0)?;
+        for w in trace.windows(2) {
+            let mut succs = SetOfStates::new(trace.len() * 2);
+            succs.put(w[0].0, w[0].1.clone());
+            succs.put(w[1].0, w[1].1.clone());
+            self.add_next_state(&w[0].1, w[0].0, &succs.into_items())?;
+        }
+        let (fpn, sn) = trace.last().expect("non-empty trace");
+        self.add_next_state(sn, *fpn, &[])?;
+        if let LiveResult::Violated = self.check0(true)? {
+            return Ok(LiveResult::Violated);
+        }
+        self.reset();
+        Ok(LiveResult::Ok)
     }
 
     /// `LiveCheck.addInitState`.
@@ -754,7 +812,11 @@ impl LiveCheck {
             .tool
             .get_init_state(fps[0])?
             .ok_or_else(|| EvalError::code(ec::TLC_FAILED_TO_RECOVER_INIT, vec![]))?;
-        out.push((VArc::new(first), crate::checker::init_label()));
+        let label = match &self.init_label {
+            Some(l) => l.clone(),
+            None => crate::checker::init_label(),
+        };
+        out.push((VArc::new(first), label));
         for &fp in &fps[1..] {
             let prev = out.last().unwrap().0.clone();
             let (s, info) = self

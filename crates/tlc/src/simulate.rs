@@ -794,6 +794,9 @@ struct Worker<'a, 'm> {
     cfg: &'a SimConfig,
     max_depth: i32,
     live: Option<&'a LiveCheck>,
+    /// `Simulator.EXPERIMENTAL_LIVENESS_SIMULATION`: the worker's own
+    /// `LiveCheck` (behavior graph per trace) instead of `LiveCheck1`.
+    exp_live: Option<LiveCheck>,
     trace_cnt: i64,
     last_progress: std::time::Instant,
     /// After an error: when the main thread would have interrupted the worker.
@@ -1426,7 +1429,11 @@ impl<'a, 'm> Worker<'a, 'm> {
     /// trace file.
     fn finish_trace(&mut self, mut path: Vec<Node>) -> TraceOutcome {
         let sim = self.sim;
-        if let Some(lc) = self.live {
+        if self.exp_live.is_some() {
+            if let Some(err) = self.check_trace_experimental(&mut path) {
+                return TraceOutcome::Error(err);
+            }
+        } else if let Some(lc) = self.live {
             let trace = match try_compress(&path) {
                 Ok(t) => t,
                 Err(e) => return TraceOutcome::Error(runtime_err(&path, e)),
@@ -1499,6 +1506,56 @@ impl<'a, 'm> Worker<'a, 'm> {
             self.write_trace_file(f, &path);
         }
         TraceOutcome::Done
+    }
+
+    /// `LiveCheck.checkTrace` of the behavior `path` (getTrace) with
+    /// `Simulator.EXPERIMENTAL_LIVENESS_SIMULATION`; the liveness checker
+    /// prints a violation (with the behavior regenerated from the
+    /// fingerprints, as in model checking).
+    #[cold]
+    fn check_trace_experimental(&mut self, path: &mut [Node]) -> Option<SimErr> {
+        let sim = self.sim;
+        let trace = match try_compress(path) {
+            Ok(t) => t,
+            Err(e) => return Some(runtime_err(path, e)),
+        };
+        if trace
+            .last()
+            .map(|n| std::ptr::eq(&*n.state, &*path.last().unwrap().state))
+            .unwrap_or(false)
+        {
+            // getTrace re-levels the states it keeps (incl. the current one).
+            path.last_mut().unwrap().level = trace.len() as i32;
+        }
+        let mut ts = Vec::with_capacity(trace.len());
+        for n in &trace {
+            match sim.fingerprint(&n.state) {
+                Ok(fp) => ts.push((fp, n.state.clone())),
+                Err(e) => {
+                    return Some(SimErr {
+                        kind: ErrKind::Runtime(e),
+                        trace,
+                        partial: None,
+                    })
+                }
+            }
+        }
+        let lc = self.exp_live.as_mut().expect("experimental liveness");
+        match crate::debug::without(|| lc.check_trace(&ts)) {
+            Ok(crate::liveness::LiveResult::Ok) => None,
+            // SimulationWorkerError.getCounterExample() of a LiveException:
+            // the behavior (new CounterExample(getTrace())).
+            Ok(crate::liveness::LiveResult::Violated) => Some(SimErr {
+                kind: ErrKind::Live(sim.ce_of(&trace)),
+                trace,
+                partial: None,
+            }),
+            Err(e) => Some(SimErr {
+                kind: ErrKind::Runtime(e),
+                trace,
+                partial: None,
+            }),
+        }
     }
 
     fn write_trace_file(&self, base: &str, path: &[Node]) {
@@ -1744,6 +1801,16 @@ impl<'a, 'm> Worker<'a, 'm> {
             }
         }
     }
+}
+
+/// `Simulator.EXPERIMENTAL_LIVENESS_SIMULATION` (the Java system property
+/// `tlc2.tool.Simulator.experimentalLiveness`): each worker checks the
+/// liveness of a behavior with its own `LiveCheck` (`LiveCheck.checkTrace`)
+/// instead of `LiveCheck1`.
+fn experimental_live(live: Option<&LiveCheck>) -> Option<LiveCheck> {
+    let on = crate::checkpoint::system_property("tlc2.tool.Simulator.experimentalLiveness")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    live.filter(|_| on).map(LiveCheck::new_like)
 }
 
 /// `Simulator.isNonContinuableError`: errors that end the simulation even
@@ -2100,6 +2167,7 @@ pub fn simulate(
                             cfg,
                             max_depth,
                             live,
+                            exp_live: experimental_live(live),
                             trace_cnt: 0,
                             last_progress: std::time::Instant::now(),
                             drain_deadline: None,
@@ -2178,6 +2246,7 @@ pub fn simulate(
                 cfg,
                 max_depth,
                 live,
+                exp_live: experimental_live(live),
                 trace_cnt: 0,
                 last_progress: std::time::Instant::now(),
                 drain_deadline: None,
@@ -2545,6 +2614,7 @@ pub fn run_simulation_worker(
         cfg: &cfg,
         max_depth: max_trace_depth,
         live,
+        exp_live: experimental_live(live),
         trace_cnt: 0,
         last_progress: std::time::Instant::now(),
         drain_deadline: None,
