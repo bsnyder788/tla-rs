@@ -1273,7 +1273,12 @@ maximum block size is halved; any other failure is
 are re-queued; the keep-alive timers of server and workers (10 s, then
 every 60 s) detect silent peers. At the end the server prints each worker's
 statistics, exits the workers (`..., work completed at: <Date> Computed: n
-and a cache hit ratio of r, Thank you!`), reports success
+and a cache hit ratio of r, Thank you!`; the worker replies to the exit
+call before it counts its process latch down. Java counts down inside the
+RMI call but `awaitTermination()` then sleeps 10 s, so the reply always
+arrives; the port doesn't sleep, and replying first keeps the last worker
+thread from ending the process before its reply is written, which would
+make the server print "Ignoring attempt to exit dead worker"), reports success
 (`reportSuccess(distinct, checkFPs(), statesSeen)`), the summary, and exits
 the fingerprint sets (`<host>, work completed. Thank you!`). "States
 generated" is Java's `workerStatesGenerated + statesSeen`, where each call
