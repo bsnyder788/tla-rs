@@ -1048,6 +1048,27 @@ the TLA+ definition like the Java overrides); without the CommunityModules on
 `tlcplain`, `tlcTESpec`, `tlcaction` are byte-identical to Java's
 (`tests/counterexample.rs`); `tlc` files are equivalent (see below).
 
+Values read by `readExternal` (`-loadTrace tlc` via `_TLCTraceDeserialize`;
+the port also reads recovered queue states this way, where the recovered
+intern table makes the check a no-op) and over the distributed wire carry
+strings re-interned under this process's tokens, so the order in which the
+writer listed a set's elements (or a function's domain) as normalized need
+not be sorted here. Java's `SetEnumValue.createFromExternal` and
+`FcnRcdValue.createFromExternal` trust the writer's flag anyway (only
+`RecordValue.createFromExternal` drops it); a port `Value::Set` /
+`FcnDomain::Values` must be sorted (merge-based `\cap`/`\cup`/`\`,
+`find_in_sorted`, equality and fingerprints rely on it), so `vos.rs` checks
+the order of such a set or domain (one comparison per element) and reads it
+as unnormalized when it is not sorted. Before, `vars \cap DOMAIN
+_TLCState(level)` in `_TLCTraceConstraint` could drop variables when the
+dump and load runs interned the variable names in different orders, so the
+replay pinned only some variables (`dump_load_trace::
+load_trace_tlc_with_different_intern_order`; this also made
+`test_safety_die_hard_alias_sup_dump_load_trace_tlc_auto_workers` fail ~2%
+of runs). Java avoids that particular case because its `SetEnumValue.cap`
+iterates the read set and binary-searches the local one; see "Intentional
+divergences (Java bugs, not replicated)" for what Java gets wrong instead.
+
 The test harness passes `-dump dot <tmp>/<test>.dot` and `-dumpTrace json
 <tmp>/<test>.json` like `ModelCheckerTestCase` (unless the test overrides
 `doDump()`/`doDumpTrace()`) and deletes both files after the run (writing the
@@ -1949,6 +1970,13 @@ terminates as TLC does for other fatal errors.
   reports "TLC threw an unexpected exception" instead of the counterexample.
   The port prints the counterexample (the ALIAS of the first state evaluated
   without a successor), as model checking does.
+* A set of strings or model values (or a function with such a domain) read
+  by `readExternal` whose writer's normalized order is not sorted under the
+  reader's intern tokens: Java keeps `isNorm` set, so it prints the set in
+  the writer's order, binary-searches it in `\in` (wrong answers), and
+  compares/fingerprints it in the stale order (unequal to the same set built
+  locally). The port re-normalizes it on read (see "Counterexamples,
+  -dumpTrace and -loadTrace"), so it behaves like a locally built set.
 
 ## Benchmarks
 

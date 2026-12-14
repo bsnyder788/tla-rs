@@ -139,6 +139,18 @@ fn unique_string_with_tok(s: String, tok: i32) -> IStr {
     })
 }
 
+/// Whether `elems` is strictly ascending under this process's value order.
+/// A comparison error keeps the writer's claim (the elements were comparable
+/// when the writer normalized them).
+fn strictly_sorted(elems: &[Value]) -> bool {
+    elems.windows(2).all(|w| {
+        !matches!(
+            w[0].cmp_tlc(&w[1]),
+            Ok(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater)
+        )
+    })
+}
+
 /// Java chars of a string: `String.getBytes(int, int, byte[], int)` keeps
 /// the low byte of each UTF-16 unit.
 pub(crate) fn java_low_bytes(s: &str) -> Vec<u8> {
@@ -765,6 +777,14 @@ impl ValueInputStream {
         self.read_value(true)
     }
 
+    /// Strings (and model values) read now carry this process's intern
+    /// tokens rather than the writer's, so an order the writer recorded as
+    /// normalized may not be sorted any more.
+    #[inline]
+    fn retokenized(&self, ext: bool) -> bool {
+        ext || self.wire
+    }
+
     fn read_value(&mut self, ext: bool) -> io::Result<Value> {
         let kind = self.read_byte()? as u8;
         match kind {
@@ -835,7 +855,7 @@ impl ValueInputStream {
                         dom.push(self.read_value(ext)?);
                         vals.push(self.read_value(ext)?);
                     }
-                    if info == 1 {
+                    if info == 1 && (!self.retokenized(ext) || strictly_sorted(&dom)) {
                         Value::Fcn(VArc::new(Fcn {
                             domain: FcnDomain::Values(VArc::new(dom)),
                             values: vals,
@@ -855,7 +875,13 @@ impl ValueInputStream {
                 for _ in 0..len {
                     elems.push(self.read_value(ext)?);
                 }
-                let res = Value::set_enum(elems, n >= 0);
+                // `SetEnumValue.createFromExternal` trusts the writer's isNorm,
+                // but re-interned strings (and model values) order by this
+                // process's tokens, so the writer's order need not be sorted
+                // here. A `Value::Set` must be sorted (merge-based \cap, \cup,
+                // \, member, fingerprints rely on it), hence re-check.
+                let norm = n >= 0 && (!self.retokenized(ext) || strictly_sorted(&elems));
+                let res = Value::set_enum(elems, norm);
                 self.assign(Handle::Val(res.clone()), index);
                 Ok(res)
             }
@@ -1367,8 +1393,77 @@ pub mod gzip {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// `SETENUMVALUE` with the writer's isNorm flag set, listing `first`
+    /// then `second` (writer tokens 2 and 1: sorted for the writer).
+    pub(crate) fn norm_string_set_bytes(first: &str, second: &str) -> Vec<u8> {
+        let mut b = vec![SETENUMVALUE];
+        b.extend(2i32.to_be_bytes());
+        for (tok, s) in [(2i32, first), (1i32, second)] {
+            b.push(STRINGVALUE);
+            b.extend(tok.to_be_bytes());
+            b.extend((-1i32).to_be_bytes());
+            b.extend((s.len() as i32).to_be_bytes());
+            b.extend(s.as_bytes());
+        }
+        b
+    }
+
+    /// `readExternal` re-interns strings, so a set the writer normalized
+    /// under its own tokens is not trusted to be sorted here.
+    #[test]
+    fn external_string_set_with_stale_order_is_renormalized() {
+        let lo = Value::Str(intern("vos_stale_order_lo"));
+        let hi = Value::Str(intern("vos_stale_order_hi"));
+        let bytes = norm_string_set_bytes("vos_stale_order_hi", "vos_stale_order_lo");
+        let v = ValueInputStream::from_bytes(bytes, false)
+            .unwrap()
+            .read_external()
+            .unwrap();
+        assert!(!matches!(v, Value::Set(_)), "stale order trusted: {:?}", v);
+        assert!(v.member(&lo).unwrap() && v.member(&hi).unwrap());
+        let local = Value::set_from(vec![hi.clone(), lo.clone()]).unwrap();
+        assert!(v.equals(&local).unwrap());
+        // An order that is still sorted keeps the writer's flag.
+        let bytes = norm_string_set_bytes("vos_stale_order_lo", "vos_stale_order_hi");
+        let v = ValueInputStream::from_bytes(bytes, false)
+            .unwrap()
+            .read_external()
+            .unwrap();
+        assert!(matches!(v, Value::Set(_)));
+        assert!(v.equals(&local).unwrap());
+    }
+
+    /// Same for a function whose domain the writer recorded as normalized.
+    #[test]
+    fn external_string_fcn_domain_with_stale_order_is_renormalized() {
+        let lo = Value::Str(intern("vos_stale_fcn_lo"));
+        let hi = Value::Str(intern("vos_stale_fcn_hi"));
+        let mut b = vec![FCNRCDVALUE];
+        b.extend(2i16.to_be_bytes()); // writeNat(len)
+        b.push(1); // info: normalized domain
+        for (tok, s, x) in [
+            (2i32, "vos_stale_fcn_hi", 20),
+            (1i32, "vos_stale_fcn_lo", 10),
+        ] {
+            b.push(STRINGVALUE);
+            b.extend(tok.to_be_bytes());
+            b.extend((-1i32).to_be_bytes());
+            b.extend((s.len() as i32).to_be_bytes());
+            b.extend(s.as_bytes());
+            b.push(INTVALUE);
+            b.extend((x as i32).to_be_bytes());
+        }
+        let f = ValueInputStream::from_bytes(b, false)
+            .unwrap()
+            .read_external()
+            .unwrap();
+        assert!(!matches!(f, Value::Fcn(_)), "stale domain trusted");
+        assert!(f.apply(&lo).unwrap().equals(&Value::Int(10)).unwrap());
+        assert!(f.apply(&hi).unwrap().equals(&Value::Int(20)).unwrap());
+    }
 
     /// Java: `TLCGlobals.useGZIP = true; out.writeNat(Integer.MAX_VALUE);
     /// out.writeNat(0)` (bytes produced by tla2tools.jar).
