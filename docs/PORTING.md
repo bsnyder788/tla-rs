@@ -71,6 +71,21 @@ exit codes. Tests are ported from the Java suite so coverage matches.
 * **Fingerprints** are FP64 with the exact Java byte sequence (`fingerPrint` of
   each value class); `-fp n` selects the irreducible polynomial.
 * **Next-state relation** from `[][N]_v` is `N` only (stuttering is implicit).
+  Found inside an INSTANCE (`WITH` or parameterized), it is one unnamed
+  action located at the outermost INSTANCE (Java's `SubstInNode` action,
+  `Tool.getActions` does not split it).
+* **Arguments of operators inlined while the spec and properties are
+  processed** (`Spec == PSpec(y)`, `SPECIFICATION IM(y)!Spec` with
+  `IM(x) == INSTANCE M`, `LET P(a) == .. IN P(y)` in a property) are bound
+  to uncachable LazyValues (`getOpContext(.., cachable=false)`,
+  `Liveness.astToLive`'s `getVal(.., false)`): the resulting environments of
+  Init, Next, fairness and properties are evaluated in every state, so the
+  argument thunks never cache (`eval::nocache_thunk`), and a liveness
+  action's subscript `v` gets a fresh environment for each of its two
+  states. (The port used to cache `x` = `y` in the first state:
+  `suite/test61` found 2 states instead of 5, and `WF_v` with `v` such a
+  parameter saw every step as stuttering.) Tests:
+  `tests/param_instance.rs`.
 * **State counting** follows `Worker.addElement`: every successor increments
   "generated"; constraints are checked before the fingerprint set; invariants only
   on unseen states; implied actions on every transition; deadlock = no successors.
@@ -454,8 +469,12 @@ exit codes. Tests are ported from the Java suite so coverage matches.
     location (`conj.toString()`), and a property reached through an
     operator parameter (`x1(def_arg(_)) == def_arg(..)`) or a LET
     definition after the name applied (`def_arg`, `x2`). `P(3)!Op` of a
-    parameterized INSTANCE is a zero-arity application for TLC and always
-    inlined. TLC's own `getLevelBound` (the level of an application is at
+    parameterized INSTANCE is an application of arity 1 for TLC, inlined
+    (like any parameterized operator, in the behavior spec too) only
+    outside a SubstInNode (`subs.isEmpty()`: a nested `IM2(w)!Spec` inside
+    `P(y)!Spec` is not inlined); a reference to another definition of the
+    current instance is zero-arity (the port's passed-through instance
+    parameters do not count: `Proc::prefix`). TLC's own `getLevelBound` (the level of an application is at
     least each argument's, even of an argument the body ignores) decides
     `processConstantDefns` and the property/spec classification
     (`Leveler::new_bound`); SANY's `getLevel` stays for invariants and
@@ -593,8 +612,7 @@ reports other counts): `Github1445`, `Github1445e`, `Github1445g`,
 `RandomElement`/`RandomSubset` (`RandomElement*`, `RandomSubset*`,
 `Github648`); `EmptySubsetEq` ("unable to fingerprint"); Java `.class`
 overrides (`UserModuleOverride`); the recursion depth of a
-StackOverflowError (`CyclicRedefineSubAction`); `suite/test61` (a port bug,
-see "Known divergences"); Java timeouts (`Github602`, `EWD840/MC`,
+StackOverflowError (`CyclicRedefineSubAction`); Java timeouts (`Github602`, `EWD840/MC`,
 `checkpoint/InfiniteStateSpace`, `debug/Debug05`,
 `SpanningTree/SpanTreeTest5Nodes`). The SYMMETRY liveness counterexamples
 (`symmetry/*`) are identical now. In `-simulate` (earlier run): the number of
@@ -756,6 +774,9 @@ states against Java's output, see "Parity rules";
 `tests/max_set_size.rs`, 40 tests: `-maxSetSize` at every growth site and
 `-terse` printing of `FcnLambdaValue`s against Java's output in
 `tests/expected/setsize`;
+`tests/param_instance.rs`, 12 tests: behavior specs, invariants and
+properties taken from parameterized INSTANCEs and operators (`suite/test61`)
+against Java's output in `tests/expected/param_instance`;
 `tests/parity_batch_d.rs`, 20 tests: SYMMETRY liveness counterexamples,
 `-terse` error messages, an unrecoverable trace, the by-name level of
 definitions named like variables and init call stacks against Java's output
@@ -2056,12 +2077,13 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
 
 ## Known divergences (not yet ported)
 
-* `suite/test61`: a specification taken from a parameterized INSTANCE
-  (`IM(x) == INSTANCE test61a`, `SPECIFICATION IM(y)!Spec`) is explored
-  wrongly by the port (3 states generated, 2 distinct, depth 2; Java and
-  the correct answer: 6 / 5 / depth 5). The same module instantiated with
-  `WITH x <- y` is checked correctly. The Java test is `@Ignore`d for an
-  old Java bug that the current Java no longer has; this is a port bug.
+* `-coverage` of a behavior spec taken from an INSTANCE (`WITH` or
+  parameterized): Java reports its initial predicate and next-state
+  relation as `<Action ...>` at the INSTANCE (the SubstInNodes of
+  `Specs.addSubsts`) and counts the INSTANCE line; the port names them
+  after the definitions inside the module (`<JM!Init ...>`, `<Action line
+  .. of module M>`) and orders some lines differently. The counts and the
+  model-checking results are the same.
 * `-Dtlc2.tool.liveness.statistics=true` (`AbstractChecker.LIVENESS_STATS`:
   the in/out-degree and SCC-size histograms of the liveness graphs) is
   ignored.

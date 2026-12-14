@@ -62,6 +62,9 @@ pub fn action_atom(ir: &IrRef, env: &Env, sub: Option<IrRef>) -> P {
     mk(LE::Action(Arc::new(ActionAtom {
         ir: ir.clone(),
         env: env.clone(),
+        lazy: env
+            .iter_slots()
+            .any(|s| !matches!(s, crate::eval::SlotRef::Val(_))),
         sub,
         is_box: false,
         tag: AtomicI32::new(0),

@@ -37,6 +37,9 @@ pub enum StateKind {
 pub struct ActionAtom {
     pub ir: IrRef,
     pub env: Env,
+    /// `env` has lazily evaluated (caching) slots: each evaluation in a
+    /// different state needs its own copy (`fresh_env`).
+    pub lazy: bool,
     pub sub: Option<IrRef>,
     pub is_box: bool,
     pub tag: AtomicI32,
@@ -657,19 +660,27 @@ impl ActionAtom {
         let env = fresh_env(&self.env);
         if let Some(sub) = &self.sub {
             // `v` is evaluated in two different states: each evaluation gets
-            // its own copy of the environment, or an argument thunk (`WF_v`
-            // with `v` a parameter bound to a state variable) would return
-            // its value in `s1` for `s2` too (TLC binds such arguments to
-            // uncachable LazyValues).
+            // its own copy of a lazy environment, or an argument thunk
+            // (`WF_v` with `v` a parameter bound to a state variable) would
+            // return its value in `s1` for `s2` too (TLC binds such
+            // arguments to uncachable LazyValues).
+            let (e1, e2);
+            let (env1, env2) = if self.lazy {
+                e1 = fresh_env(&self.env);
+                e2 = fresh_env(&self.env);
+                (&e1, &e2)
+            } else {
+                (&env, &env)
+            };
             let v1 = eval(
                 &Ctx::new(spec, StateView::Full(s1), StateView::None),
                 sub,
-                &fresh_env(&self.env),
+                env1,
             )?;
             let v2 = eval(
                 &Ctx::new(spec, StateView::Full(s2), StateView::None),
                 sub,
-                &fresh_env(&self.env),
+                env2,
             )?;
             let is_stut = v1.equals(&v2)?;
             if self.is_box {
