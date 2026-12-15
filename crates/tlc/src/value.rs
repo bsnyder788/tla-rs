@@ -3629,13 +3629,29 @@ fn converted_lazy(a: &Value) -> VResult<Option<Value>> {
 }
 
 /// Error raised by `a.equals(b)` when `b` has an incompatible kind.
+/// `a.equals` rethrows it as `FingerprintException.getNewHead(a, e)` when
+/// `a` has a source (only in the `CallStackTool` replay).
+#[cold]
 fn non_eq_err(a: &Value, b: &Value) -> EvalError {
+    fp_head(a, non_eq_err0(a, b))
+}
+
+/// `FingerprintException.getNewHead(v, e)` if `v` has a source.
+#[cold]
+fn fp_head(v: &Value, e: EvalError) -> EvalError {
+    match crate::eval::fpsrc::wrap::<()>(v, Err(e)) {
+        Err(e) => e,
+        Ok(()) => unreachable!(),
+    }
+}
+
+fn non_eq_err0(a: &Value, b: &Value) -> EvalError {
     use Value::*;
     // FcnLambdaValue.equals: `toFcnRcd()` first (which can fail, e.g. on a
     // domain that is not a set), then FcnRcdValue.equals.
     if let FcnLambda(_) = a {
         return match a.to_explicit_fcn() {
-            Ok(f @ (Fcn(_) | Tuple(_) | Record(_))) => non_eq_err(&f, b),
+            Ok(f @ (Fcn(_) | Tuple(_) | Record(_))) => non_eq_err0(&f, b),
             Ok(_) => non_eq_err_plain(a, b),
             Err(e) => e,
         };
@@ -3710,8 +3726,14 @@ fn non_eq_err_plain(a: &Value, b: &Value) -> EvalError {
     EvalError::new(msg)
 }
 
-/// Error raised by `a.compareTo(b)` when `b` has an incompatible kind.
+/// Error raised by `a.compareTo(b)` when `b` has an incompatible kind
+/// (a FingerprintException when `a` has a source, see [`non_eq_err`]).
+#[cold]
 fn non_cmp_err(a: &Value, b: &Value) -> EvalError {
+    fp_head(a, non_cmp_err0(a, b))
+}
+
+fn non_cmp_err0(a: &Value, b: &Value) -> EvalError {
     use Value::*;
     // `a.equals(b)` converts (enumerates) a lazy `a` first; `b` is only
     // printed (toString(), which swallows failed enumerations).

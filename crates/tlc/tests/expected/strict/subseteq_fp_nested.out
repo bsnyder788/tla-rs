@@ -1,0 +1,38 @@
+TLC2 Version <V>
+Running <BANNER>
+Parsing file <DIR>/G.tla
+Parsing file <TMP>/tlc-<N>/Integers.tla (jar:file:<JAR>!/tla2sany/StandardModules/Integers.tla)
+Parsing file <TMP>/tlc-<N>/Naturals.tla (jar:file:<JAR>!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module G
+Linting of module G
+Starting... (<TIME>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <TIME>.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to compare the set {} with the value:
+1
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+b = TRUE
+
+Error: TLC was unable to fingerprint.
+
+Fingerprint Stack Trace:
+0. Line 8, column 9 to line 8, column 53 in G
+1. Line 8, column 15 to line 8, column 52 in G
+2. Line 8, column 15 to line 8, column 28 in G
+3. Line 8, column 22 to line 8, column 28 in G
+4. Line 8, column 26 to line 8, column 27 in G
+
+
+Reason:
+Attempted to compare the set {} with the value:
+1
+1 states generated, 1 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 1.
+Finished in <DUR> at (<TIME>)

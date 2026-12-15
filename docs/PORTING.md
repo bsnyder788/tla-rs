@@ -132,7 +132,15 @@ exit codes. Tests are ported from the Java suite so coverage matches.
   bounds) reports "TLC was unable to fingerprint" with the call stack plus
   the sources of the sets. A Java override (`MethodValue`, `@Evaluation`)
   wraps a FingerprintException, whose trace is then lost (nested
-  expressions).
+  expressions). The same holds for `isSubsetEq` (every Java implementation
+  catches and rethrows with `getNewHead(this, e)`): `SUBSET (1..3)
+  \subseteq (1..4)` fails on `{} \in 1..4` and reports "unable to
+  fingerprint" with the source of `SUBSET (1..3)` as the last frame
+  (`EmptySubsetEq`), and the `SUBSET S \subseteq SUBSET T` reduction adds
+  the source of `S` too. The type errors of `equals`/`compareTo`
+  ("Attempted to compare the set {} with the value: 1") add the receiver's
+  source (`non_eq_err`/`non_cmp_err`); a failure that only passes through
+  a nested value's `equals`/`compareTo` does not add that value's frame.
 * **Lazily represented sets stay lazy in states.** TLC binds a variable to the
   value exactly as evaluated (`TLCStateMut.bind`): `SubsetValue`,
   `SetOfFcnsValue`, `SetOfRcdsValue`, `SetOfTuplesValue`, `UnionValue`,
@@ -610,7 +618,7 @@ reports other counts): `Github1445`, `Github1445e`, `Github1445g`,
 `nbacg_guer01`, `pcal/Detlefs`, `pcal/MacroQuicksort`,
 `pcal/MacroRealQuicksort`, `pcal/PcalPaxos`; unseeded
 `RandomElement`/`RandomSubset` (`RandomElement*`, `RandomSubset*`,
-`Github648`); `EmptySubsetEq` ("unable to fingerprint"); Java `.class`
+`Github648`); Java `.class`
 overrides (`UserModuleOverride`); the recursion depth of a
 StackOverflowError (`CyclicRedefineSubAction`); Java timeouts (`Github602`, `EWD840/MC`,
 `checkpoint/InfiniteStateSpace`, `debug/Debug05`,
@@ -2084,6 +2092,14 @@ interleaved runs, CPU time, median), Counter2D 0.302 -> 0.296 s, Philosophers
   after the definitions inside the module (`<JM!Init ...>`, `<Action line
   .. of module M>`) and orders some lines differently. The counts and the
   model-checking results are the same.
+* "TLC was unable to fingerprint" traces of a failed `equals`/`compareTo`
+  nested in a tuple, function or record: Java's `TupleValue`,
+  `FcnRcdValue`, `RecordValue` etc. rethrow a failure of an element's
+  `equals`/`compareTo` with their own source too (`{<<{}>>, <<1>>}` adds
+  the frame of `<<1>>`, whose `compareTo` called `1.compareTo({})`); the
+  port adds only the source of the value that raised the type error. The
+  error message and the rest of the trace are the same. (Fixing it means
+  wrapping the error branches of the recursive `cmp_tlc`/`equals`.)
 * `-Dtlc2.tool.liveness.statistics=true` (`AbstractChecker.LIVENESS_STATS`:
   the in/out-degree and SCC-size histograms of the liveness graphs) is
   ignored.

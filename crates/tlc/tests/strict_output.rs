@@ -231,6 +231,8 @@ cases!(
     alias_undefined,
     suppressed_sany,
     const_inv_printt,
+    subseteq_fp,
+    subseteq_fp_nested,
 );
 
 #[test]

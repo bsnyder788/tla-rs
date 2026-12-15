@@ -1539,8 +1539,19 @@ fn reducible_filter0(r: &Value, other: &Value, keep_members: bool) -> VResult<Va
 }
 
 /// `Enumerable.isSubsetEq` (with the symbolic shortcuts of IntervalValue and
-/// SubsetValue).
+/// SubsetValue). Every Java implementation catches a RuntimeException and
+/// rethrows it as `FingerprintException.getNewHead(this, e)` when the
+/// receiver has a source, so in the `CallStackTool` replay a failing
+/// `SUBSET (1..3) \subseteq (1..4)` is reported as "unable to fingerprint".
 pub fn is_subset_eq(a: &Value, b: &Value) -> VResult<bool> {
+    let r = is_subset_eq0(a, b);
+    if r.is_err() {
+        return crate::eval::fpsrc::wrap(a, r);
+    }
+    r
+}
+
+fn is_subset_eq0(a: &Value, b: &Value) -> VResult<bool> {
     if let (Value::Interval(l1, h1), Value::Interval(l2, h2)) = (a, b) {
         if l2 <= l1 && h2 >= h1 {
             return Ok(true);
